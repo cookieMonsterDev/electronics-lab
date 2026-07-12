@@ -17,7 +17,9 @@ defmodule EquuleusWeb.Router do
   scope "/", EquuleusWeb do
     pipe_through :browser
 
-    get "/", PageController, :home
+    live "/", ChatLive
+    live "/companies", CompaniesLive
+    live "/materials", MaterialsLive
   end
 
   # Other scopes may use custom stacks.

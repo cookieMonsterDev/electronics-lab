@@ -31,44 +31,72 @@ defmodule EquuleusWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
 
+  attr :active_tab, :atom,
+    default: nil,
+    doc: "which primary nav item to highlight (:chat, :companies, :materials)"
+
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8">
+    <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
       <div class="flex-1">
-        <a href="/" class="flex-1 flex w-fit items-center gap-2">
-          <img src={~p"/images/logo.svg"} width="36" />
-          <span class="text-sm font-semibold">v{Application.spec(:phoenix, :vsn)}</span>
+        <a href="/" class="flex w-fit items-center gap-2">
+          <img src={~p"/images/logo.svg"} width="32" />
+          <span class="text-sm font-semibold tracking-tight">Equuleus</span>
         </a>
       </div>
       <div class="flex-none">
-        <ul class="flex flex-column px-1 space-x-4 items-center">
+        <ul id="main-nav" class="flex items-center gap-1">
           <li>
-            <a href="https://phoenixframework.org/" class="btn btn-ghost">Website</a>
+            <.nav_link navigate={~p"/"} active={@active_tab == :chat} id="nav-chat">
+              Chat
+            </.nav_link>
           </li>
           <li>
-            <a href="https://github.com/phoenixframework/phoenix" class="btn btn-ghost">GitHub</a>
+            <.nav_link navigate={~p"/companies"} active={@active_tab == :companies} id="nav-companies">
+              Companies
+            </.nav_link>
           </li>
           <li>
+            <.nav_link navigate={~p"/materials"} active={@active_tab == :materials} id="nav-materials">
+              Materials
+            </.nav_link>
+          </li>
+          <li class="ml-2">
             <.theme_toggle />
-          </li>
-          <li>
-            <a href="https://phoenix.hexdocs.pm/overview.html" class="btn btn-primary">
-              Get Started <span aria-hidden="true">&rarr;</span>
-            </a>
           </li>
         </ul>
       </div>
     </header>
 
-    <main class="px-4 py-20 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-2xl space-y-4">
+    <main class="px-4 py-8 sm:px-6 lg:px-8">
+      <div class="mx-auto max-w-5xl space-y-4">
         {render_slot(@inner_block)}
       </div>
     </main>
 
     <.flash_group flash={@flash} />
+    """
+  end
+
+  attr :navigate, :string, required: true
+  attr :active, :boolean, default: false
+  attr :id, :string, required: true
+  slot :inner_block, required: true
+
+  defp nav_link(assigns) do
+    ~H"""
+    <.link
+      navigate={@navigate}
+      id={@id}
+      class={[
+        "btn btn-ghost btn-sm",
+        @active && "btn-active text-primary"
+      ]}
+    >
+      {render_slot(@inner_block)}
+    </.link>
     """
   end
 
