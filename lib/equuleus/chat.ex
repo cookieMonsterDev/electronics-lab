@@ -9,6 +9,7 @@ defmodule Equuleus.Chat do
 
   alias Equuleus.Chat.Conversation
   alias Equuleus.Chat.Message
+  alias Equuleus.Chat.MessageAttachment
   alias Equuleus.LLM
   alias Equuleus.Repo
 
@@ -67,5 +68,27 @@ defmodule Equuleus.Chat do
     %Message{}
     |> Message.changeset(Map.put(attrs, :conversation_id, conversation_id))
     |> Repo.insert()
+  end
+
+  @doc """
+  Links a `:chat_upload` document (see `Equuleus.RAG.ingest_chat_upload/4`)
+  to the message its file was attached to.
+  """
+  def create_attachment(message_id, document_id, filename, mime_type \\ nil) do
+    %MessageAttachment{}
+    |> MessageAttachment.changeset(%{
+      message_id: message_id,
+      document_id: document_id,
+      filename: filename,
+      mime_type: mime_type
+    })
+    |> Repo.insert()
+  end
+
+  @doc "Lists a message's attachments."
+  def list_attachments(message_id) do
+    MessageAttachment
+    |> where([a], a.message_id == ^message_id)
+    |> Repo.all()
   end
 end

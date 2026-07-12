@@ -4,6 +4,10 @@ defmodule EquuleusWeb.ChatLive do
   alias Equuleus.Chat
   alias Equuleus.Chat.Agent
   alias Equuleus.LLM
+  alias Equuleus.Materials.TextExtractor
+  alias Equuleus.RAG
+
+  @attachment_extensions ~w(.pdf .epub .txt .md)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -11,7 +15,12 @@ defmodule EquuleusWeb.ChatLive do
      socket
      |> stream_configure(:messages, dom_id: &message_dom_id/1)
      |> stream(:messages, [])
-     |> assign(conversation: nil, composer_key: System.unique_integer([:positive]))}
+     |> assign(conversation: nil, composer_key: System.unique_integer([:positive]))
+     |> allow_upload(:attachment,
+       accept: @attachment_extensions,
+       max_entries: 5,
+       max_file_size: 20_000_000
+     )}
   end
 
   @impl true
@@ -58,14 +67,20 @@ defmodule EquuleusWeb.ChatLive do
   @impl true
   def handle_event("send_message", %{"text" => text}, socket) do
     text = String.trim(text)
+    filenames = Enum.map(socket.assigns.uploads.attachment.entries, & &1.client_name)
 
-    if text == "" or socket.assigns.streaming do
+    if (text == "" and filenames == []) or socket.assigns.streaming do
       {:noreply, socket}
     else
-      socket = ensure_conversation(socket, text)
+      socket = ensure_conversation(socket, title_source(text, filenames))
       conversation = socket.assigns.conversation
+      content = append_attachment_note(text, filenames)
 
-      {:ok, user_message} = Chat.create_message(conversation.id, %{role: :user, content: text})
+      {:ok, user_message} =
+        Chat.create_message(conversation.id, %{role: :user, content: content})
+
+      ingest_attachments(socket, user_message)
+
       {:ok, agent_ref} = Agent.run(conversation, self())
 
       {:noreply,
@@ -79,6 +94,12 @@ defmodule EquuleusWeb.ChatLive do
          composer_key: System.unique_integer([:positive])
        )}
     end
+  end
+
+  def handle_event("validate", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
+    {:noreply, cancel_upload(socket, :attachment, ref)}
   end
 
   def handle_event("change_backend", %{"backend" => backend}, socket) do
@@ -106,15 +127,15 @@ defmodule EquuleusWeb.ChatLive do
     end
   end
 
-  defp ensure_conversation(%{assigns: %{conversation: nil}} = socket, text) do
-    {:ok, conversation} = Chat.create_conversation(%{title: title_from_text(text)})
+  defp ensure_conversation(%{assigns: %{conversation: nil}} = socket, title_source) do
+    {:ok, conversation} = Chat.create_conversation(%{title: title_from_text(title_source)})
 
     socket
     |> assign(conversation: conversation, conversations: Chat.list_conversations())
     |> push_patch(to: ~p"/conversations/#{conversation.id}")
   end
 
-  defp ensure_conversation(socket, _text), do: socket
+  defp ensure_conversation(socket, _title_source), do: socket
 
   @title_max_length 60
 
@@ -123,6 +144,36 @@ defmodule EquuleusWeb.ChatLive do
       truncated when byte_size(truncated) < byte_size(text) -> truncated <> "…"
       truncated -> truncated
     end
+  end
+
+  defp title_source("", []), do: "New conversation"
+  defp title_source("", filenames), do: "Attached: " <> Enum.join(filenames, ", ")
+  defp title_source(text, _filenames), do: text
+
+  defp append_attachment_note(text, []), do: text
+  defp append_attachment_note("", filenames), do: "[Attached: #{Enum.join(filenames, ", ")}]"
+
+  defp append_attachment_note(text, filenames),
+    do: text <> "\n\n[Attached: #{Enum.join(filenames, ", ")}]"
+
+  defp ingest_attachments(socket, message) do
+    consume_uploaded_entries(socket, :attachment, fn %{path: tmp_path}, entry ->
+      # The upload's tmp_path has no extension, but TextExtractor dispatches
+      # on one — extract from a renamed copy, then drop it (unlike Materials,
+      # chat attachments don't keep the original file around).
+      extract_path = tmp_path <> Path.extname(entry.client_name)
+      File.cp!(tmp_path, extract_path)
+
+      with {:ok, text} <- TextExtractor.extract(extract_path),
+           {:ok, {document, _status}} <- RAG.ingest_chat_upload(message, entry.client_name, text) do
+        Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
+      end
+
+      File.rm(extract_path)
+      {:ok, entry.client_name}
+    end)
+
+    :ok
   end
 
   @impl true
@@ -197,6 +248,22 @@ defmodule EquuleusWeb.ChatLive do
   defp render_markdown(nil), do: ""
   defp render_markdown(""), do: ""
   defp render_markdown(text), do: text |> MDEx.to_html!() |> Phoenix.HTML.raw()
+
+  defp upload_error_messages(upload) do
+    general = Enum.map(upload.errors, &upload_error_to_string/1)
+
+    per_entry =
+      Enum.flat_map(upload.entries, fn entry ->
+        Enum.map(upload_errors(upload, entry), &upload_error_to_string/1)
+      end)
+
+    general ++ per_entry
+  end
+
+  defp upload_error_to_string(:too_large), do: "File is too large (max 20MB)."
+  defp upload_error_to_string(:not_accepted), do: "Unsupported file type."
+  defp upload_error_to_string(:too_many_files), do: "Up to 5 files at a time."
+  defp upload_error_to_string(other), do: to_string(other)
 
   @impl true
   def render(assigns) do
@@ -282,21 +349,56 @@ defmodule EquuleusWeb.ChatLive do
             for={to_form(%{})}
             id={"composer-#{@composer_key}"}
             phx-submit="send_message"
-            class="mt-3 flex gap-2"
+            phx-change="validate"
+            phx-drop-target={@uploads.attachment.ref}
+            class="mt-3 space-y-2"
           >
-            <.input
-              type="textarea"
-              name="text"
-              id={"composer-input-#{@composer_key}"}
-              value=""
-              rows="2"
-              class="w-full textarea"
-              placeholder="Ask about a tracked company's financials or filings…"
-              disabled={@streaming}
-            />
-            <.button disabled={@streaming}>
-              <.icon name="hero-paper-airplane" class="size-4" />
-            </.button>
+            <div
+              :if={@uploads.attachment.entries != [] or @uploads.attachment.errors != []}
+              class="flex flex-wrap items-center gap-2"
+            >
+              <span
+                :for={entry <- @uploads.attachment.entries}
+                id={"chat-upload-entry-#{entry.ref}"}
+                class="badge badge-outline gap-1"
+              >
+                <span class="truncate max-w-40">{entry.client_name}</span>
+                <button
+                  type="button"
+                  phx-click="cancel_upload"
+                  phx-value-ref={entry.ref}
+                  aria-label="Remove attachment"
+                >
+                  <.icon name="hero-x-mark" class="size-3" />
+                </button>
+              </span>
+              <span
+                :for={msg <- upload_error_messages(@uploads.attachment)}
+                class="text-xs text-error"
+              >
+                {msg}
+              </span>
+            </div>
+
+            <div class="flex gap-2">
+              <label class="btn btn-ghost btn-sm cursor-pointer" title="Attach a file">
+                <.icon name="hero-paper-clip" class="size-4" />
+                <.live_file_input upload={@uploads.attachment} class="hidden" />
+              </label>
+              <.input
+                type="textarea"
+                name="text"
+                id={"composer-input-#{@composer_key}"}
+                value=""
+                rows="2"
+                class="w-full textarea"
+                placeholder="Ask about a tracked company's financials or filings…"
+                disabled={@streaming}
+              />
+              <.button disabled={@streaming}>
+                <.icon name="hero-paper-airplane" class="size-4" />
+              </.button>
+            </div>
           </.form>
 
           <p class="mt-2 text-xs text-base-content/50">

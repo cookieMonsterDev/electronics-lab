@@ -123,6 +123,84 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert Chat.list_conversations() == []
   end
 
+  test "attaching a file ingests it as a chat_upload document and references it in the message",
+       %{conn: conn} do
+    stub_anthropic_reply("Got it.")
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    upload =
+      file_input(view, "form[phx-submit='send_message']", :attachment, [
+        %{
+          last_modified: 1_594_171_879_000,
+          name: "notes.txt",
+          content: "Some attached notes about NVDA.",
+          size: byte_size("Some attached notes about NVDA."),
+          type: "text/plain"
+        }
+      ])
+
+    assert render_upload(upload, "notes.txt") =~ "notes.txt"
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "check this file"})
+
+    [conversation] = Chat.list_conversations()
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    [user_message, _assistant] = Chat.list_messages(conversation.id)
+    assert user_message.content =~ "[Attached: notes.txt]"
+
+    assert [attachment] = Chat.list_attachments(user_message.id)
+    assert attachment.filename == "notes.txt"
+
+    assert {:ok, [%{chunk: chunk}]} =
+             Equuleus.RAG.search("attached notes", source_type: :chat_upload)
+
+    assert chunk.text =~ "Some attached notes about NVDA."
+  end
+
+  test "sending only an attachment (no text) still creates a message and titles the conversation",
+       %{conn: conn} do
+    stub_anthropic_reply("Got it.")
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    upload =
+      file_input(view, "form[phx-submit='send_message']", :attachment, [
+        %{
+          last_modified: 1_594_171_879_000,
+          name: "report.txt",
+          content: "Quarterly report contents.",
+          size: byte_size("Quarterly report contents."),
+          type: "text/plain"
+        }
+      ])
+
+    render_upload(upload, "report.txt")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => ""})
+
+    [conversation] = Chat.list_conversations()
+    assert conversation.title =~ "report.txt"
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    [user_message, _assistant] = Chat.list_messages(conversation.id)
+    assert user_message.content == "[Attached: report.txt]"
+  end
+
   test "shows a flash error when the backend fails", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
 

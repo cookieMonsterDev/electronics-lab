@@ -68,9 +68,12 @@ defmodule Equuleus.Chat.Tools do
       name: "search_knowledge_base",
       description:
         "Searches ingested filing text (Business, Risk Factors, MD&A, Financial Statements " <>
-          "sections) for relevant passages. Use this for qualitative questions (\"What did NVDA " <>
-          "say about competition risks?\"), not for exact numbers — use get_financials for those. " <>
-          "Cite results with [source:N] markers using the ids in the response.",
+          "sections), materials (books/articles/notes), and files the user attached in this " <>
+          "conversation, for relevant passages. Use this for qualitative questions (\"What did " <>
+          "NVDA say about competition risks?\") or whenever the user refers to a file they just " <>
+          "attached (\"summarize the attached document\"), not for exact numbers — use " <>
+          "get_financials for those. Cite results with [source:N] markers using the ids in the " <>
+          "response.",
       parameters: %{
         "type" => "object",
         "properties" => %{

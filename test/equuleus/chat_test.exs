@@ -77,4 +77,25 @@ defmodule Equuleus.ChatTest do
     assert {:ok, _} = Chat.delete_conversation(conversation)
     assert Chat.list_messages(conversation.id) == []
   end
+
+  test "create_attachment/4 and list_attachments/1 link a document to a message" do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "see attached"})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, {document, :inserted}} =
+      Equuleus.RAG.ingest_chat_upload(message, "notes.txt", "Attached file contents.")
+
+    assert {:ok, attachment} =
+             Chat.create_attachment(message.id, document.id, "notes.txt", "text/plain")
+
+    assert attachment.filename == "notes.txt"
+    assert attachment.mime_type == "text/plain"
+
+    assert [found] = Chat.list_attachments(message.id)
+    assert found.document_id == document.id
+  end
 end
