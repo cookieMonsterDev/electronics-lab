@@ -18,6 +18,8 @@ defmodule Equuleus.DataCase do
 
   using do
     quote do
+      use Oban.Testing, repo: Equuleus.Repo, engine: Oban.Engines.Lite
+
       alias Equuleus.Repo
 
       import Ecto

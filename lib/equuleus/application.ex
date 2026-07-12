@@ -16,6 +16,7 @@ defmodule Equuleus.Application do
       {Phoenix.PubSub, name: Equuleus.PubSub},
       {Oban, Application.fetch_env!(:equuleus, Oban)},
       Equuleus.Edgar.RateLimiter,
+      Equuleus.Companies.TickerCache,
       # Start a worker by calling: Equuleus.Worker.start_link(arg)
       # {Equuleus.Worker, arg},
       # Start to serve requests, typically the last entry

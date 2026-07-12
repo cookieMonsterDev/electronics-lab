@@ -4,7 +4,9 @@ defmodule Equuleus.SchemaTest do
   the data model in docs/build-plan.md exists, basic inserts succeed, and
   the sqlite_vec chunk_embeddings virtual table performs a KNN search.
   """
-  use Equuleus.DataCase, async: true
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use Equuleus.DataCase, async: false
 
   test "core tables accept inserts respecting foreign keys" do
     {1, [[company_id]]} =

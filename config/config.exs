@@ -17,7 +17,14 @@ config :equuleus,
 config :equuleus, Oban,
   engine: Oban.Engines.Lite,
   repo: Equuleus.Repo,
-  queues: [sync: 3, ingest: 2, embed: 2]
+  queues: [sync: 3, ingest: 2, embed: 2],
+  plugins: [
+    {Oban.Plugins.Cron,
+     crontab: [
+       # Sundays at 03:00 — SEC's own bulk ticker file rebuilds nightly.
+       {"0 3 * * 0", Equuleus.Workers.RefreshTickerCache}
+     ]}
+  ]
 
 # Configure the endpoint
 config :equuleus, EquuleusWeb.Endpoint,

@@ -14,7 +14,7 @@ defmodule EquuleusWeb.NavTest do
   test "companies page renders and highlights the companies nav link", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/companies")
 
-    assert has_element?(view, "#companies-placeholder")
+    assert has_element?(view, "#add-company-button")
     assert has_element?(view, "#nav-companies.btn-active")
   end
 
@@ -34,6 +34,6 @@ defmodule EquuleusWeb.NavTest do
       |> render_click()
       |> follow_redirect(conn, ~p"/companies")
 
-    assert has_element?(view, "#companies-placeholder")
+    assert has_element?(view, "#add-company-button")
   end
 end

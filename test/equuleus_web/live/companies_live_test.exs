@@ -1,0 +1,110 @@
+defmodule EquuleusWeb.CompaniesLiveTest do
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use EquuleusWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Equuleus.Companies
+  alias Equuleus.Companies.TickerCache
+
+  defp create_company!(attrs) do
+    {:ok, company} =
+      Companies.create_company(
+        Enum.into(attrs, %{cik: "1045810", name: "NVIDIA CORP", ticker: "NVDA"})
+      )
+
+    company
+  end
+
+  test "lists tracked companies", %{conn: conn} do
+    nvidia = create_company!(%{})
+    create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    assert has_element?(view, "#companies-#{nvidia.id}")
+    refute has_element?(view, "#companies-empty")
+  end
+
+  test "shows an empty state with no companies", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    assert has_element?(view, "#companies-empty")
+  end
+
+  test "search filters the list via push_patch", %{conn: conn} do
+    nvidia = create_company!(%{})
+    apple = create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view
+    |> element("#company-search")
+    |> render_keyup(%{"value" => "apple"})
+
+    assert_patch(view, ~p"/companies?#{[search: "apple", sort_by: "name", sort_dir: "asc"]}")
+    assert has_element?(view, "#companies-#{apple.id}")
+    refute has_element?(view, "#companies-#{nvidia.id}")
+  end
+
+  test "clicking a column header toggles sort direction", %{conn: conn} do
+    create_company!(%{})
+    create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("button[phx-value-field=ticker]") |> render_click()
+    assert_patch(view, ~p"/companies?#{[sort_by: "ticker", sort_dir: "asc"]}")
+
+    view |> element("button[phx-value-field=ticker]") |> render_click()
+    assert_patch(view, ~p"/companies?#{[sort_by: "ticker", sort_dir: "desc"]}")
+  end
+
+  test "adding a company via the ticker search modal", %{conn: conn} do
+    Req.Test.stub(Equuleus.Edgar, fn conn ->
+      Req.Test.json(conn, %{
+        "0" => %{"cik_str" => 1_045_810, "ticker" => "NVDA", "title" => "NVIDIA CORP"}
+      })
+    end)
+
+    Req.Test.allow(Equuleus.Edgar, self(), Process.whereis(TickerCache))
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("#add-company-button") |> render_click()
+    assert has_element?(view, "#add-company-modal[open]")
+
+    view |> element("#add-company-search") |> render_keyup(%{"value" => "nvda"})
+    assert has_element?(view, "#ticker-result-0001045810")
+
+    view |> element("#ticker-result-0001045810") |> render_click()
+
+    refute has_element?(view, "#add-company-modal[open]")
+    assert has_element?(view, "#companies-empty") == false
+    assert render(view) =~ "NVIDIA CORP"
+  end
+
+  test "archiving and unarchiving toggles the status badge and buttons", %{conn: conn} do
+    company = create_company!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("button[phx-click=archive][phx-value-id='#{company.id}']") |> render_click()
+    assert has_element?(view, "button[phx-click=unarchive][phx-value-id='#{company.id}']")
+
+    view |> element("button[phx-click=unarchive][phx-value-id='#{company.id}']") |> render_click()
+    assert has_element?(view, "button[phx-click=archive][phx-value-id='#{company.id}']")
+  end
+
+  test "deleting a company removes its row and shows the empty state", %{conn: conn} do
+    company = create_company!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("button[phx-click=delete][phx-value-id='#{company.id}']") |> render_click()
+
+    refute has_element?(view, "#companies-#{company.id}")
+    assert has_element?(view, "#companies-empty")
+  end
+end

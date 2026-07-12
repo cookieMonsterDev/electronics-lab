@@ -1,24 +1,341 @@
 defmodule EquuleusWeb.CompaniesLive do
   use EquuleusWeb, :live_view
 
+  alias Equuleus.Companies
+  alias Equuleus.Companies.Company
+
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, page_title: "Companies")}
+    {:ok,
+     socket
+     |> assign(
+       page_title: "Companies",
+       show_add_modal: false,
+       ticker_query: "",
+       ticker_results: []
+     )}
   end
+
+  @impl true
+  def handle_params(params, _url, socket) do
+    search = params["search"] || ""
+    sort_by = parse_sort_by(params["sort_by"])
+    sort_dir = parse_sort_dir(params["sort_dir"])
+    status = params["status"]
+
+    companies =
+      Companies.list_companies(
+        search: search,
+        sort_by: sort_by,
+        sort_dir: sort_dir,
+        status: status
+      )
+
+    {:noreply,
+     socket
+     |> assign(
+       search: search,
+       sort_by: sort_by,
+       sort_dir: sort_dir,
+       status: status,
+       companies_count: length(companies)
+     )
+     |> stream(:companies, companies, reset: true)}
+  end
+
+  @impl true
+  def handle_event("search", %{"value" => term}, socket) do
+    {:noreply, push_patch(socket, to: build_path(socket, search: term))}
+  end
+
+  def handle_event("toggle_sort", %{"field" => field}, socket) do
+    new_sort_by = parse_sort_by(field)
+
+    new_sort_dir =
+      if new_sort_by == socket.assigns.sort_by and socket.assigns.sort_dir == :asc,
+        do: :desc,
+        else: :asc
+
+    {:noreply, push_patch(socket, to: build_path(socket, sort_by: field, sort_dir: new_sort_dir))}
+  end
+
+  def handle_event("filter_status", %{"status" => status}, socket) do
+    {:noreply, push_patch(socket, to: build_path(socket, status: status))}
+  end
+
+  def handle_event("open_add_modal", _params, socket) do
+    {:noreply, assign(socket, show_add_modal: true, ticker_query: "", ticker_results: [])}
+  end
+
+  def handle_event("close_add_modal", _params, socket) do
+    {:noreply, assign(socket, show_add_modal: false)}
+  end
+
+  def handle_event("ticker_search", %{"value" => query}, socket) do
+    results = if String.trim(query) == "", do: [], else: Companies.search_tickers(query, limit: 8)
+    {:noreply, assign(socket, ticker_query: query, ticker_results: results)}
+  end
+
+  def handle_event("select_ticker", %{"cik" => cik, "ticker" => ticker, "name" => name}, socket) do
+    case Companies.create_company(%{cik: cik, ticker: ticker, name: name}) do
+      {:ok, company} ->
+        {:noreply,
+         socket
+         |> assign(show_add_modal: false, companies_count: socket.assigns.companies_count + 1)
+         |> stream_insert(:companies, company, at: 0)
+         |> put_flash(:info, "Added #{company.name} (#{company.ticker}).")}
+
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, "Couldn't add company: #{error_summary(changeset)}")}
+    end
+  end
+
+  def handle_event("archive", %{"id" => id}, socket) do
+    company = Companies.get_company!(id)
+    {:ok, archived} = Companies.archive_company(company)
+    {:noreply, stream_insert(socket, :companies, archived)}
+  end
+
+  def handle_event("unarchive", %{"id" => id}, socket) do
+    company = Companies.get_company!(id)
+    {:ok, active} = Companies.unarchive_company(company)
+    {:noreply, stream_insert(socket, :companies, active)}
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    company = Companies.get_company!(id)
+    {:ok, _} = Companies.delete_company(company)
+
+    {:noreply,
+     socket
+     |> assign(companies_count: socket.assigns.companies_count - 1)
+     |> stream_delete(:companies, company)}
+  end
+
+  defp build_path(socket, overrides) do
+    params =
+      %{
+        search: socket.assigns.search,
+        sort_by: socket.assigns.sort_by,
+        sort_dir: socket.assigns.sort_dir,
+        status: socket.assigns.status
+      }
+      |> Map.merge(Map.new(overrides))
+      |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+
+    ~p"/companies?#{params}"
+  end
+
+  defp parse_sort_by("ticker"), do: :ticker
+  defp parse_sort_by("cik"), do: :cik
+  defp parse_sort_by("exchange"), do: :exchange
+  defp parse_sort_by("last_synced_at"), do: :last_synced_at
+  defp parse_sort_by("status"), do: :status
+  defp parse_sort_by(_other), do: :name
+
+  defp parse_sort_dir("desc"), do: :desc
+  defp parse_sort_dir(_other), do: :asc
+
+  defp error_summary(changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Enum.reduce(opts, msg, fn {key, value}, acc ->
+        String.replace(acc, "%{#{key}}", to_string(value))
+      end)
+    end)
+    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
+  end
+
+  defp sort_indicator(assigns_sort_by, assigns_sort_dir, field) do
+    cond do
+      assigns_sort_by != field -> ""
+      assigns_sort_dir == :asc -> "▲"
+      true -> "▼"
+    end
+  end
+
+  defp status_badge(%Company{status: "active"}), do: {"badge-success", "active"}
+  defp status_badge(%Company{status: "archived"}), do: {"badge-ghost", "archived"}
+
+  defp sync_badge(%Company{sync_state: "idle"}), do: {"badge-ghost", "idle"}
+  defp sync_badge(%Company{sync_state: "queued"}), do: {"badge-info", "queued"}
+  defp sync_badge(%Company{sync_state: "running"}), do: {"badge-warning", "syncing"}
+  defp sync_badge(%Company{sync_state: "error"}), do: {"badge-error", "error"}
 
   @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} active_tab={:companies}>
-      <div
-        id="companies-placeholder"
-        class="rounded-box border border-base-200 bg-base-100 p-8 text-center"
-      >
-        <h1 class="text-lg font-semibold">Companies</h1>
-        <p class="mt-2 text-sm text-base-content/70">
-          Track companies and sync their filings soon.
-        </p>
+      <.header>
+        Companies
+        <:subtitle>Track companies and sync their filings into the knowledge base.</:subtitle>
+        <:actions>
+          <.button id="add-company-button" variant="primary" phx-click="open_add_modal">
+            <.icon name="hero-plus" class="size-4" /> Add company
+          </.button>
+        </:actions>
+      </.header>
+
+      <div class="flex flex-wrap items-center gap-3 mb-4">
+        <input
+          id="company-search"
+          type="text"
+          value={@search}
+          placeholder="Search by name, ticker, or CIK…"
+          class="input input-bordered w-full max-w-xs"
+          phx-keyup="search"
+          phx-debounce="300"
+        />
+        <div class="join">
+          <button
+            id="filter-status-all"
+            class={["btn btn-sm join-item", is_nil(@status) && "btn-active"]}
+            phx-click="filter_status"
+            phx-value-status=""
+          >
+            All
+          </button>
+          <button
+            id="filter-status-active"
+            class={["btn btn-sm join-item", @status == "active" && "btn-active"]}
+            phx-click="filter_status"
+            phx-value-status="active"
+          >
+            Active
+          </button>
+          <button
+            id="filter-status-archived"
+            class={["btn btn-sm join-item", @status == "archived" && "btn-active"]}
+            phx-click="filter_status"
+            phx-value-status="archived"
+          >
+            Archived
+          </button>
+        </div>
       </div>
+
+      <div
+        :if={@companies_count == 0}
+        id="companies-empty"
+        class="rounded-box border border-base-200 bg-base-100 p-8 text-center text-sm text-base-content/70"
+      >
+        No companies yet. Add one to start building the knowledge base.
+      </div>
+
+      <table :if={@companies_count > 0} class="table table-zebra">
+        <thead>
+          <tr>
+            <th :for={
+              {field, label} <- [
+                {"ticker", "Ticker"},
+                {"name", "Name"},
+                {"exchange", "Exchange"},
+                {"status", "Status"},
+                {"last_synced_at", "Last synced"}
+              ]
+            }>
+              <button
+                class="inline-flex items-center gap-1 font-semibold cursor-pointer"
+                phx-click="toggle_sort"
+                phx-value-field={field}
+              >
+                {label}
+                <span class="text-xs">{sort_indicator(
+                  @sort_by,
+                  @sort_dir,
+                  String.to_existing_atom(field)
+                )}</span>
+              </button>
+            </th>
+            <th><span class="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody id="companies" phx-update="stream">
+          <tr :for={{dom_id, company} <- @streams.companies} id={dom_id}>
+            <td class="font-mono">{company.ticker}</td>
+            <td>{company.name}</td>
+            <td>{company.exchange}</td>
+            <td>
+              <span class={["badge", elem(status_badge(company), 0)]}>{elem(status_badge(company), 1)}</span>
+              <span class={["badge", elem(sync_badge(company), 0)]}>{elem(sync_badge(company), 1)}</span>
+            </td>
+            <td>
+              {company.last_synced_at && Calendar.strftime(company.last_synced_at, "%Y-%m-%d %H:%M")}
+            </td>
+            <td class="whitespace-nowrap">
+              <button
+                :if={company.status == "active"}
+                class="btn btn-ghost btn-xs"
+                phx-click="archive"
+                phx-value-id={company.id}
+              >
+                Archive
+              </button>
+              <button
+                :if={company.status == "archived"}
+                class="btn btn-ghost btn-xs"
+                phx-click="unarchive"
+                phx-value-id={company.id}
+              >
+                Unarchive
+              </button>
+              <button
+                class="btn btn-ghost btn-xs text-error"
+                phx-click="delete"
+                phx-value-id={company.id}
+                data-confirm={"Permanently delete #{company.name}? This removes all its ingested data."}
+              >
+                Delete
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <dialog id="add-company-modal" class="modal" open={@show_add_modal}>
+        <div class="modal-box">
+          <h3 class="text-lg font-semibold">Add company</h3>
+          <p class="text-sm text-base-content/70 mt-1">
+            Search SEC's ticker directory by ticker or company name.
+          </p>
+
+          <input
+            id="add-company-search"
+            type="text"
+            value={@ticker_query}
+            placeholder="e.g. NVDA or NVIDIA"
+            class="input input-bordered w-full mt-4"
+            phx-keyup="ticker_search"
+            phx-debounce="200"
+            name="value"
+            autocomplete="off"
+          />
+
+          <ul id="ticker-results" class="mt-3 max-h-64 overflow-y-auto">
+            <li
+              :for={result <- @ticker_results}
+              id={"ticker-result-#{result.cik}"}
+              class="flex items-center justify-between gap-3 rounded-box p-2 hover:bg-base-200 cursor-pointer"
+              phx-click="select_ticker"
+              phx-value-cik={result.cik}
+              phx-value-ticker={result.ticker}
+              phx-value-name={result.name}
+            >
+              <span class="font-mono text-sm">{result.ticker}</span>
+              <span class="flex-1 truncate text-sm">{result.name}</span>
+            </li>
+          </ul>
+
+          <div class="modal-action">
+            <button id="close-add-company-modal" class="btn" phx-click="close_add_modal">Close</button>
+          </div>
+        </div>
+        <button
+          class="modal-backdrop"
+          phx-click="close_add_modal"
+          aria-label="Close"
+        ></button>
+      </dialog>
     </Layouts.app>
     """
   end
