@@ -44,6 +44,10 @@ config :equuleus, Equuleus.LLM.Backend.Anthropic,
   default_model: "claude-opus-4-8",
   max_tokens: 16_000
 
+# Anthropic has no embeddings endpoint, so Equuleus.RAG always embeds
+# through the local backend.
+config :equuleus, Equuleus.LLM, embed_backend: Equuleus.LLM.Backend.Ollama
+
 # Only set the key when present, so the test environment's stub key (set in
 # config/test.exs) isn't clobbered by this file loading after it.
 if api_key = System.get_env("ANTHROPIC_API_KEY") do
