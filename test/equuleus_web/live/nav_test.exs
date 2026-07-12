@@ -6,7 +6,7 @@ defmodule EquuleusWeb.NavTest do
   test "chat page renders and highlights the chat nav link", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
-    assert has_element?(view, "#chat-placeholder")
+    assert has_element?(view, "#messages-empty")
     assert has_element?(view, "#nav-chat.btn-active")
     refute has_element?(view, "#nav-companies.btn-active")
   end

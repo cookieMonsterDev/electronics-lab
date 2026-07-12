@@ -17,7 +17,8 @@ defmodule EquuleusWeb.Router do
   scope "/", EquuleusWeb do
     pipe_through :browser
 
-    live "/", ChatLive
+    live "/", ChatLive, :new
+    live "/conversations/:id", ChatLive, :show
     live "/companies", CompaniesLive
     live "/companies/:id", CompanyLive
     live "/materials", MaterialsLive

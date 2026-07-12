@@ -1,0 +1,142 @@
+defmodule EquuleusWeb.ChatLiveTest do
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use EquuleusWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Equuleus.Chat
+
+  # A brand-new conversation defaults to the "anthropic" backend (see
+  # Equuleus.LLM.default_backend/0), so the "first message" flow needs an
+  # Anthropic SSE stub, not an Ollama one.
+  defp stub_anthropic_reply(text) do
+    body =
+      Enum.map_join(
+        [
+          {"content_block_start",
+           %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+          {"content_block_delta",
+           %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: text}}},
+          {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
+          {"message_stop", %{type: "message_stop"}}
+        ],
+        "",
+        fn {event, data} -> "event: #{event}\ndata: #{Jason.encode!(data)}\n\n" end
+      )
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+  end
+
+  # The assistant's reply arrives via an async Task sending handle_info
+  # messages to the LiveView process, so it isn't visible in the HTML
+  # returned by render_submit/2 itself — poll briefly for it to land.
+  defp eventually(fun, retries \\ 100) do
+    if fun.() do
+      true
+    else
+      if retries > 0 do
+        Process.sleep(20)
+        eventually(fun, retries - 1)
+      else
+        flunk("condition was never met")
+      end
+    end
+  end
+
+  test "renders the empty state with a New chat action", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#messages-empty")
+    assert has_element?(view, "#new-conversation")
+  end
+
+  test "sending the first message creates a conversation, titles it, and streams a reply", %{
+    conn: conn
+  } do
+    stub_anthropic_reply("Hello there!")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "What is NVDA's revenue?"})
+
+    [conversation] = Chat.list_conversations()
+    assert conversation.title =~ "What is NVDA"
+    assert_patch(view, ~p"/conversations/#{conversation.id}")
+    assert render(view) =~ "revenue"
+
+    # The composer re-enabling is the LiveView's own signal that the turn
+    # (including persistence) is fully done — waiting on that instead of
+    # polling the DB directly avoids a race with the agent's Task, which
+    # sends its messages only after committing the assistant's message.
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    [_user, assistant] = Chat.list_messages(conversation.id)
+    assert assistant.role == :assistant
+    assert assistant.content == "Hello there!"
+
+    assert render(view) =~ "Hello there!"
+  end
+
+  test "loading an existing conversation renders its message history", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{title: "NVDA chat"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hi there"})
+
+    {:ok, _} =
+      Chat.create_message(conversation.id, %{role: :assistant, content: "How can I help?"})
+
+    {:ok, view, html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    assert html =~ "NVDA chat"
+    assert render(view) =~ "Hi there"
+    assert render(view) =~ "How can I help?"
+  end
+
+  test "the backend picker updates the conversation's backend and default model", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "anthropic"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("#backend-form")
+    |> render_change(%{"backend" => "ollama"})
+
+    updated = Chat.get_conversation!(conversation.id)
+    assert updated.backend == "ollama"
+    assert updated.model == Equuleus.LLM.default_model("ollama")
+  end
+
+  test "deleting the active conversation navigates back to the new-chat state", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation()
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("button[phx-click='delete_conversation'][phx-value-id='#{conversation.id}']")
+    |> render_click()
+
+    assert_patch(view, ~p"/")
+    assert Chat.list_conversations() == []
+  end
+
+  test "shows a flash error when the backend fails", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hi"})
+
+    eventually(fn -> render(view) =~ "hit an error" end)
+    refute has_element?(view, "textarea[name='text'][disabled]")
+  end
+end
