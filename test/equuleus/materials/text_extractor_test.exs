@@ -54,11 +54,39 @@ defmodule Equuleus.Materials.TextExtractorTest do
     assert message =~ "Unsupported file type"
   end
 
-  test "extract/1 returns an error for .pdf (not yet supported)" do
+  # A hand-written minimal PDF (no xref table needed — poppler falls back to
+  # a linear scan) with a single page of text, enough to exercise pdftotext
+  # without a binary fixture file.
+  defp minimal_pdf do
+    """
+    %PDF-1.1
+    1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+    3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 200 200] /Contents 5 0 R >> endobj
+    4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+    5 0 obj << /Length 44 >>
+    stream
+    BT /F1 24 Tf 20 100 Td (Hello PDF) Tj ET
+    endstream
+    endobj
+    trailer << /Root 1 0 R /Size 6 >>
+    %%EOF
+    """
+  end
+
+  test "extract/1 extracts text from a .pdf via pdftotext" do
     path = tmp_path(".pdf")
-    File.write!(path, "irrelevant")
+    File.write!(path, minimal_pdf())
+
+    assert {:ok, text} = TextExtractor.extract(path)
+    assert text =~ "Hello PDF"
+  end
+
+  test "extract/1 returns an error for a malformed .pdf" do
+    path = tmp_path(".pdf")
+    File.write!(path, "not actually a pdf")
 
     assert {:error, message} = TextExtractor.extract(path)
-    assert message =~ "PDF extraction isn't supported yet"
+    assert message =~ "pdftotext failed"
   end
 end
