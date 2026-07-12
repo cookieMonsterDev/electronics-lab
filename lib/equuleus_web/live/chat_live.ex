@@ -4,6 +4,7 @@ defmodule EquuleusWeb.ChatLive do
   alias Equuleus.Chat
   alias Equuleus.Chat.Agent
   alias Equuleus.LLM
+  alias Equuleus.LLM.Pricing
   alias Equuleus.Materials.TextExtractor
   alias Equuleus.RAG
 
@@ -35,6 +36,7 @@ defmodule EquuleusWeb.ChatLive do
 
       _ ->
         conversation = Chat.get_conversation!(id)
+        messages = Chat.list_messages(conversation.id)
 
         {:noreply,
          socket
@@ -44,9 +46,10 @@ defmodule EquuleusWeb.ChatLive do
            streaming: false,
            agent_ref: nil,
            turn_texts: %{},
+           token_usage: token_usage(messages),
            page_title: conversation.title || "Chat"
          )
-         |> stream(:messages, Chat.list_messages(conversation.id), reset: true)}
+         |> stream(:messages, messages, reset: true)}
     end
   end
 
@@ -59,6 +62,7 @@ defmodule EquuleusWeb.ChatLive do
        streaming: false,
        agent_ref: nil,
        turn_texts: %{},
+       token_usage: token_usage([]),
        page_title: "Chat"
      )
      |> stream(:messages, [], reset: true)}
@@ -209,7 +213,10 @@ defmodule EquuleusWeb.ChatLive do
       end
 
     {:noreply,
-     assign(socket, turn_texts: Map.delete(socket.assigns.turn_texts, "turn-#{iteration}"))}
+     assign(socket,
+       turn_texts: Map.delete(socket.assigns.turn_texts, "turn-#{iteration}"),
+       token_usage: add_token_usage(socket.assigns.token_usage, message)
+     )}
   end
 
   def handle_info({:agent_turn_result, _ref, _iteration, _message, _tool_calls}, socket),
@@ -230,6 +237,26 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   def handle_info({:agent_error, _ref, _reason}, socket), do: {:noreply, socket}
+
+  defp token_usage(messages) do
+    Enum.reduce(messages, %{input: 0, output: 0}, &add_token_usage(&2, &1))
+  end
+
+  defp add_token_usage(usage, message) do
+    %{
+      input: usage.input + (message.input_tokens || 0),
+      output: usage.output + (message.output_tokens || 0)
+    }
+  end
+
+  defp cost_label(_model, %{input: 0, output: 0}), do: nil
+
+  defp cost_label(model, usage) do
+    case Pricing.cost(model, usage.input, usage.output) do
+      nil -> nil
+      cost -> "~$" <> :erlang.float_to_binary(cost, decimals: 4)
+    end
+  end
 
   defp message_dom_id(%{id: id}), do: "message-#{id}"
 
@@ -305,22 +332,30 @@ defmodule EquuleusWeb.ChatLive do
         <div class="flex-1 flex flex-col rounded-box border border-base-200 bg-base-100 p-4 min-w-0">
           <div :if={@conversation} class="flex items-center justify-between mb-3">
             <h1 class="text-base font-semibold truncate">{@conversation.title}</h1>
-            <.form
-              for={to_form(%{})}
-              id="backend-form"
-              phx-change="change_backend"
-              class="flex items-center gap-2"
-            >
-              <select id="backend-picker" name="backend" class="select select-sm">
-                <option
-                  :for={name <- LLM.backend_names()}
-                  value={name}
-                  selected={name == @conversation.backend}
-                >
-                  {name}
-                </option>
-              </select>
-            </.form>
+            <div class="flex items-center gap-3">
+              <span id="token-usage" class="text-xs text-base-content/50 whitespace-nowrap">
+                {@token_usage.input} in · {@token_usage.output} out
+                <span :if={cost_label(@conversation.model, @token_usage)}>
+                  · {cost_label(@conversation.model, @token_usage)}
+                </span>
+              </span>
+              <.form
+                for={to_form(%{})}
+                id="backend-form"
+                phx-change="change_backend"
+                class="flex items-center gap-2"
+              >
+                <select id="backend-picker" name="backend" class="select select-sm">
+                  <option
+                    :for={name <- LLM.backend_names()}
+                    value={name}
+                    selected={name == @conversation.backend}
+                  >
+                    {name}
+                  </option>
+                </select>
+              </.form>
+            </div>
           </div>
 
           <div id="messages" phx-update="stream" class="flex-1 overflow-y-auto space-y-3 pr-1">

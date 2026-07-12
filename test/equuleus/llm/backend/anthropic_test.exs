@@ -212,6 +212,41 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
              response.tool_calls
   end
 
+  test "stream_chat/4 sends the system prompt with prompt caching enabled" do
+    body =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 1}}}},
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "end_turn"}, usage: %{output_tokens: 1}}},
+        {"message_stop", %{type: "message_stop"}}
+      ])
+
+    Req.Test.stub(Anthropic, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      request_body = Jason.decode!(raw_body)
+
+      assert request_body["system"] == [
+               %{
+                 "type" => "text",
+                 "text" => "You are a financial assistant.",
+                 "cache_control" => %{"type" => "ephemeral"}
+               }
+             ]
+
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    assert {:ok, ref} =
+             Anthropic.stream_chat(
+               [%{role: "user", content: "hi"}],
+               [],
+               [system: "You are a financial assistant."],
+               self()
+             )
+
+    assert_receive {:llm_stream_end, ^ref, _response}
+  end
+
   test "stream_chat/4 surfaces non-200 responses as an error" do
     Req.Test.stub(Anthropic, fn conn ->
       conn

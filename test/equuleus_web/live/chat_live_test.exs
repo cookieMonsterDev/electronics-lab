@@ -82,6 +82,68 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert render(view) =~ "Hello there!"
   end
 
+  defp stub_anthropic_reply_with_usage(text, input_tokens, output_tokens) do
+    body =
+      Enum.map_join(
+        [
+          {"message_start",
+           %{type: "message_start", message: %{usage: %{input_tokens: input_tokens}}}},
+          {"content_block_start",
+           %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+          {"content_block_delta",
+           %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: text}}},
+          {"message_delta",
+           %{
+             type: "message_delta",
+             delta: %{stop_reason: "end_turn"},
+             usage: %{output_tokens: output_tokens}
+           }},
+          {"message_stop", %{type: "message_stop"}}
+        ],
+        "",
+        fn {event, data} -> "event: #{event}\ndata: #{Jason.encode!(data)}\n\n" end
+      )
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+  end
+
+  test "shows accumulated token usage and a cost estimate for a priced model", %{conn: conn} do
+    stub_anthropic_reply_with_usage("Hi!", 100, 20)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hi"})
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    assert has_element?(view, "#token-usage", "100 in")
+    assert has_element?(view, "#token-usage", "20 out")
+    assert render(view) =~ "~$"
+  end
+
+  test "shows no cost estimate for an unpriced (local) model", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    {:ok, _} =
+      Chat.create_message(conversation.id, %{
+        role: :assistant,
+        content: "hello",
+        input_tokens: 10,
+        output_tokens: 5
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    assert has_element?(view, "#token-usage", "10 in")
+    assert has_element?(view, "#token-usage", "5 out")
+    refute render(view) =~ "~$"
+  end
+
   test "loading an existing conversation renders its message history", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{title: "NVDA chat"})
     {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hi there"})
