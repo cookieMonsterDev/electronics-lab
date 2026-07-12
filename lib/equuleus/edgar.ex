@@ -37,6 +37,22 @@ defmodule Equuleus.Edgar do
     get("https://www.sec.gov", "/files/company_tickers.json", opts)
   end
 
+  @doc """
+  Fetches a filing document's raw body (HTML) from its full URL — e.g. a
+  filing's `primary_doc_url` under `sec.gov/Archives`. Unlike the JSON
+  endpoints above, `url` is already absolute; the body is returned as-is
+  (Req only auto-decodes JSON responses, and SEC serves filings as
+  `text/html`).
+  """
+  def fetch_document(url, opts \\ []) do
+    RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
+
+    [url: url, headers: [{"user-agent", user_agent(opts)}]]
+    |> Keyword.merge(req_options(opts))
+    |> Req.request()
+    |> handle_response()
+  end
+
   defp get(base_url, path, opts) do
     RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
 

@@ -169,4 +169,45 @@ defmodule EquuleusWeb.CompanyLiveTest do
     refute render(view) =~ "Fetching profile"
     assert render(view) =~ "Last synced"
   end
+
+  test "shows the :filings step label and the knowledge-base status per filing", %{
+    conn: conn,
+    company: company
+  } do
+    {:ok, _} =
+      Companies.sync_profile(company, %{
+        "filings" => %{
+          "recent" => %{
+            "accessionNumber" => ["0001045810-26-000021"],
+            "form" => ["10-K"],
+            "filingDate" => ["2026-02-25"],
+            "reportDate" => ["2026-01-25"],
+            "primaryDocument" => ["nvda-20260125.htm"],
+            "size" => [1000],
+            "isXBRL" => [1]
+          }
+        }
+      })
+
+    [filing] = Companies.list_filings(company.id)
+
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, {:running, :filings}})
+    assert render(view) =~ "Fetching &amp; embedding filings"
+
+    assert has_element?(view, "#knowledge-base-count", "0 in knowledge base")
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, _} =
+      Equuleus.RAG.ingest_filing(filing, "<html><body><p>NVIDIA designs GPUs.</p></body></html>")
+
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+
+    assert has_element?(view, "#filing-#{filing.id} .badge", "Ingested")
+    assert has_element?(view, "#knowledge-base-count", "1 in knowledge base")
+  end
 end

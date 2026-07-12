@@ -3,6 +3,7 @@ defmodule EquuleusWeb.CompanyLive do
 
   alias Equuleus.Companies
   alias Equuleus.Financials
+  alias Equuleus.RAG
   alias Equuleus.Workers.CompanySync
 
   @impl true
@@ -52,11 +53,15 @@ defmodule EquuleusWeb.CompanyLive do
   end
 
   defp assign_company_data(socket, company) do
+    filings = Companies.list_filings(company.id)
+
     assign(socket,
       page_title: company.name,
       company: company,
       facts: Enum.uniq_by(Financials.list_facts(company.id), & &1.tag),
-      filings: Companies.list_filings(company.id),
+      filings: filings,
+      ingested_filing_ids: RAG.ingested_filing_ids(Enum.map(filings, & &1.id)),
+      knowledge_base_document_count: RAG.filing_document_count(company.id),
       syncing_step: socket.assigns[:syncing_step]
     )
   end
@@ -65,6 +70,7 @@ defmodule EquuleusWeb.CompanyLive do
 
   defp step_label(:profile), do: "Fetching profile & filings…"
   defp step_label(:facts), do: "Fetching financial facts…"
+  defp step_label(:filings), do: "Fetching & embedding filings into the knowledge base…"
   defp step_label(:queued), do: "Queued…"
   defp step_label(nil), do: nil
 
@@ -177,7 +183,12 @@ defmodule EquuleusWeb.CompanyLive do
       </div>
 
       <section id="filings" class="mt-6 rounded-box border border-base-200 bg-base-100 p-6">
-        <h2 class="text-base font-semibold mb-3">Filings</h2>
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-base font-semibold">Filings</h2>
+          <span id="knowledge-base-count" class="text-sm text-base-content/70">
+            {@knowledge_base_document_count} in knowledge base
+          </span>
+        </div>
         <div :if={@filings == []} class="text-sm text-base-content/70">
           No filings yet — run a sync to pull them from SEC.
         </div>
@@ -188,6 +199,7 @@ defmodule EquuleusWeb.CompanyLive do
                 <th>Form</th>
                 <th>Filed</th>
                 <th>Period</th>
+                <th>Knowledge base</th>
                 <th><span class="sr-only">Document</span></th>
               </tr>
             </thead>
@@ -196,6 +208,20 @@ defmodule EquuleusWeb.CompanyLive do
                 <td>{filing.form}</td>
                 <td>{filing.filing_date}</td>
                 <td>{filing.report_date}</td>
+                <td>
+                  <span
+                    :if={MapSet.member?(@ingested_filing_ids, filing.id)}
+                    class="badge badge-success badge-sm"
+                  >
+                    Ingested
+                  </span>
+                  <span
+                    :if={!MapSet.member?(@ingested_filing_ids, filing.id)}
+                    class="text-xs text-base-content/40"
+                  >
+                    —
+                  </span>
+                </td>
                 <td>
                   <a
                     :if={filing.primary_doc_url}
