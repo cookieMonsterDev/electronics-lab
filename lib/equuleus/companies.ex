@@ -46,6 +46,9 @@ defmodule Equuleus.Companies do
 
   def get_company!(id), do: Repo.get!(Company, id)
 
+  @doc "Looks up a tracked company by its exact ticker, or nil if none matches."
+  def get_by_ticker(ticker), do: Repo.get_by(Company, ticker: ticker)
+
   @doc "Builds a changeset for form rendering."
   def change_company(%Company{} = company \\ %Company{}, attrs \\ %{}) do
     Company.changeset(company, attrs)

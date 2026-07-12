@@ -1,0 +1,80 @@
+defmodule Equuleus.ChatTest do
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use Equuleus.DataCase, async: false
+
+  alias Equuleus.Chat
+  alias Equuleus.Chat.Conversation
+
+  test "create_conversation/1 defaults backend/model/title when not given" do
+    assert {:ok, conversation} = Chat.create_conversation()
+
+    assert conversation.backend in Equuleus.LLM.backend_names()
+    assert conversation.model != nil
+    assert conversation.title == "New conversation"
+  end
+
+  test "create_conversation/1 respects explicit attrs" do
+    assert {:ok, conversation} =
+             Chat.create_conversation(%{backend: "ollama", model: "qwen3", title: "NVDA chat"})
+
+    assert conversation.backend == "ollama"
+    assert conversation.model == "qwen3"
+    assert conversation.title == "NVDA chat"
+  end
+
+  test "create_conversation/1 rejects an unknown backend" do
+    assert {:error, changeset} = Chat.create_conversation(%{backend: "made-up", model: "x"})
+    assert "is invalid" in errors_on(changeset).backend
+  end
+
+  test "list_conversations/0 orders by most recently active" do
+    {:ok, older} = Chat.create_conversation(%{title: "older"})
+    {:ok, newer} = Chat.create_conversation(%{title: "newer"})
+
+    # updated_at has second-level precision, so set explicit, well-separated
+    # timestamps rather than relying on wall-clock timing between the two
+    # inserts above (which could land in the same second).
+    set_updated_at(older, ~N[2026-01-01 00:00:20])
+    set_updated_at(newer, ~N[2026-01-01 00:00:10])
+
+    assert Enum.map(Chat.list_conversations(), & &1.id) == [older.id, newer.id]
+
+    Chat.touch_conversation(newer)
+
+    assert Enum.map(Chat.list_conversations(), & &1.id) == [newer.id, older.id]
+  end
+
+  defp set_updated_at(%Conversation{id: id}, naive_datetime) do
+    Repo.update_all(from(c in Conversation, where: c.id == ^id),
+      set: [updated_at: naive_datetime]
+    )
+  end
+
+  test "create_message/2 and list_messages/1 round-trip content and content_blocks" do
+    {:ok, conversation} = Chat.create_conversation()
+
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    {:ok, _assistant} =
+      Chat.create_message(conversation.id, %{
+        role: :assistant,
+        content: "checking",
+        content_blocks: [%{"type" => "tool_use", "id" => "t1", "name" => "get_financials"}]
+      })
+
+    assert [user_message, assistant_message] = Chat.list_messages(conversation.id)
+    assert user_message.role == :user
+    assert user_message.content == "hi"
+    assert assistant_message.role == :assistant
+    assert [%{"type" => "tool_use", "id" => "t1"}] = assistant_message.content_blocks
+  end
+
+  test "delete_conversation/1 cascades to its messages" do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, _message} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    assert {:ok, _} = Chat.delete_conversation(conversation)
+    assert Chat.list_messages(conversation.id) == []
+  end
+end

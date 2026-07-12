@@ -1,0 +1,154 @@
+defmodule Equuleus.Chat.AgentTest do
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use Equuleus.DataCase, async: false
+
+  alias Equuleus.Chat
+  alias Equuleus.Chat.Agent
+  alias Equuleus.Companies
+  alias Equuleus.Financials
+
+  defp ndjson(lines), do: Enum.map_join(lines, "\n", &Jason.encode!/1)
+
+  test "run/2 streams and persists a single text-only turn" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    body =
+      ndjson([
+        %{message: %{role: "assistant", content: "Hello"}, done: false},
+        %{message: %{role: "assistant", content: " there"}, done: false},
+        %{
+          message: %{role: "assistant", content: ""},
+          done: true,
+          done_reason: "stop",
+          prompt_eval_count: 3,
+          eval_count: 2
+        }
+      ])
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:agent_turn_delta, ^ref, 0, "Hello"}
+    assert_receive {:agent_turn_delta, ^ref, 0, " there"}
+    assert_receive {:agent_turn_result, ^ref, 0, message, []}
+    assert_receive {:agent_done, ^ref}
+    refute_received {:agent_error, ^ref, _reason}
+
+    assert message.role == :assistant
+    assert message.content == "Hello there"
+    assert message.input_tokens == 3
+    assert message.output_tokens == 2
+
+    assert [user_message, assistant_message] = Chat.list_messages(conversation.id)
+    assert user_message.role == :user
+    assert assistant_message.id == message.id
+
+    assert Chat.get_conversation!(conversation.id).updated_at != nil
+  end
+
+  test "run/2 executes a tool call turn, then streams the final answer" do
+    {:ok, company} =
+      Companies.create_company(%{cik: "1045810", name: "NVIDIA Corp", ticker: "NVDA"})
+
+    Financials.sync_facts(company.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Revenues" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 130_497_000_000,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "NVDA revenue?"})
+
+    tool_call_turn =
+      ndjson([
+        %{
+          message: %{
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              %{function: %{name: "get_financials", arguments: %{ticker: "NVDA"}}}
+            ]
+          },
+          done: false
+        },
+        %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+      ])
+
+    final_turn =
+      ndjson([
+        %{
+          message: %{role: "assistant", content: "NVDA's FY2026 revenue was $130.5B."},
+          done: false
+        },
+        %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+      ])
+
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+      body = if turn == 0, do: tool_call_turn, else: final_turn
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:agent_turn_result, ^ref, 0, tool_turn_message, tool_calls}, 1000
+    assert [%{name: "get_financials", input: %{"ticker" => "NVDA"}, id: nil}] = tool_calls
+
+    assert [%{"type" => "tool_use", "name" => "get_financials"}] =
+             tool_turn_message.content_blocks
+
+    assert_receive {:agent_turn_delta, ^ref, 1, "NVDA's FY2026 revenue was $130.5B."}
+    assert_receive {:agent_turn_result, ^ref, 1, final_message, []}
+    assert_receive {:agent_done, ^ref}
+
+    assert final_message.content == "NVDA's FY2026 revenue was $130.5B."
+
+    messages = Chat.list_messages(conversation.id)
+    assert length(messages) == 4
+
+    assert [user, assistant_tool_call, tool_result, assistant_final] = messages
+    assert user.role == :user
+    assert assistant_tool_call.role == :assistant
+    assert tool_result.role == :tool
+    assert assistant_final.role == :assistant
+
+    assert [%{"tool_use_id" => nil, "name" => "get_financials", "content" => content}] =
+             tool_result.content_blocks
+
+    assert Jason.decode!(content)["facts"] != []
+  end
+
+  test "run/2 reports an error when the backend fails" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
+    end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:agent_error, ^ref, {:http_error, 500, %{"error" => "boom"}}}
+  end
+end
