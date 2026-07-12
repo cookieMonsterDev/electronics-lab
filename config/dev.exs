@@ -1,5 +1,16 @@
 import Config
 
+config :git_hooks,
+  auto_install: true,
+  verbose: true,
+  hooks: [
+    commit_msg: [
+      tasks: [
+        {:file, "./priv/scripts/commit-msg", include_hook_args: true}
+      ]
+    ]
+  ]
+
 # Configure your database
 config :equuleus, Equuleus.Repo,
   database: Path.expand("../equuleus_dev.db", __DIR__),
