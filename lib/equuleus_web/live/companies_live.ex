@@ -182,7 +182,7 @@ defmodule EquuleusWeb.CompaniesLive do
           type="text"
           value={@search}
           placeholder="Search by name, ticker, or CIK…"
-          class="input input-bordered w-full max-w-xs"
+          class="input input-bordered input-sm w-full max-w-xs"
           phx-keyup="search"
           phx-debounce="300"
         />
