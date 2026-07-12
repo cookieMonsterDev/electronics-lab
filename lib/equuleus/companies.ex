@@ -193,6 +193,19 @@ defmodule Equuleus.Companies do
     |> Repo.all()
   end
 
+  @doc """
+  Lists the most recent filings across all tracked companies (most recent
+  first), with each filing's `:company` preloaded. Used by the
+  `list_recent_filings` agent tool for a cross-company recent-activity feed.
+  """
+  def list_recent_filings(limit \\ 10) do
+    Filing
+    |> order_by([f], desc: f.filing_date)
+    |> limit(^limit)
+    |> preload(:company)
+    |> Repo.all()
+  end
+
   @doc "Updates a company's sync_state/sync_error, stamping last_synced_at when it turns idle."
   def update_sync_state(%Company{} = company, sync_state, sync_error \\ nil) do
     attrs = %{sync_state: sync_state, sync_error: sync_error}

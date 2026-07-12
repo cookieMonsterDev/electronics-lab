@@ -216,6 +216,33 @@ defmodule Equuleus.RAG do
   end
 
   @doc """
+  Fetches a filing's full section text — every chunk tagged with `section`
+  (see `Equuleus.RAG.FilingExtractor`'s `:business`/`:risk_factors`/`:mdna`/
+  `:financial_statements` atoms), concatenated in position order. Bigger
+  context than a single `search/2` chunk result, for the agent's
+  `get_filing_section` tool. Returns `{:error, :not_ingested}` if the filing
+  has no document yet, or `{:error, :section_not_found}` if it does but
+  never matched that section (e.g. irregular filing formatting).
+  """
+  def filing_section(filing_id, section) do
+    case Repo.get_by(Document, source_type: :filing, source_id: filing_id) do
+      nil ->
+        {:error, :not_ingested}
+
+      document ->
+        text =
+          Chunk
+          |> where([c], c.document_id == ^document.id)
+          |> order_by([c], asc: c.position)
+          |> Repo.all()
+          |> Enum.filter(&(&1.metadata["section"] == Atom.to_string(section)))
+          |> Enum.map_join(" ", & &1.text)
+
+        if text == "", do: {:error, :section_not_found}, else: {:ok, text}
+    end
+  end
+
+  @doc """
   Deletes the ingested document (and its chunks/embeddings) for a given
   `source_type`/`source_id`, if one exists — used before deleting a
   material outright, since `documents.source_id` isn't a real foreign key

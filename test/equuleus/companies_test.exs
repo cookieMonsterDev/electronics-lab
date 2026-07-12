@@ -139,4 +139,65 @@ defmodule Equuleus.CompaniesTest do
     assert idle.sync_state == "idle"
     assert idle.last_synced_at != nil
   end
+
+  test "list_recent_filings/1 lists filings across companies, newest first, with company preloaded" do
+    {:ok, nvidia} = Companies.create_company(company_attrs(%{}))
+
+    {:ok, apple} =
+      Companies.create_company(
+        company_attrs(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+      )
+
+    Companies.sync_profile(nvidia, %{
+      "filings" => %{
+        "recent" => %{
+          "accessionNumber" => ["nvda-acc"],
+          "form" => ["10-K"],
+          "filingDate" => ["2026-01-01"],
+          "reportDate" => ["2025-12-31"],
+          "primaryDocument" => ["nvda.htm"],
+          "size" => [1000],
+          "isXBRL" => [1]
+        }
+      }
+    })
+
+    Companies.sync_profile(apple, %{
+      "filings" => %{
+        "recent" => %{
+          "accessionNumber" => ["aapl-acc"],
+          "form" => ["10-Q"],
+          "filingDate" => ["2026-03-01"],
+          "reportDate" => ["2026-02-28"],
+          "primaryDocument" => ["aapl.htm"],
+          "size" => [2000],
+          "isXBRL" => [1]
+        }
+      }
+    })
+
+    assert [most_recent, older] = Companies.list_recent_filings()
+    assert most_recent.company.ticker == "AAPL"
+    assert older.company.ticker == "NVDA"
+  end
+
+  test "list_recent_filings/1 respects the limit" do
+    {:ok, company} = Companies.create_company(company_attrs(%{}))
+
+    Companies.sync_profile(company, %{
+      "filings" => %{
+        "recent" => %{
+          "accessionNumber" => ["acc-1", "acc-2"],
+          "form" => ["10-K", "10-Q"],
+          "filingDate" => ["2026-01-01", "2026-02-01"],
+          "reportDate" => ["2025-12-31", "2026-01-31"],
+          "primaryDocument" => ["a.htm", "b.htm"],
+          "size" => [1000, 1000],
+          "isXBRL" => [1, 1]
+        }
+      }
+    })
+
+    assert [_one] = Companies.list_recent_filings(1)
+  end
 end

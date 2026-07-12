@@ -196,4 +196,30 @@ defmodule Equuleus.RAGTest do
     assert {:ok, [%{chunk: chunk}]} = RAG.search("attached file", source_type: :chat_upload)
     assert chunk.text =~ "Attached file contents."
   end
+
+  test "filing_section/2 returns a section's full text across all its chunks", %{filing: filing} do
+    html = """
+    <html><body>
+    <p>Item 1A. Risk Factors 10</p>
+    <p>Item 1A. Risk Factors</p>
+    <p>Our business faces risks from competition and supply chain disruption.</p>
+    </body></html>
+    """
+
+    {:ok, _} = RAG.ingest_filing(filing, html)
+
+    assert {:ok, text} = RAG.filing_section(filing.id, :risk_factors)
+    assert text =~ "competition"
+  end
+
+  test "filing_section/2 errors when the filing hasn't been ingested" do
+    assert {:error, :not_ingested} = RAG.filing_section(-1, :risk_factors)
+  end
+
+  test "filing_section/2 errors when the section was never matched", %{filing: filing} do
+    html = "<html><body><p>Just some notes, no recognizable sections.</p></body></html>"
+    {:ok, _} = RAG.ingest_filing(filing, html)
+
+    assert {:error, :section_not_found} = RAG.filing_section(filing.id, :risk_factors)
+  end
 end

@@ -15,14 +15,18 @@ defmodule Equuleus.Chat.ToolsTest do
     %{company: company}
   end
 
-  test "definitions/0 covers the first four Phase 3 tools with a name/description/parameters shape" do
+  test "definitions/0 covers all build-plan tools with a name/description/parameters shape" do
     names = Enum.map(Tools.definitions(), & &1.name)
 
     assert names == [
              "list_companies",
              "get_company_profile",
              "get_financials",
-             "search_knowledge_base"
+             "compare_companies",
+             "search_knowledge_base",
+             "get_filing_section",
+             "search_materials",
+             "list_recent_filings"
            ]
 
     for tool <- Tools.definitions() do
@@ -128,6 +132,153 @@ defmodule Equuleus.Chat.ToolsTest do
 
     assert source.source == 1
     assert source.text =~ "NVIDIA designs GPUs"
+  end
+
+  test "execute/2 compare_companies returns each ticker's facts, or an error for untracked ones",
+       %{
+         company: company
+       } do
+    Financials.sync_facts(company.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Revenues" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 130_497_000_000,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    assert {:ok, %{comparison: [nvda, amd]}} =
+             Tools.execute("compare_companies", %{
+               "tickers" => ["NVDA", "AMD"],
+               "tag" => "Revenues"
+             })
+
+    assert nvda.ticker == "NVDA"
+    assert [%{value: _}] = nvda.facts
+
+    assert amd.ticker == "AMD"
+    assert amd.error =~ "AMD"
+  end
+
+  test "execute/2 get_filing_section fetches a named section's full text", %{company: company} do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, _} =
+      Companies.sync_profile(company, %{
+        "filings" => %{
+          "recent" => %{
+            "accessionNumber" => ["0001045810-26-000021"],
+            "form" => ["10-K"],
+            "filingDate" => ["2026-02-25"],
+            "reportDate" => ["2026-01-25"],
+            "primaryDocument" => ["nvda-20260125.htm"],
+            "size" => [1000],
+            "isXBRL" => [1]
+          }
+        }
+      })
+
+    [filing] = Companies.list_filings(company.id)
+
+    html = """
+    <html><body>
+    <p>Item 1A. Risk Factors 10</p>
+    <p>Item 1A. Risk Factors</p>
+    <p>Our business faces risks from competition.</p>
+    </body></html>
+    """
+
+    {:ok, _} = RAG.ingest_filing(filing, html)
+
+    assert {:ok, %{text: text}} =
+             Tools.execute("get_filing_section", %{
+               "ticker" => "NVDA",
+               "form" => "10-K",
+               "section" => "risk_factors"
+             })
+
+    assert text =~ "competition"
+  end
+
+  test "execute/2 get_filing_section errors for an unrecognized section", %{company: company} do
+    assert {:error, message} =
+             Tools.execute("get_filing_section", %{
+               "ticker" => company.ticker,
+               "form" => "10-K",
+               "section" => "not_a_section"
+             })
+
+    assert message =~ "Unknown section"
+  end
+
+  test "execute/2 search_materials scopes results to ingested materials", %{company: company} do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, material} =
+      Equuleus.Materials.create_material(%{kind: :book, title: "The Intelligent Investor"})
+
+    {:ok, _} = RAG.ingest_material(material, "Margin of safety is the central concept.")
+
+    {:ok, _} =
+      RAG.ingest_filing(
+        %{
+          id: 1,
+          company_id: company.id,
+          form: "10-K",
+          filing_date: ~D[2026-02-25],
+          report_date: ~D[2026-01-25],
+          primary_doc_url: "https://example.com/nvda.htm"
+        },
+        "<html><body><p>NVIDIA designs GPUs for gaming and margin.</p></body></html>"
+      )
+
+    assert {:ok, %{sources: [source]}} =
+             Tools.execute("search_materials", %{"query" => "margin of safety"})
+
+    assert source.title == "The Intelligent Investor"
+  end
+
+  test "execute/2 list_recent_filings lists filings across tracked companies, newest first", %{
+    company: company
+  } do
+    {:ok, _} =
+      Companies.sync_profile(company, %{
+        "filings" => %{
+          "recent" => %{
+            "accessionNumber" => ["acc-1", "acc-2"],
+            "form" => ["10-K", "10-Q"],
+            "filingDate" => ["2026-01-01", "2026-03-01"],
+            "reportDate" => ["2025-12-31", "2026-02-28"],
+            "primaryDocument" => ["a.htm", "b.htm"],
+            "size" => [1000, 2000],
+            "isXBRL" => [1, 1]
+          }
+        }
+      })
+
+    assert {:ok, %{filings: [most_recent | _] = filings}} =
+             Tools.execute("list_recent_filings", %{})
+
+    assert length(filings) == 2
+    assert most_recent.form == "10-Q"
+    assert most_recent.ticker == company.ticker
   end
 
   test "execute/2 rejects an unknown tool name" do
