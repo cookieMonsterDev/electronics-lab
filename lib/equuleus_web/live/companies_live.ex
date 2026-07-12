@@ -269,7 +269,7 @@ defmodule EquuleusWeb.CompaniesLive do
             <td class="whitespace-nowrap">
               <button
                 :if={company.status == "active"}
-                class="btn btn-ghost btn-xs"
+                class="btn btn-ghost btn-sm"
                 phx-click="archive"
                 phx-value-id={company.id}
               >
@@ -277,14 +277,14 @@ defmodule EquuleusWeb.CompaniesLive do
               </button>
               <button
                 :if={company.status == "archived"}
-                class="btn btn-ghost btn-xs"
+                class="btn btn-ghost btn-sm"
                 phx-click="unarchive"
                 phx-value-id={company.id}
               >
                 Unarchive
               </button>
               <button
-                class="btn btn-ghost btn-xs text-error"
+                class="btn btn-ghost btn-sm text-error"
                 phx-click="delete"
                 phx-value-id={company.id}
                 data-confirm={"Permanently delete #{company.name}? This removes all its ingested data."}
@@ -331,7 +331,9 @@ defmodule EquuleusWeb.CompaniesLive do
           </ul>
 
           <div class="modal-action">
-            <button id="close-add-company-modal" class="btn" phx-click="close_add_modal">Close</button>
+            <button id="close-add-company-modal" class="btn btn-sm" phx-click="close_add_modal">
+              Close
+            </button>
           </div>
         </div>
         <button
