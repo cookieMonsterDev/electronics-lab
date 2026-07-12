@@ -31,6 +31,17 @@ config :equuleus, Equuleus.LLM.Backend.Ollama,
   chat_model: System.get_env("OLLAMA_CHAT_MODEL", "qwen3"),
   embed_model: System.get_env("OLLAMA_EMBED_MODEL", "nomic-embed-text")
 
+config :equuleus, Equuleus.LLM.Backend.Anthropic,
+  base_url: "https://api.anthropic.com",
+  default_model: "claude-opus-4-8",
+  max_tokens: 16_000
+
+# Only set the key when present, so the test environment's stub key (set in
+# config/test.exs) isn't clobbered by this file loading after it.
+if api_key = System.get_env("ANTHROPIC_API_KEY") do
+  config :equuleus, Equuleus.LLM.Backend.Anthropic, api_key: api_key
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :equuleus, EquuleusWeb.Endpoint,

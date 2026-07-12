@@ -15,7 +15,7 @@ defmodule Equuleus.LLM.Backend do
   @type chat_response :: %{
           content: String.t() | nil,
           tool_calls: [tool_call()],
-          stop_reason: :end_turn | :tool_use | :max_tokens | :error,
+          stop_reason: :end_turn | :tool_use | :max_tokens | :pause_turn | :refusal | :error,
           input_tokens: non_neg_integer() | nil,
           output_tokens: non_neg_integer() | nil
         }

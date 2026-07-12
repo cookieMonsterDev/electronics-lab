@@ -27,6 +27,10 @@ config :equuleus, Oban, testing: :manual
 config :equuleus, Equuleus.LLM.Backend.Ollama,
   req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Ollama}]
 
+config :equuleus, Equuleus.LLM.Backend.Anthropic,
+  api_key: "test-api-key",
+  req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Anthropic}]
+
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
 
