@@ -33,23 +33,51 @@ defmodule Equuleus.RAG do
   hasn't changed since the last ingest, so re-embedding is skipped).
   """
   def ingest_filing(filing, html, opts \\ []) do
-    content_hash = hash(html)
+    ingest(html, opts, fn -> FilingExtractor.extract_sections(html) end, fn content_hash,
+                                                                            chunks ->
+      filing_document_attrs(filing, content_hash, chunks)
+    end)
+  end
+
+  @doc """
+  Ingests one material's extracted plain text (a book/article/note/URL —
+  see `Equuleus.Materials`): same dedupe/chunk/embed/store flow as
+  `ingest_filing/3`, but over a single whole-document section instead of a
+  filing's named sections.
+  """
+  def ingest_material(material, text, opts \\ []) do
+    ingest(text, opts, fn -> [%{section: nil, text: text}] end, fn content_hash, chunks ->
+      material_document_attrs(material, content_hash, chunks)
+    end)
+  end
+
+  @doc """
+  Ingests one chat attachment's extracted plain text, scoped to the message
+  it was attached to (`source_id`) so multiple attachments on the same
+  message don't collide — same dedupe/chunk/embed/store flow as
+  `ingest_filing/3` and `ingest_material/3`.
+  """
+  def ingest_chat_upload(message, filename, text, opts \\ []) do
+    ingest(text, opts, fn -> [%{section: nil, text: text}] end, fn content_hash, chunks ->
+      chat_upload_document_attrs(message, filename, content_hash, chunks)
+    end)
+  end
+
+  defp ingest(content, opts, sections_fn, attrs_fn) do
+    content_hash = hash(content)
 
     case Repo.get_by(Document, content_hash: content_hash) do
       %Document{} = document -> {:ok, {document, :unchanged}}
-      nil -> insert_filing_document(filing, html, content_hash, opts)
+      nil -> insert_document(content_hash, sections_fn, attrs_fn, opts)
     end
   end
 
-  defp insert_filing_document(filing, html, content_hash, opts) do
-    chunks =
-      html
-      |> FilingExtractor.extract_sections()
-      |> Chunker.chunk_sections(opts)
+  defp insert_document(content_hash, sections_fn, attrs_fn, opts) do
+    chunks = sections_fn.() |> Chunker.chunk_sections(opts)
 
     with {:ok, embeddings} <- embed_chunks(chunks, opts) do
       Repo.transaction(fn ->
-        attrs = document_attrs(filing, content_hash, chunks)
+        attrs = attrs_fn.(content_hash, chunks)
 
         case %Document{} |> Document.changeset(attrs) |> Repo.insert() do
           {:ok, document} ->
@@ -64,13 +92,34 @@ defmodule Equuleus.RAG do
     end
   end
 
-  defp document_attrs(filing, content_hash, chunks) do
+  defp filing_document_attrs(filing, content_hash, chunks) do
     %{
       source_type: :filing,
       source_id: filing.id,
       company_id: filing.company_id,
       title: "#{filing.form} — #{filing.report_date || filing.filing_date}",
       url: filing.primary_doc_url,
+      content_hash: content_hash,
+      token_count: Enum.sum(Enum.map(chunks, & &1.token_count))
+    }
+  end
+
+  defp material_document_attrs(material, content_hash, chunks) do
+    %{
+      source_type: :material,
+      source_id: material.id,
+      title: material.title,
+      url: material.source_url,
+      content_hash: content_hash,
+      token_count: Enum.sum(Enum.map(chunks, & &1.token_count))
+    }
+  end
+
+  defp chat_upload_document_attrs(message, filename, content_hash, chunks) do
+    %{
+      source_type: :chat_upload,
+      source_id: message.id,
+      title: filename,
       content_hash: content_hash,
       token_count: Enum.sum(Enum.map(chunks, & &1.token_count))
     }
@@ -153,6 +202,47 @@ defmodule Equuleus.RAG do
     Document
     |> where([d], d.source_type == :filing and d.company_id == ^company_id)
     |> Repo.aggregate(:count)
+  end
+
+  @doc """
+  The ingested document for a material, with its chunks preloaded (nil if
+  the material hasn't been ingested yet, e.g. still `:pending` or `:error`).
+  """
+  def material_document(material_id) do
+    case Repo.get_by(Document, source_type: :material, source_id: material_id) do
+      nil -> nil
+      document -> Repo.preload(document, :chunks)
+    end
+  end
+
+  @doc """
+  Deletes the ingested document (and its chunks/embeddings) for a given
+  `source_type`/`source_id`, if one exists — used before deleting a
+  material outright, since `documents.source_id` isn't a real foreign key
+  and so isn't cleaned up by cascade.
+  """
+  def delete_source_document(source_type, source_id) do
+    case Repo.get_by(Document, source_type: source_type, source_id: source_id) do
+      nil -> :ok
+      document -> delete_document(document)
+    end
+  end
+
+  defp delete_document(document) do
+    chunk_ids =
+      Chunk |> where([c], c.document_id == ^document.id) |> select([c], c.id) |> Repo.all()
+
+    Repo.transaction(fn ->
+      Repo.delete!(document)
+
+      Enum.each(chunk_ids, fn chunk_id ->
+        Ecto.Adapters.SQL.query!(Repo, "DELETE FROM chunk_embeddings WHERE chunk_id = ?1", [
+          chunk_id
+        ])
+      end)
+    end)
+
+    :ok
   end
 
   @doc """

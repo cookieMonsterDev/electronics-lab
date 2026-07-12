@@ -39,6 +39,11 @@ npm-debug.log
 *.db
 *.db-*
 
+# User-uploaded material files (extracted text lives in the DB; the
+# originals aren't checked in).
+/priv/uploads/*
+!/priv/uploads/.gitkeep
+
 # ElixirLS language server cache
 /.elixir_ls/
 

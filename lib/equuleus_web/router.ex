@@ -22,6 +22,7 @@ defmodule EquuleusWeb.Router do
     live "/companies", CompaniesLive
     live "/companies/:id", CompanyLive
     live "/materials", MaterialsLive
+    live "/materials/:id", MaterialLive
   end
 
   # Other scopes may use custom stacks.

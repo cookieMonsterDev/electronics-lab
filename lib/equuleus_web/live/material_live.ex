@@ -1,0 +1,165 @@
+defmodule EquuleusWeb.MaterialLive do
+  use EquuleusWeb, :live_view
+
+  alias Equuleus.Materials
+  alias Equuleus.RAG
+  alias Equuleus.Workers.MaterialIngest
+
+  @preview_chars 1000
+
+  @impl true
+  def mount(%{"id" => id}, _session, socket) do
+    material = Materials.get_material!(id)
+
+    if connected?(socket), do: Materials.subscribe_to_sync(material.id)
+
+    {:ok, assign_material_data(socket, material)}
+  end
+
+  @impl true
+  def handle_event("reprocess", _params, socket) do
+    material = socket.assigns.material
+    {:ok, _job} = Oban.insert(MaterialIngest.new(%{"material_id" => material.id}))
+    {:ok, material} = Materials.update_status(material, :processing)
+
+    {:noreply, assign(socket, material: material)}
+  end
+
+  def handle_event("delete", _params, socket) do
+    {:ok, _} = Materials.delete_material(socket.assigns.material)
+    {:noreply, push_navigate(socket, to: ~p"/materials")}
+  end
+
+  @impl true
+  def handle_info(
+        {:material_ingest, id, message},
+        %{assigns: %{material: %{id: id}}} = socket
+      ) do
+    {:noreply, apply_ingest_message(socket, message)}
+  end
+
+  def handle_info({:material_ingest, _other_id, _message}, socket), do: {:noreply, socket}
+
+  defp apply_ingest_message(socket, :done) do
+    socket
+    |> refresh()
+    |> put_flash(:info, "Processing complete.")
+  end
+
+  defp apply_ingest_message(socket, {:error, _reason}) do
+    socket
+    |> refresh()
+    |> put_flash(:error, "Processing failed. See the error below.")
+  end
+
+  defp refresh(socket),
+    do: assign_material_data(socket, Materials.get_material!(socket.assigns.material.id))
+
+  defp assign_material_data(socket, material) do
+    document = RAG.material_document(material.id)
+
+    assign(socket,
+      page_title: material.title,
+      material: material,
+      document: document,
+      chunk_count: if(document, do: length(document.chunks), else: 0),
+      preview: preview_text(document)
+    )
+  end
+
+  defp preview_text(nil), do: nil
+
+  defp preview_text(document) do
+    document.chunks
+    |> Enum.sort_by(& &1.position)
+    |> Enum.map_join(" ", & &1.text)
+    |> String.slice(0, @preview_chars)
+  end
+
+  defp preview_chars, do: @preview_chars
+
+  defp processing?(material), do: material.status == :processing
+
+  defp status_badge(:pending), do: {"badge-ghost", "pending"}
+  defp status_badge(:processing), do: {"badge-info", "processing"}
+  defp status_badge(:ready), do: {"badge-success", "ready"}
+  defp status_badge(:error), do: {"badge-error", "error"}
+
+  defp kind_label(:book), do: "Book"
+  defp kind_label(:article), do: "Article"
+  defp kind_label(:note), do: "Note"
+  defp kind_label(:url), do: "URL"
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash} active_tab={:materials}>
+      <.header>
+        {@material.title}
+        <:subtitle>
+          {kind_label(@material.kind)}
+          <span :if={@material.author}>· {@material.author}</span>
+        </:subtitle>
+        <:actions>
+          <.link navigate={~p"/materials"} class="btn btn-ghost btn-sm">
+            <.icon name="hero-arrow-left" class="size-4" /> Back
+          </.link>
+          <.button id="reprocess-button" phx-click="reprocess" disabled={processing?(@material)}>
+            <.icon
+              name="hero-arrow-path"
+              class={["size-4", processing?(@material) && "animate-spin"]}
+            />
+            {if processing?(@material), do: "Processing…", else: "Re-process"}
+          </.button>
+          <button
+            id="delete-material-button"
+            class="btn btn-ghost btn-sm text-error"
+            phx-click="delete"
+            data-confirm={"Permanently delete #{@material.title}? This removes its ingested data."}
+          >
+            Delete
+          </button>
+        </:actions>
+      </.header>
+
+      <div id="material-status" class="mb-6 space-y-2">
+        <span class={["badge", elem(status_badge(@material.status), 0)]}>
+          {elem(status_badge(@material.status), 1)}
+        </span>
+        <p :if={@material.status == :error} class="text-sm text-error">
+          Processing failed: {@material.processing_error}
+        </p>
+      </div>
+
+      <div class="space-y-6">
+        <section id="metadata" class="rounded-box border border-base-200 bg-base-100 p-6">
+          <h2 class="text-base font-semibold mb-3">Metadata</h2>
+          <.list>
+            <:item title="Kind">{kind_label(@material.kind)}</:item>
+            <:item title="Author">{@material.author}</:item>
+            <:item title="Source URL">
+              <a :if={@material.source_url} href={@material.source_url} target="_blank" class="link">
+                {@material.source_url}
+              </a>
+            </:item>
+            <:item title="Added">{Calendar.strftime(@material.inserted_at, "%Y-%m-%d %H:%M")}</:item>
+          </.list>
+        </section>
+
+        <section id="knowledge-base" class="rounded-box border border-base-200 bg-base-100 p-6">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-semibold">Knowledge base</h2>
+            <span id="chunk-count" class="text-sm text-base-content/70">{@chunk_count} chunks</span>
+          </div>
+          <div :if={is_nil(@preview)} class="text-sm text-base-content/70">
+            Not yet ingested — processing hasn't completed.
+          </div>
+          <p :if={@preview} id="text-preview" class="text-sm whitespace-pre-line text-base-content/80">
+            {@preview}{if String.length(@preview) >= preview_chars(), do: "…"}
+          </p>
+        </section>
+      </div>
+    </Layouts.app>
+    """
+  end
+end

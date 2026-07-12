@@ -34,6 +34,12 @@ if user_agent = System.get_env("EDGAR_USER_AGENT") do
   config :equuleus, Equuleus.Edgar, user_agent: user_agent
 end
 
+# Same fair-access spirit as EDGAR_USER_AGENT above, for Equuleus.Scraper's
+# article fetches (Materials' URL ingestion).
+if user_agent = System.get_env("SCRAPER_USER_AGENT") do
+  config :equuleus, Equuleus.Scraper, user_agent: user_agent
+end
+
 config :equuleus, Equuleus.LLM.Backend.Ollama,
   base_url: System.get_env("OLLAMA_BASE_URL", "http://localhost:11434"),
   chat_model: System.get_env("OLLAMA_CHAT_MODEL", "qwen3"),

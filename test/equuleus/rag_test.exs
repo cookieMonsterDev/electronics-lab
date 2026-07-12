@@ -3,7 +3,9 @@ defmodule Equuleus.RAGTest do
   # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
   use Equuleus.DataCase, async: false
 
+  alias Equuleus.Chat
   alias Equuleus.Companies
+  alias Equuleus.Materials
   alias Equuleus.RAG
   alias Equuleus.RAG.Chunk
   alias Equuleus.RAG.Document
@@ -117,5 +119,81 @@ defmodule Equuleus.RAGTest do
       Companies.create_company(%{cik: "0000320193", name: "Apple Inc.", ticker: "AAPL"})
 
     assert {:ok, []} = RAG.search("GPUs", company_id: other_company.id)
+  end
+
+  test "ingest_material/2 stores a material document with no company scope" do
+    {:ok, material} =
+      Materials.create_material(%{kind: :book, title: "The Intelligent Investor"})
+
+    assert {:ok, {document, :inserted}} =
+             RAG.ingest_material(
+               material,
+               "Margin of safety is the central concept of investing."
+             )
+
+    assert document.source_type == :material
+    assert document.source_id == material.id
+    assert document.company_id == nil
+    assert document.title == "The Intelligent Investor"
+
+    assert {:ok, [%{chunk: chunk}]} = RAG.search("margin of safety", source_type: :material)
+    assert chunk.text =~ "Margin of safety"
+  end
+
+  test "ingest_material/2 skips re-embedding unchanged content" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+
+    assert {:ok, {document, :inserted}} = RAG.ingest_material(material, "Same text.")
+    assert {:ok, {^document, :unchanged}} = RAG.ingest_material(material, "Same text.")
+  end
+
+  test "material_document/1 returns the ingested document with chunks preloaded, or nil" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+
+    assert RAG.material_document(material.id) == nil
+
+    {:ok, _} = RAG.ingest_material(material, "Some material text goes here.")
+
+    document = RAG.material_document(material.id)
+    assert document.source_id == material.id
+    assert length(document.chunks) == 1
+  end
+
+  test "delete_source_document/2 removes the document, its chunks, and its embeddings" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+    {:ok, {document, :inserted}} = RAG.ingest_material(material, "Some material text.")
+    [chunk] = Repo.all(from(c in Chunk, where: c.document_id == ^document.id))
+
+    assert :ok = RAG.delete_source_document(:material, material.id)
+
+    assert RAG.material_document(material.id) == nil
+    refute Repo.get(Document, document.id)
+    refute Repo.get(Chunk, chunk.id)
+
+    assert {:ok, %{rows: []}} =
+             Ecto.Adapters.SQL.query(
+               Repo,
+               "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+               [chunk.id]
+             )
+  end
+
+  test "delete_source_document/2 is a no-op when there's nothing to delete" do
+    assert :ok = RAG.delete_source_document(:material, -1)
+  end
+
+  test "ingest_chat_upload/3 stores a document scoped to the message id" do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "see attached"})
+
+    assert {:ok, {document, :inserted}} =
+             RAG.ingest_chat_upload(message, "notes.txt", "Attached file contents.")
+
+    assert document.source_type == :chat_upload
+    assert document.source_id == message.id
+    assert document.title == "notes.txt"
+
+    assert {:ok, [%{chunk: chunk}]} = RAG.search("attached file", source_type: :chat_upload)
+    assert chunk.text =~ "Attached file contents."
   end
 end

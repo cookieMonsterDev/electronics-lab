@@ -27,6 +27,10 @@ config :equuleus, Equuleus.Edgar,
   user_agent: "Equuleus/test (test@example.com)",
   req_options: [plug: {Req.Test, Equuleus.Edgar}, retry: false]
 
+config :equuleus, Equuleus.Scraper,
+  user_agent: "Equuleus/test (test@example.com)",
+  req_options: [plug: {Req.Test, Equuleus.Scraper}, retry: false]
+
 # Route LLM backend HTTP calls through Req.Test stubs instead of the network.
 config :equuleus, Equuleus.LLM.Backend.Ollama,
   req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Ollama}]

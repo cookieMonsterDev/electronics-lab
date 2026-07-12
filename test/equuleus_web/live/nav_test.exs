@@ -21,7 +21,7 @@ defmodule EquuleusWeb.NavTest do
   test "materials page renders and highlights the materials nav link", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/materials")
 
-    assert has_element?(view, "#materials-placeholder")
+    assert has_element?(view, "#add-material-button")
     assert has_element?(view, "#nav-materials.btn-active")
   end
 
