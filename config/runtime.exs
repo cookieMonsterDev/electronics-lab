@@ -26,6 +26,11 @@ end
 config :equuleus, EquuleusWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+config :equuleus, Equuleus.LLM.Backend.Ollama,
+  base_url: System.get_env("OLLAMA_BASE_URL", "http://localhost:11434"),
+  chat_model: System.get_env("OLLAMA_CHAT_MODEL", "qwen3"),
+  embed_model: System.get_env("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :equuleus, EquuleusWeb.Endpoint,
