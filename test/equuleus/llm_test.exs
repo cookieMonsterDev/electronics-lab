@@ -29,4 +29,45 @@ defmodule Equuleus.LLMTest do
   test "embed/2 respects an explicit :backend override" do
     assert {:ok, [[9.9]]} = LLM.embed(["hello"], backend: Equuleus.LLMTest.FakeBackend)
   end
+
+  test "backend_module/1 resolves both string and atom conversation backend names" do
+    assert LLM.backend_module("anthropic") == Equuleus.LLM.Backend.Anthropic
+    assert LLM.backend_module("ollama") == Equuleus.LLM.Backend.Ollama
+    assert LLM.backend_module(:anthropic) == Equuleus.LLM.Backend.Anthropic
+  end
+
+  test "backend_names/0 lists the supported conversation backends" do
+    assert Enum.sort(LLM.backend_names()) == ["anthropic", "ollama"]
+  end
+
+  test "default_model/1 reads each backend's configured default" do
+    assert LLM.default_model("anthropic") == "claude-opus-4-8"
+    assert LLM.default_model("ollama") == "qwen3"
+  end
+
+  test "chat/3 and stream_chat/5 dispatch to the named backend" do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      assert conn.request_path == "/api/chat"
+
+      Req.Test.json(conn, %{
+        "message" => %{"role" => "assistant", "content" => "hi"},
+        "done_reason" => "stop"
+      })
+    end)
+
+    assert {:ok, %{content: "hi"}} = LLM.chat("ollama", [%{role: "user", content: "hi"}])
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Plug.Conn.send_resp(
+        conn,
+        200,
+        Jason.encode!(%{message: %{role: "assistant", content: "hi"}, done: true})
+      )
+    end)
+
+    assert {:ok, ref} =
+             LLM.stream_chat("ollama", [%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_end, ^ref, %{content: "hi"}}
+  end
 end

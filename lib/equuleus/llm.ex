@@ -1,25 +1,55 @@
 defmodule Equuleus.LLM do
   @moduledoc """
-  Dispatches to the configured model backend. Anthropic has no embeddings
-  endpoint (see `Equuleus.LLM.Backend.Anthropic`), so embeddings always route
-  to a local backend — `Equuleus.LLM.Backend.Ollama` by default.
-
-  Chat/streaming dispatch (backend picked per conversation) is added in
-  Phase 3 alongside `Equuleus.Chat.Agent`; this only covers `embed/2`, which
-  `Equuleus.RAG` needs now.
+  Dispatches to model backends. Anthropic has no embeddings endpoint (see
+  `Equuleus.LLM.Backend.Anthropic`), so embeddings always route to a local
+  backend — `Equuleus.LLM.Backend.Ollama` by default. Chat/streaming is
+  picked per conversation instead (see `Equuleus.Chat.Conversation.backend`),
+  so `chat/3` and `stream_chat/5` take the backend name explicitly.
 
   Configured under `config :equuleus, Equuleus.LLM` with `:embed_backend`.
   """
 
-  @doc "Embeds a batch of texts via the configured embedding backend."
-  def embed(texts, opts \\ []) do
-    backend(opts).embed(texts, opts)
+  @backends %{
+    "anthropic" => Equuleus.LLM.Backend.Anthropic,
+    "ollama" => Equuleus.LLM.Backend.Ollama
+  }
+
+  @doc "The conversation `:backend` values this app supports, e.g. for a picker UI."
+  def backend_names, do: Map.keys(@backends)
+
+  @doc "The backend a new conversation defaults to when none is chosen."
+  def default_backend, do: "anthropic"
+
+  @doc "Resolves a conversation's `:backend` field (a string or atom name) to its backend module."
+  def backend_module(name) when is_binary(name), do: Map.fetch!(@backends, name)
+  def backend_module(name) when is_atom(name), do: Map.fetch!(@backends, Atom.to_string(name))
+
+  @doc "The backend's configured default chat model, e.g. to seed a new conversation."
+  def default_model(backend) do
+    config = Application.get_env(:equuleus, backend_module(backend), [])
+    config[:default_model] || config[:chat_model]
   end
 
-  defp backend(opts),
-    do: Keyword.get(opts, :backend, Keyword.get(config(), :embed_backend, default_backend()))
+  @doc "Sends a non-streaming chat completion request through `backend`."
+  def chat(backend, messages, opts \\ []) do
+    backend_module(backend).chat(messages, opts)
+  end
 
-  defp default_backend, do: Equuleus.LLM.Backend.Ollama
+  @doc "Streams a chat completion through `backend`, sending deltas to `pid`."
+  def stream_chat(backend, messages, tools, opts, pid) do
+    backend_module(backend).stream_chat(messages, tools, opts, pid)
+  end
+
+  @doc "Embeds a batch of texts via the configured embedding backend."
+  def embed(texts, opts \\ []) do
+    embed_backend(opts).embed(texts, opts)
+  end
+
+  defp embed_backend(opts),
+    do:
+      Keyword.get(opts, :backend, Keyword.get(config(), :embed_backend, default_embed_backend()))
+
+  defp default_embed_backend, do: Equuleus.LLM.Backend.Ollama
 
   defp config, do: Application.get_env(:equuleus, __MODULE__, [])
 end
