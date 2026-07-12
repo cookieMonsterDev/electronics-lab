@@ -19,6 +19,8 @@ defmodule EquuleusWeb.ConnCase do
 
   using do
     quote do
+      use Oban.Testing, repo: Equuleus.Repo, engine: Oban.Engines.Lite
+
       # The default endpoint for testing
       @endpoint EquuleusWeb.Endpoint
 

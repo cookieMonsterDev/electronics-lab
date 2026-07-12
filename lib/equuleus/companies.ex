@@ -134,13 +134,28 @@ defmodule Equuleus.Companies do
     insert_filing_rows(rows)
   end
 
-  defp insert_filing_rows([]), do: {0, nil}
+  # SQLite caps bound variables per statement at 32766; batching keeps every
+  # insert_all comfortably under that even for issuers with huge filing
+  # histories (see the same guard in Equuleus.Financials).
+  @insert_batch_size 500
+
+  defp insert_filing_rows([]), do: 0
 
   defp insert_filing_rows(rows) do
     now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
     rows = Enum.map(rows, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
 
-    Repo.insert_all(Filing, rows, on_conflict: :nothing, conflict_target: [:accession_number])
+    rows
+    |> Enum.chunk_every(@insert_batch_size)
+    |> Enum.reduce(0, fn batch, total ->
+      {count, _} =
+        Repo.insert_all(Filing, batch,
+          on_conflict: :nothing,
+          conflict_target: [:accession_number]
+        )
+
+      total + count
+    end)
   end
 
   defp primary_doc_url(_cik, _accession_number, primary_document)

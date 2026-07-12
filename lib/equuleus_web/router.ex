@@ -19,6 +19,7 @@ defmodule EquuleusWeb.Router do
 
     live "/", ChatLive
     live "/companies", CompaniesLive
+    live "/companies/:id", CompanyLive
     live "/materials", MaterialsLive
   end
 

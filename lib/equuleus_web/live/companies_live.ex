@@ -252,8 +252,12 @@ defmodule EquuleusWeb.CompaniesLive do
         </thead>
         <tbody id="companies" phx-update="stream">
           <tr :for={{dom_id, company} <- @streams.companies} id={dom_id}>
-            <td class="font-mono">{company.ticker}</td>
-            <td>{company.name}</td>
+            <td class="font-mono">
+              <.link navigate={~p"/companies/#{company.id}"} class="link">{company.ticker}</.link>
+            </td>
+            <td>
+              <.link navigate={~p"/companies/#{company.id}"} class="link link-hover">{company.name}</.link>
+            </td>
             <td>{company.exchange}</td>
             <td>
               <span class={["badge", elem(status_badge(company), 0)]}>{elem(status_badge(company), 1)}</span>

@@ -48,25 +48,37 @@ defmodule Equuleus.Financials do
 
   def sync_facts(_company_id, _payload), do: {:ok, 0}
 
+  # SQLite caps bound variables per statement at 32766. Each fact row binds
+  # 15 columns, so batching keeps every insert_all comfortably under that
+  # even for issuers with hundreds of periods across the curated tags.
+  @insert_batch_size 500
+
   defp insert_facts([]), do: {:ok, 0}
 
   defp insert_facts(rows) do
     now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
     rows = Enum.map(rows, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
 
-    {count, _} =
-      Repo.insert_all(Fact, rows,
-        on_conflict: :nothing,
-        conflict_target: [
-          :company_id,
-          :taxonomy,
-          :tag,
-          :unit,
-          :end_date,
-          :fiscal_period,
-          :accession_number
-        ]
-      )
+    count =
+      rows
+      |> Enum.chunk_every(@insert_batch_size)
+      |> Enum.reduce(0, fn batch, total ->
+        {count, _} =
+          Repo.insert_all(Fact, batch,
+            on_conflict: :nothing,
+            conflict_target: [
+              :company_id,
+              :taxonomy,
+              :tag,
+              :unit,
+              :end_date,
+              :fiscal_period,
+              :accession_number
+            ]
+          )
+
+        total + count
+      end)
 
     {:ok, count}
   end

@@ -1,0 +1,105 @@
+defmodule EquuleusWeb.CompanyLiveTest do
+  # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
+  # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
+  use EquuleusWeb.ConnCase, async: false
+
+  import Phoenix.LiveViewTest
+
+  alias Equuleus.Companies
+  alias Equuleus.Financials
+
+  setup do
+    {:ok, company} =
+      Companies.create_company(%{
+        cik: "1045810",
+        name: "NVIDIA CORP",
+        ticker: "NVDA",
+        exchange: "Nasdaq"
+      })
+
+    %{company: company}
+  end
+
+  test "renders the company profile", %{conn: conn, company: company} do
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    assert has_element?(view, "#profile")
+    assert render(view) =~ "NVIDIA CORP"
+    assert has_element?(view, "#sync-button")
+  end
+
+  test "shows empty states with no facts or filings", %{conn: conn, company: company} do
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    assert has_element?(view, "#financials", "No financial facts yet")
+    assert has_element?(view, "#filings", "No filings yet")
+  end
+
+  test "renders financial facts and filings once present", %{conn: conn, company: company} do
+    Financials.sync_facts(company.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Revenues" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 130_497_000_000,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    Companies.sync_profile(company, %{
+      "filings" => %{
+        "recent" => %{
+          "accessionNumber" => ["0001045810-26-000021"],
+          "form" => ["10-K"],
+          "filingDate" => ["2026-02-25"],
+          "reportDate" => ["2026-01-25"],
+          "primaryDocument" => ["nvda-20260125.htm"],
+          "size" => [1000],
+          "isXBRL" => [1]
+        }
+      }
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    assert render(view) =~ "Revenues"
+    assert has_element?(view, "#filings a", "View")
+  end
+
+  test "clicking Update data enqueues a sync job and shows a syncing state", %{
+    conn: conn,
+    company: company
+  } do
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    view |> element("#sync-button") |> render_click()
+
+    assert_enqueued(worker: Equuleus.Workers.CompanySync, args: %{"company_id" => company.id})
+    assert has_element?(view, "#sync-button[disabled]")
+  end
+
+  test "live-updates when the sync worker broadcasts progress", %{conn: conn, company: company} do
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, {:running, :profile}})
+    assert render(view) =~ "Fetching profile"
+
+    {:ok, _} = Companies.update_sync_state(company, "idle")
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+
+    refute render(view) =~ "Fetching profile"
+    assert render(view) =~ "Last synced"
+  end
+end
