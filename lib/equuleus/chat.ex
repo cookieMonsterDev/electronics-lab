@@ -29,18 +29,25 @@ defmodule Equuleus.Chat do
   end
 
   @doc """
-  Creates a conversation, defaulting `:backend`/`:model`/`:title` when not
-  given in `attrs`.
+  Creates a conversation, defaulting `:title` when not given, and `:model`
+  to the *requested* backend's default when not given — passing only
+  `:backend` (e.g. `%{backend: "ollama"}`) still gets that backend's own
+  default model, not whatever `Equuleus.LLM.default_backend/0` resolves to.
   """
   def create_conversation(attrs \\ %{}) do
+    backend = Map.get(attrs, :backend, LLM.default_backend())
+    defaults = %{title: "New conversation", backend: backend, model: default_model_for(backend)}
+
     %Conversation{}
-    |> Conversation.changeset(Map.merge(default_conversation_attrs(), attrs))
+    |> Conversation.changeset(Map.merge(defaults, attrs))
     |> Repo.insert()
   end
 
-  defp default_conversation_attrs do
-    backend = LLM.default_backend()
-    %{title: "New conversation", backend: backend, model: LLM.default_model(backend)}
+  # An unrecognized backend has no default model to look up — leave it nil
+  # (validate_required/validate_inclusion on the changeset reports it, same
+  # as any other invalid attrs, rather than raising here).
+  defp default_model_for(backend) do
+    if backend in LLM.backend_names(), do: LLM.default_model(backend)
   end
 
   def update_conversation(%Conversation{} = conversation, attrs) do

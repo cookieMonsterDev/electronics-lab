@@ -23,6 +23,15 @@ defmodule Equuleus.ChatTest do
     assert conversation.title == "NVDA chat"
   end
 
+  test "create_conversation/1 defaults model to the given backend's own default, not the app default" do
+    assert Equuleus.LLM.default_backend() == "anthropic"
+
+    assert {:ok, conversation} = Chat.create_conversation(%{backend: "ollama"})
+
+    assert conversation.backend == "ollama"
+    assert conversation.model == Equuleus.LLM.default_model("ollama")
+  end
+
   test "create_conversation/1 rejects an unknown backend" do
     assert {:error, changeset} = Chat.create_conversation(%{backend: "made-up", model: "x"})
     assert "is invalid" in errors_on(changeset).backend
