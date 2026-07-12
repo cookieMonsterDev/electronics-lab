@@ -41,9 +41,9 @@ defmodule EquuleusWeb.Layouts do
     ~H"""
     <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
       <div class="flex-1">
-        <a href="/" class="flex w-fit items-center gap-2">
+        <a href="/" class="flex w-fit items-center gap-2 text-primary">
           <.logo class="size-8" />
-          <span class="text-sm font-semibold tracking-tight">Equuleus</span>
+          <span class="text-lg font-semibold tracking-tight">Equuleus</span>
         </a>
       </div>
       <div class="flex-none">
