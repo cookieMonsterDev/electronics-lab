@@ -7,8 +7,11 @@ defmodule Equuleus.Companies do
   import Ecto.Query, warn: false
 
   alias Equuleus.Companies.Company
+  alias Equuleus.Companies.Filing
   alias Equuleus.Companies.TickerCache
   alias Equuleus.Repo
+
+  @pubsub Equuleus.PubSub
 
   @doc """
   Lists companies, optionally filtered by `:search` (name/ticker/CIK
@@ -71,4 +74,124 @@ defmodule Equuleus.Companies do
   a company to add. See `Equuleus.Companies.TickerCache`.
   """
   def search_tickers(query, opts \\ []), do: TickerCache.search(query, opts)
+
+  @doc """
+  Updates a company's profile fields and upserts its filing history from a
+  raw `submissions` payload (as returned by `Equuleus.Edgar.submissions/1`).
+  Existing filings (by accession number) are left untouched.
+  """
+  def sync_profile(%Company{} = company, submissions) do
+    Repo.transaction(fn ->
+      case company |> Company.changeset(profile_attrs(submissions)) |> Repo.update() do
+        {:ok, updated} ->
+          insert_filings(updated, submissions)
+          updated
+
+        {:error, changeset} ->
+          Repo.rollback(changeset)
+      end
+    end)
+  end
+
+  defp profile_attrs(submissions) do
+    %{
+      name: submissions["name"],
+      ticker: List.first(submissions["tickers"] || []),
+      exchange: List.first(submissions["exchanges"] || []),
+      sic: submissions["sic"],
+      sic_description: submissions["sicDescription"],
+      fiscal_year_end: submissions["fiscalYearEnd"],
+      website: submissions["website"],
+      state_of_incorporation: submissions["stateOfIncorporation"]
+    }
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+    |> Map.new()
+  end
+
+  defp insert_filings(%Company{id: company_id, cik: cik}, submissions) do
+    recent = get_in(submissions, ["filings", "recent"]) || %{}
+    accession_numbers = recent["accessionNumber"] || []
+
+    rows =
+      accession_numbers
+      |> Enum.with_index()
+      |> Enum.map(fn {accession_number, i} ->
+        primary_document = Enum.at(recent["primaryDocument"] || [], i)
+
+        %{
+          company_id: company_id,
+          accession_number: accession_number,
+          form: Enum.at(recent["form"] || [], i),
+          filing_date: to_date(Enum.at(recent["filingDate"] || [], i)),
+          report_date: to_date(Enum.at(recent["reportDate"] || [], i)),
+          primary_document: primary_document,
+          primary_doc_url: primary_doc_url(cik, accession_number, primary_document),
+          size: Enum.at(recent["size"] || [], i),
+          is_xbrl: truthy?(Enum.at(recent["isXBRL"] || [], i))
+        }
+      end)
+
+    insert_filing_rows(rows)
+  end
+
+  defp insert_filing_rows([]), do: {0, nil}
+
+  defp insert_filing_rows(rows) do
+    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
+    rows = Enum.map(rows, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
+
+    Repo.insert_all(Filing, rows, on_conflict: :nothing, conflict_target: [:accession_number])
+  end
+
+  defp primary_doc_url(_cik, _accession_number, primary_document)
+       when primary_document in [nil, ""],
+       do: nil
+
+  defp primary_doc_url(cik, accession_number, primary_document) do
+    cik_no_zeros = String.trim_leading(cik, "0")
+    accession_no_dashes = String.replace(accession_number, "-", "")
+
+    "https://www.sec.gov/Archives/edgar/data/#{cik_no_zeros}/#{accession_no_dashes}/#{primary_document}"
+  end
+
+  defp truthy?(1), do: true
+  defp truthy?(true), do: true
+  defp truthy?(_other), do: false
+
+  defp to_date(nil), do: nil
+
+  defp to_date(str) do
+    case Date.from_iso8601(str) do
+      {:ok, date} -> date
+      {:error, _} -> nil
+    end
+  end
+
+  @doc "Lists filings for a company, most recent first."
+  def list_filings(company_id) do
+    Filing
+    |> where([f], f.company_id == ^company_id)
+    |> order_by([f], desc: f.filing_date)
+    |> Repo.all()
+  end
+
+  @doc "Updates a company's sync_state/sync_error, stamping last_synced_at when it turns idle."
+  def update_sync_state(%Company{} = company, sync_state, sync_error \\ nil) do
+    attrs = %{sync_state: sync_state, sync_error: sync_error}
+
+    attrs =
+      if sync_state == "idle",
+        do: Map.put(attrs, :last_synced_at, DateTime.truncate(DateTime.utc_now(), :second)),
+        else: attrs
+
+    company |> Company.changeset(attrs) |> Repo.update()
+  end
+
+  @doc "PubSub topic for a company's sync progress; see `Equuleus.Workers.CompanySync`."
+  def sync_topic(company_id), do: "company_sync:#{company_id}"
+
+  def subscribe_to_sync(company_id), do: Phoenix.PubSub.subscribe(@pubsub, sync_topic(company_id))
+
+  def broadcast_sync(company_id, message),
+    do: Phoenix.PubSub.broadcast(@pubsub, sync_topic(company_id), message)
 end

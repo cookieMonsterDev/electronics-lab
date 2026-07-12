@@ -76,4 +76,67 @@ defmodule Equuleus.CompaniesTest do
     assert {:ok, _} = Companies.delete_company(company)
     assert_raise Ecto.NoResultsError, fn -> Companies.get_company!(company.id) end
   end
+
+  defp submissions_fixture do
+    %{
+      "name" => "NVIDIA CORP",
+      "tickers" => ["NVDA"],
+      "exchanges" => ["Nasdaq"],
+      "sic" => "3674",
+      "sicDescription" => "Semiconductors",
+      "fiscalYearEnd" => "0131",
+      "stateOfIncorporation" => "DE",
+      "filings" => %{
+        "recent" => %{
+          "accessionNumber" => ["0001045810-26-000021", "0001045810-26-000022"],
+          "form" => ["10-K", "10-Q"],
+          "filingDate" => ["2026-02-25", "2026-05-20"],
+          "reportDate" => ["2026-01-25", "2026-04-26"],
+          "primaryDocument" => ["nvda-20260125.htm", "nvda-20260426.htm"],
+          "size" => [1000, 2000],
+          "isXBRL" => [1, 1]
+        }
+      }
+    }
+  end
+
+  test "sync_profile/2 updates profile fields and upserts filings" do
+    {:ok, company} = Companies.create_company(company_attrs(%{name: "placeholder"}))
+
+    assert {:ok, updated} = Companies.sync_profile(company, submissions_fixture())
+    assert updated.name == "NVIDIA CORP"
+    assert updated.sic_description == "Semiconductors"
+    assert updated.state_of_incorporation == "DE"
+
+    filings = Companies.list_filings(company.id)
+    assert length(filings) == 2
+
+    ten_k = Enum.find(filings, &(&1.form == "10-K"))
+    assert ten_k.accession_number == "0001045810-26-000021"
+    assert ten_k.is_xbrl == true
+
+    assert ten_k.primary_doc_url ==
+             "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/nvda-20260125.htm"
+  end
+
+  test "sync_profile/2 is idempotent for filings already stored" do
+    {:ok, company} = Companies.create_company(company_attrs(%{}))
+
+    Companies.sync_profile(company, submissions_fixture())
+    Companies.sync_profile(company, submissions_fixture())
+
+    assert length(Companies.list_filings(company.id)) == 2
+  end
+
+  test "update_sync_state/3 stamps last_synced_at only when turning idle" do
+    {:ok, company} = Companies.create_company(company_attrs(%{}))
+
+    assert {:ok, running} = Companies.update_sync_state(company, "running")
+    assert running.sync_state == "running"
+    assert running.last_synced_at == nil
+
+    assert {:ok, idle} = Companies.update_sync_state(running, "idle")
+    assert idle.sync_state == "idle"
+    assert idle.last_synced_at != nil
+  end
 end
