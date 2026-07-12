@@ -62,7 +62,84 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
     assert {:ok, [[0.1, 0.2], [0.3, 0.4]]} = Ollama.embed(["chunk one", "chunk two"])
   end
 
-  test "stream_chat/4 is not implemented yet" do
-    assert {:error, :not_implemented} = Ollama.stream_chat([], [], [], self())
+  test "stream_chat/4 streams text deltas then a final normalized response" do
+    ndjson =
+      Enum.join(
+        [
+          Jason.encode!(%{message: %{role: "assistant", content: "Hello"}, done: false}),
+          Jason.encode!(%{message: %{role: "assistant", content: " world"}, done: false}),
+          Jason.encode!(%{
+            message: %{role: "assistant", content: ""},
+            done: true,
+            done_reason: "stop",
+            prompt_eval_count: 10,
+            eval_count: 5
+          })
+        ],
+        "\n"
+      )
+
+    Req.Test.stub(Ollama, fn conn ->
+      assert conn.request_path == "/api/chat"
+      Plug.Conn.send_resp(conn, 200, ndjson)
+    end)
+
+    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_delta, ^ref, "Hello"}
+    assert_receive {:llm_stream_delta, ^ref, " world"}
+
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.content == "Hello world"
+    assert response.tool_calls == []
+    assert response.stop_reason == :end_turn
+    assert response.input_tokens == 10
+    assert response.output_tokens == 5
+  end
+
+  test "stream_chat/4 accumulates a streamed tool call" do
+    ndjson =
+      Enum.join(
+        [
+          Jason.encode!(%{
+            message: %{
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                %{function: %{name: "get_financials", arguments: %{ticker: "NVDA"}}}
+              ]
+            },
+            done: false
+          }),
+          Jason.encode!(%{
+            message: %{role: "assistant", content: ""},
+            done: true,
+            done_reason: "stop"
+          })
+        ],
+        "\n"
+      )
+
+    Req.Test.stub(Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, ndjson) end)
+
+    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.stop_reason == :tool_use
+
+    assert [%{name: "get_financials", input: %{"ticker" => "NVDA"}, id: nil}] =
+             response.tool_calls
+
+    refute_received {:llm_stream_delta, ^ref, _text}
+  end
+
+  test "stream_chat/4 surfaces non-200 responses as an error" do
+    Req.Test.stub(Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "model not found"})
+    end)
+
+    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref, {:http_error, 500, %{"error" => "model not found"}}}
   end
 end

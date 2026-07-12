@@ -33,13 +33,199 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   end
 
   @impl true
-  def stream_chat(_messages, _tools, _opts, _pid) do
-    {:error, :not_implemented}
+  def stream_chat(messages, tools, opts, pid) do
+    case api_key(opts) do
+      nil ->
+        {:error, :missing_api_key}
+
+      api_key ->
+        body =
+          messages
+          |> build_body(Keyword.put(opts, :tools, tools))
+          |> Map.put(:stream, true)
+
+        req = request(opts, api_key)
+        ref = make_ref()
+
+        Task.start(fn -> run_stream(req, body, pid, ref) end)
+
+        {:ok, ref}
+    end
   end
 
   @impl true
   def embed(_texts, _opts \\ []) do
     {:error, :not_supported}
+  end
+
+  defp run_stream(req, body, pid, ref) do
+    case Req.post(req, url: "/v1/messages", json: body, into: :self) do
+      {:ok, %Req.Response{status: 200} = response} ->
+        final_state =
+          response.body
+          |> Enum.reduce(stream_state(), fn chunk, state ->
+            process_sse_chunk(chunk, state, pid, ref)
+          end)
+          |> flush_trailing_event(pid, ref)
+
+        send(pid, {:llm_stream_end, ref, finalize_stream(final_state)})
+
+      {:ok, %Req.Response{status: status} = response} ->
+        send(pid, {:llm_stream_error, ref, {:http_error, status, drain(response.body)}})
+
+      {:error, reason} ->
+        send(pid, {:llm_stream_error, ref, reason})
+    end
+  rescue
+    exception -> send(pid, {:llm_stream_error, ref, {:exception, exception}})
+  end
+
+  defp stream_state,
+    do: %{
+      buffer: "",
+      blocks: %{},
+      order: [],
+      stop_reason: nil,
+      input_tokens: nil,
+      output_tokens: nil
+    }
+
+  defp process_sse_chunk(chunk, state, pid, ref) do
+    {events, rest} = split_events(state.buffer <> chunk)
+    Enum.reduce(events, %{state | buffer: rest}, &apply_sse_event(&1, &2, pid, ref))
+  end
+
+  defp split_events(buffer) do
+    parts = String.split(buffer, "\n\n")
+    {complete, [rest]} = Enum.split(parts, -1)
+    {complete, rest}
+  end
+
+  # The last event of a stream isn't always terminated by a trailing blank
+  # line (a single Req.Test chunk, or a real connection that closes right
+  # after the final write), so whatever's left in the buffer once the
+  # response ends still needs to be parsed as one final event.
+  defp flush_trailing_event(state, pid, ref), do: apply_sse_event(state.buffer, state, pid, ref)
+
+  defp apply_sse_event(event_text, state, pid, ref) do
+    case extract_event_data(event_text) do
+      nil -> state
+      json -> apply_event(Jason.decode!(json), state, pid, ref)
+    end
+  end
+
+  defp extract_event_data(event_text) do
+    data_lines =
+      event_text
+      |> String.split("\n")
+      |> Enum.filter(&String.starts_with?(&1, "data:"))
+      |> Enum.map(&(&1 |> String.trim_leading("data:") |> String.trim()))
+
+    case data_lines do
+      [] -> nil
+      lines -> Enum.join(lines, "")
+    end
+  end
+
+  defp apply_event(%{"type" => "message_start", "message" => message}, state, _pid, _ref) do
+    %{state | input_tokens: get_in(message, ["usage", "input_tokens"])}
+  end
+
+  defp apply_event(
+         %{"type" => "content_block_start", "index" => index, "content_block" => block},
+         state,
+         _pid,
+         _ref
+       ) do
+    %{
+      state
+      | blocks: Map.put(state.blocks, index, new_block(block)),
+        order: state.order ++ [index]
+    }
+  end
+
+  defp apply_event(
+         %{"type" => "content_block_delta", "index" => index, "delta" => delta},
+         state,
+         pid,
+         ref
+       ) do
+    apply_block_delta(delta, index, state, pid, ref)
+  end
+
+  defp apply_event(%{"type" => "message_delta"} = event, state, _pid, _ref) do
+    delta = event["delta"] || %{}
+    usage = event["usage"] || %{}
+
+    %{
+      state
+      | stop_reason: delta["stop_reason"] || state.stop_reason,
+        output_tokens: usage["output_tokens"] || state.output_tokens
+    }
+  end
+
+  defp apply_event(_event, state, _pid, _ref), do: state
+
+  defp new_block(%{"type" => "tool_use", "id" => id, "name" => name}),
+    do: %{type: :tool_use, id: id, name: name, json: ""}
+
+  defp new_block(%{"type" => "text"} = block), do: %{type: :text, text: block["text"] || ""}
+  defp new_block(_block), do: %{type: :other}
+
+  defp apply_block_delta(%{"type" => "text_delta", "text" => text}, index, state, pid, ref) do
+    send(pid, {:llm_stream_delta, ref, text})
+    update_in(state, [Access.key!(:blocks), index, :text], &((&1 || "") <> text))
+  end
+
+  defp apply_block_delta(
+         %{"type" => "input_json_delta", "partial_json" => partial},
+         index,
+         state,
+         _pid,
+         _ref
+       ) do
+    update_in(state, [Access.key!(:blocks), index, :json], &((&1 || "") <> partial))
+  end
+
+  defp apply_block_delta(_delta, _index, state, _pid, _ref), do: state
+
+  defp finalize_stream(state) do
+    blocks = Enum.map(state.order, &Map.fetch!(state.blocks, &1))
+
+    %{
+      content: finalize_text(blocks),
+      tool_calls: finalize_tool_calls(blocks),
+      stop_reason: normalize_stop_reason(state.stop_reason || "end_turn"),
+      input_tokens: state.input_tokens,
+      output_tokens: state.output_tokens
+    }
+  end
+
+  defp finalize_text(blocks) do
+    case Enum.filter(blocks, &(&1.type == :text)) do
+      [] -> nil
+      text_blocks -> Enum.map_join(text_blocks, "", & &1.text)
+    end
+  end
+
+  defp finalize_tool_calls(blocks) do
+    blocks
+    |> Enum.filter(&(&1.type == :tool_use))
+    |> Enum.map(fn block ->
+      %{id: block.id, name: block.name, input: decode_tool_json(block.json)}
+    end)
+  end
+
+  defp decode_tool_json(""), do: %{}
+  defp decode_tool_json(json), do: Jason.decode!(json)
+
+  defp drain(async) do
+    body = Enum.reduce(async, "", fn chunk, acc -> acc <> chunk end)
+
+    case Jason.decode(body) do
+      {:ok, decoded} -> decoded
+      {:error, _} -> body
+    end
   end
 
   defp build_body(messages, opts) do
@@ -60,7 +246,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     Map.put(body, :system, [%{type: "text", text: system, cache_control: %{type: "ephemeral"}}])
   end
 
-  defp maybe_put_tools(body, nil), do: body
+  defp maybe_put_tools(body, tools) when tools in [nil, []], do: body
   defp maybe_put_tools(body, tools), do: Map.put(body, :tools, tools)
 
   defp handle_chat_response({:ok, %Req.Response{status: 200, body: body}}) do

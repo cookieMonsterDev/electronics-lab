@@ -112,7 +112,121 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
     assert {:error, :not_supported} = Anthropic.embed(["some text"])
   end
 
-  test "stream_chat/4 is not implemented yet" do
-    assert {:error, :not_implemented} = Anthropic.stream_chat([], [], [], self())
+  defp sse(events) do
+    Enum.map_join(events, "", fn {event, data} ->
+      "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+    end)
+  end
+
+  test "stream_chat/4 streams text deltas then a final normalized response" do
+    body =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 50}}}},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 0,
+           content_block: %{type: "text", text: ""}
+         }},
+        {"content_block_delta",
+         %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: "Hello"}}},
+        {"content_block_delta",
+         %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: " world"}}},
+        {"content_block_stop", %{type: "content_block_stop", index: 0}},
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "end_turn"}, usage: %{output_tokens: 5}}},
+        {"message_stop", %{type: "message_stop"}}
+      ])
+
+    Req.Test.stub(Anthropic, fn conn ->
+      assert conn.request_path == "/v1/messages"
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    assert {:ok, ref} = Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_delta, ^ref, "Hello"}
+    assert_receive {:llm_stream_delta, ^ref, " world"}
+
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.content == "Hello world"
+    assert response.tool_calls == []
+    assert response.stop_reason == :end_turn
+    assert response.input_tokens == 50
+    assert response.output_tokens == 5
+  end
+
+  test "stream_chat/4 accumulates a streamed tool call across input_json_delta chunks" do
+    body =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 50}}}},
+        {"content_block_start",
+         %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "text_delta", text: "Let me check."}
+         }},
+        {"content_block_stop", %{type: "content_block_stop", index: 0}},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 1,
+           content_block: %{type: "tool_use", id: "toolu_1", name: "get_financials"}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 1,
+           delta: %{type: "input_json_delta", partial_json: "{\"ticker\":"}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 1,
+           delta: %{type: "input_json_delta", partial_json: "\"NVDA\"}"}
+         }},
+        {"content_block_stop", %{type: "content_block_stop", index: 1}},
+        {"message_delta",
+         %{
+           type: "message_delta",
+           delta: %{stop_reason: "tool_use"},
+           usage: %{output_tokens: 10}
+         }},
+        {"message_stop", %{type: "message_stop"}}
+      ])
+
+    Req.Test.stub(Anthropic, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref} =
+             Anthropic.stream_chat([%{role: "user", content: "NVDA revenue?"}], [], [], self())
+
+    assert_receive {:llm_stream_delta, ^ref, "Let me check."}
+    assert_receive {:llm_stream_end, ^ref, response}
+
+    assert response.content == "Let me check."
+    assert response.stop_reason == :tool_use
+
+    assert [%{id: "toolu_1", name: "get_financials", input: %{"ticker" => "NVDA"}}] =
+             response.tool_calls
+  end
+
+  test "stream_chat/4 surfaces non-200 responses as an error" do
+    Req.Test.stub(Anthropic, fn conn ->
+      conn
+      |> Plug.Conn.put_status(401)
+      |> Req.Test.json(%{"error" => %{"message" => "invalid x-api-key"}})
+    end)
+
+    assert {:ok, ref} = Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref,
+                    {:http_error, 401, %{"error" => %{"message" => "invalid x-api-key"}}}}
+  end
+
+  test "stream_chat/4 errors without hitting the network when the API key is missing" do
+    assert {:error, :missing_api_key} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [api_key: nil], self())
   end
 end
