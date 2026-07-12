@@ -11,6 +11,14 @@ config :equuleus,
   ecto_repos: [Equuleus.Repo],
   generators: [timestamp_type: :utc_datetime]
 
+# Background jobs (sync/ingest/embed), backed by SQLite via the Lite engine.
+# Concurrency is kept low across the board since SQLite handles a single
+# writer at a time; ingest/embed are capped tighter to avoid starving sync.
+config :equuleus, Oban,
+  engine: Oban.Engines.Lite,
+  repo: Equuleus.Repo,
+  queues: [sync: 3, ingest: 2, embed: 2]
+
 # Configure the endpoint
 config :equuleus, EquuleusWeb.Endpoint,
   url: [host: "localhost"],

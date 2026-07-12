@@ -20,6 +20,9 @@ config :equuleus, EquuleusWeb.Endpoint,
 # In test we don't send emails
 config :equuleus, Equuleus.Mailer, adapter: Swoosh.Adapters.Test
 
+# Don't run Oban jobs automatically in test; trigger them explicitly.
+config :equuleus, Oban, testing: :manual
+
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
 

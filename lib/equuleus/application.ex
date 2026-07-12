@@ -14,6 +14,7 @@ defmodule Equuleus.Application do
        repos: Application.fetch_env!(:equuleus, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:equuleus, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Equuleus.PubSub},
+      {Oban, Application.fetch_env!(:equuleus, Oban)},
       # Start a worker by calling: Equuleus.Worker.start_link(arg)
       # {Equuleus.Worker, arg},
       # Start to serve requests, typically the last entry
