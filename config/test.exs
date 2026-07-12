@@ -23,6 +23,10 @@ config :equuleus, Equuleus.Mailer, adapter: Swoosh.Adapters.Test
 # Don't run Oban jobs automatically in test; trigger them explicitly.
 config :equuleus, Oban, testing: :manual
 
+config :equuleus, Equuleus.Edgar,
+  user_agent: "Equuleus/test (test@example.com)",
+  req_options: [plug: {Req.Test, Equuleus.Edgar}]
+
 # Route LLM backend HTTP calls through Req.Test stubs instead of the network.
 config :equuleus, Equuleus.LLM.Backend.Ollama,
   req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Ollama}]

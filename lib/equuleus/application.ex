@@ -15,6 +15,7 @@ defmodule Equuleus.Application do
       {DNSCluster, query: Application.get_env(:equuleus, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Equuleus.PubSub},
       {Oban, Application.fetch_env!(:equuleus, Oban)},
+      Equuleus.Edgar.RateLimiter,
       # Start a worker by calling: Equuleus.Worker.start_link(arg)
       # {Equuleus.Worker, arg},
       # Start to serve requests, typically the last entry

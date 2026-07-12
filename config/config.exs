@@ -44,6 +44,9 @@ config :phoenix_live_view,
 # at the `config/runtime.exs`.
 config :equuleus, Equuleus.Mailer, adapter: Swoosh.Adapters.Local
 
+config :equuleus, Equuleus.Edgar,
+  user_agent: "Equuleus/0.1 (set EDGAR_USER_AGENT to your app name + contact email)"
+
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",

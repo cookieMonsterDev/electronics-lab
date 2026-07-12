@@ -26,6 +26,14 @@ end
 config :equuleus, EquuleusWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# SEC's fair-access policy requires a descriptive User-Agent with a real
+# contact so they can reach you if this app's traffic ever needs throttling.
+# Only set when present, so this doesn't clobber config/test.exs's stub value
+# (this file loads after it) or config.exs's dev/prod placeholder default.
+if user_agent = System.get_env("EDGAR_USER_AGENT") do
+  config :equuleus, Equuleus.Edgar, user_agent: user_agent
+end
+
 config :equuleus, Equuleus.LLM.Backend.Ollama,
   base_url: System.get_env("OLLAMA_BASE_URL", "http://localhost:11434"),
   chat_model: System.get_env("OLLAMA_CHAT_MODEL", "qwen3"),
