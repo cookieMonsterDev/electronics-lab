@@ -68,6 +68,41 @@ defmodule EquuleusWeb.CompanyLive do
   defp step_label(:queued), do: "Queued…"
   defp step_label(nil), do: nil
 
+  # Renders a fact's value in a human-readable form: large USD/share counts
+  # get abbreviated (K/M/B/T), per-share amounts (e.g. EPS) stay precise.
+  defp format_fact_value(%{unit: "USD", value: value}), do: "$" <> format_scaled(value)
+  defp format_fact_value(%{unit: "shares", value: value}), do: format_scaled(value) <> " shares"
+
+  defp format_fact_value(%{unit: "USD/shares", value: value}),
+    do: "$" <> format_decimal(value, 2)
+
+  defp format_fact_value(%{unit: unit, value: value}), do: "#{format_decimal(value, 2)} #{unit}"
+
+  defp format_scaled(%Decimal{} = value) do
+    float_value = Decimal.to_float(value)
+    sign = if float_value < 0, do: "-", else: ""
+    abs_value = abs(float_value)
+
+    cond do
+      abs_value >= 1.0e12 -> "#{sign}#{format_decimal(abs_value / 1.0e12, 2)}T"
+      abs_value >= 1.0e9 -> "#{sign}#{format_decimal(abs_value / 1.0e9, 2)}B"
+      abs_value >= 1.0e6 -> "#{sign}#{format_decimal(abs_value / 1.0e6, 2)}M"
+      abs_value >= 1.0e3 -> "#{sign}#{format_decimal(abs_value / 1.0e3, 2)}K"
+      true -> "#{sign}#{format_decimal(abs_value, 2)}"
+    end
+  end
+
+  defp format_decimal(%Decimal{} = value, decimals),
+    do: value |> Decimal.to_float() |> format_decimal(decimals)
+
+  defp format_decimal(value, decimals) when is_float(value) do
+    value
+    |> Float.round(decimals)
+    |> :erlang.float_to_binary(decimals: decimals)
+    |> String.trim_trailing("0")
+    |> String.trim_trailing(".")
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -99,7 +134,7 @@ defmodule EquuleusWeb.CompanyLive do
         </p>
       </div>
 
-      <div class="grid gap-6 lg:grid-cols-2">
+      <div class="space-y-6">
         <section id="profile" class="rounded-box border border-base-200 bg-base-100 p-6">
           <h2 class="text-base font-semibold mb-3">Profile</h2>
           <.list>
@@ -120,22 +155,24 @@ defmodule EquuleusWeb.CompanyLive do
           <div :if={@facts == []} class="text-sm text-base-content/70">
             No financial facts yet — run a sync to pull them from SEC.
           </div>
-          <table :if={@facts != []} class="table table-sm">
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>Period</th>
-                <th>Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={fact <- @facts} id={"fact-#{fact.id}"}>
-                <td>{fact.tag}</td>
-                <td>{fact.fiscal_period} {fact.fiscal_year}</td>
-                <td class="font-mono">{fact.value} {fact.unit}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div :if={@facts != []} class="overflow-x-auto">
+            <table class="table table-sm">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th>Period</th>
+                  <th>Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={fact <- @facts} id={"fact-#{fact.id}"}>
+                  <td>{fact.tag}</td>
+                  <td>{fact.fiscal_period} {fact.fiscal_year}</td>
+                  <td class="font-mono">{format_fact_value(fact)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
       </div>
 
@@ -144,33 +181,35 @@ defmodule EquuleusWeb.CompanyLive do
         <div :if={@filings == []} class="text-sm text-base-content/70">
           No filings yet — run a sync to pull them from SEC.
         </div>
-        <table :if={@filings != []} class="table table-sm">
-          <thead>
-            <tr>
-              <th>Form</th>
-              <th>Filed</th>
-              <th>Period</th>
-              <th><span class="sr-only">Document</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={filing <- @filings} id={"filing-#{filing.id}"}>
-              <td>{filing.form}</td>
-              <td>{filing.filing_date}</td>
-              <td>{filing.report_date}</td>
-              <td>
-                <a
-                  :if={filing.primary_doc_url}
-                  href={filing.primary_doc_url}
-                  target="_blank"
-                  class="link"
-                >
-                  View <.icon name="hero-arrow-top-right-on-square" class="size-3" />
-                </a>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div :if={@filings != []} class="overflow-x-auto">
+          <table class="table table-sm">
+            <thead>
+              <tr>
+                <th>Form</th>
+                <th>Filed</th>
+                <th>Period</th>
+                <th><span class="sr-only">Document</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={filing <- @filings} id={"filing-#{filing.id}"}>
+                <td>{filing.form}</td>
+                <td>{filing.filing_date}</td>
+                <td>{filing.report_date}</td>
+                <td>
+                  <a
+                    :if={filing.primary_doc_url}
+                    href={filing.primary_doc_url}
+                    target="_blank"
+                    class="link"
+                  >
+                    View <.icon name="hero-arrow-top-right-on-square" class="size-3" />
+                  </a>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
     </Layouts.app>
     """

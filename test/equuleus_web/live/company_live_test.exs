@@ -75,7 +75,74 @@ defmodule EquuleusWeb.CompanyLiveTest do
     {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
 
     assert render(view) =~ "Revenues"
+    assert render(view) =~ "$130.5B"
     assert has_element?(view, "#filings a", "View")
+  end
+
+  test "formats large USD values, share counts, and per-share values for readability", %{
+    conn: conn,
+    company: company
+  } do
+    Financials.sync_facts(company.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Assets" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 206_803_000_000,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          },
+          "EarningsPerShareDiluted" => %{
+            "units" => %{
+              "USD/shares" => [
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 4.9,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          }
+        },
+        "dei" => %{
+          "EntityCommonStockSharesOutstanding" => %{
+            "units" => %{
+              "shares" => [
+                %{
+                  "end" => "2026-02-20",
+                  "val" => 24_300_000_000,
+                  "accn" => "acc1",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    html = render(view)
+    assert html =~ "$206.8B"
+    assert html =~ "$4.9"
+    assert html =~ "24.3B shares"
   end
 
   test "clicking Update data enqueues a sync job and shows a syncing state", %{
