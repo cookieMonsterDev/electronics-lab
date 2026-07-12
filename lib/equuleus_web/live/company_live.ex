@@ -59,11 +59,24 @@ defmodule EquuleusWeb.CompanyLive do
       page_title: company.name,
       company: company,
       facts: Enum.uniq_by(Financials.list_facts(company.id), & &1.tag),
+      revenue_history: revenue_history(company.id),
       filings: filings,
       ingested_filing_ids: RAG.ingested_filing_ids(Enum.map(filings, & &1.id)),
       knowledge_base_document_count: RAG.filing_document_count(company.id),
       syncing_step: socket.assigns[:syncing_step]
     )
+  end
+
+  # Annual (FY) Revenues facts, oldest to newest, one per fiscal year, capped
+  # to the most recent 8 — enough for a compact trend chart without the bars
+  # getting too thin.
+  defp revenue_history(company_id) do
+    company_id
+    |> Financials.list_facts(tag: "Revenues")
+    |> Enum.filter(&(&1.fiscal_period == "FY"))
+    |> Enum.uniq_by(& &1.fiscal_year)
+    |> Enum.sort_by(& &1.fiscal_year)
+    |> Enum.take(-8)
   end
 
   defp syncing?(company), do: company.sync_state in ["queued", "running"]
@@ -107,6 +120,133 @@ defmodule EquuleusWeb.CompanyLive do
     |> :erlang.float_to_binary(decimals: decimals)
     |> String.trim_trailing("0")
     |> String.trim_trailing(".")
+  end
+
+  # A small hand-rolled bar chart (no charting dep) for annual Revenues —
+  # single series, so no legend (per dataviz guidance): the section title
+  # already says what's plotted. Bars use the app's own daisyUI `primary`
+  # token rather than a separate hardcoded palette, so it stays theme-aware
+  # for free. Only the most recent bar gets a direct value label; the rest
+  # read off the gridlines, same "label selectively" rule.
+  @chart_view_width 640
+  @chart_view_height 232
+  @chart_left 56
+  @chart_right 16
+  # Tall enough that the tallest bar's own value label (drawn above the bar,
+  # at the chart's very top when that bar hits the max) has headroom to
+  # clear the viewBox instead of clipping against it.
+  @chart_top 24
+  @chart_bottom 32
+  @chart_max_bar_width 24
+
+  defp revenue_chart(assigns) do
+    chart_width = @chart_view_width - @chart_left - @chart_right
+    chart_height = @chart_view_height - @chart_top - @chart_bottom
+    data = assigns.data
+    n = length(data)
+
+    max_value =
+      case data do
+        [] -> 1.0
+        _ -> data |> Enum.map(&Decimal.to_float(&1.value)) |> Enum.max() |> max(1.0)
+      end
+
+    slot_width = chart_width / n
+    bar_width = min(@chart_max_bar_width, slot_width * 0.6)
+
+    bars =
+      data
+      |> Enum.with_index()
+      |> Enum.map(fn {fact, index} ->
+        value = Decimal.to_float(fact.value)
+        bar_height = chart_height * (value / max_value)
+        x = @chart_left + index * slot_width + (slot_width - bar_width) / 2
+        y = @chart_top + chart_height - bar_height
+
+        %{
+          fiscal_year: fact.fiscal_year,
+          path: bar_path(x, y, bar_width, bar_height),
+          label_x: x + bar_width / 2,
+          label_y: y - 6,
+          value_label: format_scaled(fact.value),
+          last?: index == n - 1
+        }
+      end)
+
+    gridlines =
+      Enum.map([0.0, 0.5, 1.0], fn frac ->
+        %{
+          y: @chart_top + chart_height * (1 - frac),
+          label: format_scaled(Decimal.from_float(max_value * frac))
+        }
+      end)
+
+    assigns =
+      assigns
+      |> assign(:bars, bars)
+      |> assign(:gridlines, gridlines)
+      |> assign(:x_axis_y, @chart_top + chart_height)
+      |> assign(:axis_left, @chart_left)
+      |> assign(:axis_right, @chart_left + chart_width)
+      |> assign(:view_box, "0 0 #{@chart_view_width} #{@chart_view_height}")
+
+    ~H"""
+    <svg viewBox={@view_box} class="w-full h-auto" role="img" aria-label="Revenue by fiscal year">
+      <line
+        :for={gl <- @gridlines}
+        x1={@axis_left}
+        y1={gl.y}
+        x2={@axis_right}
+        y2={gl.y}
+        class="stroke-base-content/15"
+        stroke-width="1"
+      />
+      <text
+        :for={gl <- @gridlines}
+        x={@axis_left - 8}
+        y={gl.y + 4}
+        text-anchor="end"
+        class="fill-base-content/50"
+        font-size="10"
+      >
+        {gl.label}
+      </text>
+      <path :for={bar <- @bars} d={bar.path} class="fill-primary" />
+      <text
+        :for={bar <- @bars}
+        x={bar.label_x}
+        y={@x_axis_y + 16}
+        text-anchor="middle"
+        class="fill-base-content/60"
+        font-size="10"
+      >
+        {bar.fiscal_year}
+      </text>
+      <text
+        :for={bar <- @bars}
+        :if={bar.last?}
+        x={bar.label_x}
+        y={bar.label_y}
+        text-anchor="middle"
+        class="fill-base-content font-semibold"
+        font-size="10"
+      >
+        {bar.value_label}
+      </text>
+    </svg>
+    """
+  end
+
+  # A rounded-top, square-bottom bar (SVG `rect` only rounds all four
+  # corners equally) — per dataviz guidance: bars grow from a flat
+  # baseline, so only the data-end should look "capped."
+  defp bar_path(x, y, width, height) do
+    r = Enum.min([4, width / 2, height])
+
+    "M #{x},#{y + height} " <>
+      "L #{x},#{y + r} Q #{x},#{y} #{x + r},#{y} " <>
+      "L #{x + width - r},#{y} Q #{x + width},#{y} #{x + width},#{y + r} " <>
+      "L #{x + width},#{y + height} Z"
   end
 
   @impl true
@@ -179,6 +319,14 @@ defmodule EquuleusWeb.CompanyLive do
               </tbody>
             </table>
           </div>
+        </section>
+
+        <section id="revenue-chart" class="rounded-box border border-base-200 bg-base-100 p-6">
+          <h2 class="text-base font-semibold mb-3">Revenue trend</h2>
+          <div :if={@revenue_history == []} class="text-sm text-base-content/70">
+            No annual revenue facts yet — run a sync to pull them from SEC.
+          </div>
+          <.revenue_chart :if={@revenue_history != []} data={@revenue_history} />
         </section>
       </div>
 

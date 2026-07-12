@@ -47,6 +47,7 @@ defmodule EquuleusWeb.ChatLive do
            agent_ref: nil,
            turn_texts: %{},
            token_usage: token_usage(messages),
+           citations: collect_citations(messages),
            page_title: conversation.title || "Chat"
          )
          |> stream(:messages, messages, reset: true)}
@@ -63,6 +64,7 @@ defmodule EquuleusWeb.ChatLive do
        agent_ref: nil,
        turn_texts: %{},
        token_usage: token_usage([]),
+       citations: %{},
        page_title: "Chat"
      )
      |> stream(:messages, [], reset: true)}
@@ -207,7 +209,14 @@ defmodule EquuleusWeb.ChatLive do
 
     socket =
       if tool_calls == [] do
-        socket
+        # The final answer of the turn — by now every tool_result message
+        # from this turn is already committed to the DB, even though it was
+        # never streamed to this LiveView, so re-fetching is the only way
+        # to pick up citations for what this exact answer is about to cite.
+        assign(
+          socket,
+          citations: collect_citations(Chat.list_messages(socket.assigns.conversation.id))
+        )
       else
         stream_insert(socket, :messages, tool_call_indicator(iteration, tool_calls))
       end
@@ -272,9 +281,63 @@ defmodule EquuleusWeb.ChatLive do
   defp active?(nil, _id), do: false
   defp active?(%{id: current_id}, id), do: current_id == id
 
-  defp render_markdown(nil), do: ""
-  defp render_markdown(""), do: ""
-  defp render_markdown(text), do: text |> MDEx.to_html!() |> Phoenix.HTML.raw()
+  defp render_markdown(nil, _citations), do: ""
+  defp render_markdown("", _citations), do: ""
+
+  defp render_markdown(text, citations) do
+    text |> linkify_citations(citations) |> MDEx.to_html!() |> Phoenix.HTML.raw()
+  end
+
+  @citation_pattern ~r/\[source:(\d+)\]/
+
+  # search_knowledge_base/search_materials tool results carry [source:N]
+  # markers the model is instructed to cite with; this turns each one into
+  # a real link to that source's document (or, if the source has no URL —
+  # an uploaded file, say — a plain "[N: title]" so the citation still
+  # names what it's pointing at instead of showing the raw marker).
+  defp linkify_citations(text, citations) do
+    Regex.replace(@citation_pattern, text, fn full, n_str ->
+      case Map.get(citations, String.to_integer(n_str)) do
+        %{url: url, title: title} when is_binary(url) and url != "" ->
+          "[#{n_str}](#{url} \"#{markdown_safe(title)}\")"
+
+        %{title: title} when is_binary(title) ->
+          "**[#{n_str}: #{markdown_safe(title)}]**"
+
+        _ ->
+          full
+      end
+    end)
+  end
+
+  defp markdown_safe(text), do: String.replace(text || "", ["\"", "[", "]", "(", ")"], "")
+
+  # Builds a source-index => %{title, url} map from every search tool
+  # result in the conversation so far (search_knowledge_base and
+  # search_materials both return %{sources: [%{source: N, title:, url:}]}).
+  # Scoped to the whole conversation rather than just the turn that's
+  # citing them — [source:N] markers are only ever reused within the same
+  # turn in practice, and tracking "which turn's tool result goes with
+  # which final answer" isn't worth the complexity for this MVP.
+  defp collect_citations(messages) do
+    messages
+    |> Enum.filter(&(&1.role == :tool))
+    |> Enum.reduce(%{}, fn message, acc ->
+      Enum.reduce(message.content_blocks, acc, &merge_citation_block/2)
+    end)
+  end
+
+  defp merge_citation_block(block, acc) do
+    case block["content"] && Jason.decode(block["content"]) do
+      {:ok, %{"sources" => sources}} ->
+        Enum.reduce(sources, acc, fn source, acc2 ->
+          Map.put(acc2, source["source"], %{title: source["title"], url: source["url"]})
+        end)
+
+      _ ->
+        acc
+    end
+  end
 
   defp upload_error_messages(upload) do
     general = Enum.map(upload.errors, &upload_error_to_string/1)
@@ -376,7 +439,7 @@ defmodule EquuleusWeb.ChatLive do
                   "bg-base-200/50 text-xs italic text-base-content/60 max-w-none"
               ]}
             >
-              {render_markdown(message.content)}
+              {render_markdown(message.content, @citations)}
             </div>
           </div>
 

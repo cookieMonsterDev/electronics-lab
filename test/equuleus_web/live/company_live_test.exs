@@ -33,6 +33,7 @@ defmodule EquuleusWeb.CompanyLiveTest do
 
     assert has_element?(view, "#financials", "No financial facts yet")
     assert has_element?(view, "#filings", "No filings yet")
+    assert has_element?(view, "#revenue-chart", "No annual revenue facts yet")
   end
 
   test "renders financial facts and filings once present", %{conn: conn, company: company} do
@@ -77,6 +78,63 @@ defmodule EquuleusWeb.CompanyLiveTest do
     assert render(view) =~ "Revenues"
     assert render(view) =~ "$130.5B"
     assert has_element?(view, "#filings a", "View")
+
+    assert has_element?(view, "#revenue-chart svg[aria-label='Revenue by fiscal year']")
+    assert has_element?(view, "#revenue-chart path.fill-primary")
+    assert render(view) =~ "130.5B"
+  end
+
+  test "revenue chart renders one bar per fiscal year, oldest to newest", %{
+    conn: conn,
+    company: company
+  } do
+    Financials.sync_facts(company.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Revenues" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2025-01-25",
+                  "val" => 100_000_000_000,
+                  "accn" => "acc-2025",
+                  "fy" => 2025,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2025-02-25"
+                },
+                %{
+                  "end" => "2026-01-25",
+                  "val" => 130_497_000_000,
+                  "accn" => "acc-2026",
+                  "fy" => 2026,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-25"
+                },
+                # A quarterly fact for the same year — chart is annual-only,
+                # so this should be excluded rather than adding a third bar.
+                %{
+                  "end" => "2026-04-26",
+                  "val" => 40_000_000_000,
+                  "accn" => "acc-q1",
+                  "fy" => 2026,
+                  "fp" => "Q1",
+                  "form" => "10-Q",
+                  "filed" => "2026-05-20"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    html = render(view)
+    assert Regex.scan(~r/class="fill-primary"/, html) |> length() == 2
+    assert html =~ "130.5B"
   end
 
   test "formats large USD values, share counts, and per-share values for readability", %{

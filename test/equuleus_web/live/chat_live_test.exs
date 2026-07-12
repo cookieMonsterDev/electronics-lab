@@ -6,6 +6,7 @@ defmodule EquuleusWeb.ChatLiveTest do
   import Phoenix.LiveViewTest
 
   alias Equuleus.Chat
+  alias Equuleus.Companies
 
   # A brand-new conversation defaults to the "anthropic" backend (see
   # Equuleus.LLM.default_backend/0), so the "first message" flow needs an
@@ -142,6 +143,98 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert has_element?(view, "#token-usage", "10 in")
     assert has_element?(view, "#token-usage", "5 out")
     refute render(view) =~ "~$"
+  end
+
+  test "links a [source:N] citation to its document instead of showing the raw marker", %{
+    conn: conn
+  } do
+    {:ok, company} =
+      Companies.create_company(%{cik: "1045810", name: "NVIDIA Corp", ticker: "NVDA"})
+
+    tool_call_turn =
+      Enum.map_join(
+        [
+          %{
+            message: %{
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                %{
+                  function: %{
+                    name: "search_knowledge_base",
+                    arguments: %{query: "GPUs", ticker: "NVDA"}
+                  }
+                }
+              ]
+            },
+            done: false
+          },
+          %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+        ],
+        "\n",
+        &Jason.encode!/1
+      )
+
+    final_turn =
+      Enum.map_join(
+        [
+          %{
+            message: %{
+              role: "assistant",
+              content: "NVIDIA designs GPUs. [source:1]"
+            },
+            done: false
+          },
+          %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+        ],
+        "\n",
+        &Jason.encode!/1
+      )
+
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      if String.contains?(conn.request_path, "embed") do
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        %{"input" => input} = Jason.decode!(body)
+
+        Req.Test.json(conn, %{
+          "embeddings" => Enum.map(input, fn _ -> List.duplicate(0.1, 768) end)
+        })
+      else
+        turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+        body = if turn == 0, do: tool_call_turn, else: final_turn
+        Plug.Conn.send_resp(conn, 200, body)
+      end
+    end)
+
+    {:ok, _document, :inserted} =
+      case Equuleus.RAG.ingest_filing(
+             %{
+               id: 1,
+               company_id: company.id,
+               form: "10-K",
+               filing_date: ~D[2026-02-25],
+               report_date: ~D[2026-01-25],
+               primary_doc_url: "https://example.com/nvda.htm"
+             },
+             "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+           ) do
+        {:ok, {document, status}} -> {:ok, document, status}
+      end
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "What does NVDA say about GPUs?"})
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    assert has_element?(view, "a[href='https://example.com/nvda.htm']", "1")
+    refute render(view) =~ "[source:1]"
   end
 
   test "loading an existing conversation renders its message history", %{conn: conn} do
