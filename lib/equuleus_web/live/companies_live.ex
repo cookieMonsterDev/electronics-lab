@@ -73,7 +73,20 @@ defmodule EquuleusWeb.CompaniesLive do
 
   def handle_event("ticker_search", %{"value" => query}, socket) do
     results = if String.trim(query) == "", do: [], else: Companies.search_tickers(query, limit: 8)
-    {:noreply, assign(socket, ticker_query: query, ticker_results: results)}
+    socket = assign(socket, ticker_query: query, ticker_results: results)
+
+    socket =
+      if results == [] and String.trim(query) != "" and not Companies.ticker_directory_ready?() do
+        put_flash(
+          socket,
+          :error,
+          "SEC's ticker directory couldn't be loaded. Check server logs (likely a missing/invalid EDGAR_USER_AGENT) and try again."
+        )
+      else
+        socket
+      end
+
+    {:noreply, socket}
   end
 
   def handle_event("select_ticker", %{"cik" => cik, "ticker" => ticker, "name" => name}, socket) do

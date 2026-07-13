@@ -78,6 +78,9 @@ defmodule Equuleus.Companies do
   """
   def search_tickers(query, opts \\ []), do: TickerCache.search(query, opts)
 
+  @doc "Whether the ticker directory cache has been successfully populated."
+  def ticker_directory_ready?, do: TickerCache.ready?()
+
   @doc """
   Updates a company's profile fields and upserts its filing history from a
   raw `submissions` payload (as returned by `Equuleus.Edgar.submissions/1`).

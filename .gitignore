@@ -49,3 +49,6 @@ npm-debug.log
 
 # macOS
 .DS_Store
+
+# Local environment variables (see .env.example)
+/.env

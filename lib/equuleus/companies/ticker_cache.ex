@@ -11,6 +11,8 @@ defmodule Equuleus.Companies.TickerCache do
 
   use GenServer
 
+  require Logger
+
   alias Equuleus.Edgar
 
   @table :equuleus_ticker_cache
@@ -24,6 +26,11 @@ defmodule Equuleus.Companies.TickerCache do
     GenServer.call(server, :refresh, 30_000)
   end
 
+  @doc "Whether the cache has been successfully populated at least once."
+  def ready? do
+    :ets.info(@table) != :undefined and :ets.info(@table, :size) > 0
+  end
+
   @doc """
   Case-insensitive substring search over ticker and company name, returning
   up to `:limit` (default 10) results as `%{cik:, ticker:, name:}` maps.
@@ -33,7 +40,13 @@ defmodule Equuleus.Companies.TickerCache do
     limit = Keyword.get(opts, :limit, 10)
 
     if :ets.info(@table) == :undefined or :ets.info(@table, :size) == 0 do
-      refresh(server)
+      case refresh(server) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.error("TickerCache: on-demand refresh failed: #{inspect(reason)}")
+      end
     end
 
     downcased = String.downcase(query)

@@ -32,12 +32,18 @@ files (`priv/*.db`) via `sqlite-vec` for vector search.
 
 ```sh
 mix setup      # deps.get, ecto.setup, assets.setup, assets.build
+cp .env.example .env # fill in EDGAR_USER_AGENT at minimum
+set -a && source .env && set +a
 mix phx.server # or: iex -S mix phx.server
 ```
 
 Visit [`localhost:4000`](http://localhost:4000).
 
 ## Environment variables
+
+Copy `.env.example` to `.env` and fill in the values below, then
+`set -a && source .env && set +a` before starting the server (or use
+[direnv](https://direnv.net/) to do this automatically per-directory).
 
 | Variable | Purpose | Default |
 |---|---|---|

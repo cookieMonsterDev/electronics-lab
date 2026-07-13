@@ -360,16 +360,16 @@ defmodule EquuleusWeb.ChatLive do
     ~H"""
     <Layouts.app flash={@flash} active_tab={:chat}>
       <div class="flex gap-4 h-[calc(100vh-8rem)]">
-        <aside class="w-64 shrink-0 rounded-box border border-base-200 bg-base-100 p-3 overflow-y-auto">
+        <aside class="w-64 shrink-0 rounded-box border border-base-200 bg-base-100 p-3 flex flex-col overflow-hidden">
           <.link
             patch={~p"/"}
             id="new-conversation"
-            class="btn btn-primary btn-sm w-full mb-3"
+            class="btn btn-primary btn-sm w-full mb-3 shrink-0"
           >
             <.icon name="hero-plus" class="size-4" /> New chat
           </.link>
 
-          <ul id="conversations" class="space-y-1">
+          <ul id="conversations" class="space-y-1 flex-1 min-h-0 overflow-y-auto">
             <li :for={conversation <- @conversations} id={"conversation-#{conversation.id}"}>
               <div class={[
                 "group flex items-center gap-1 rounded-btn px-2 py-1.5 text-sm",
@@ -478,31 +478,30 @@ defmodule EquuleusWeb.ChatLive do
               </span>
             </div>
 
-            <div class="flex gap-2">
-              <label class="btn btn-ghost btn-sm cursor-pointer" title="Attach a file">
-                <.icon name="hero-paper-clip" class="size-4" />
-                <.live_file_input upload={@uploads.attachment} class="hidden" />
-              </label>
-              <.input
-                type="textarea"
-                name="text"
-                id={"composer-input-#{@composer_key}"}
-                value=""
-                rows="2"
-                class="w-full textarea"
-                placeholder="Ask about a tracked company's financials or filings…"
-                disabled={@streaming}
-              />
-              <.button disabled={@streaming}>
-                <.icon name="hero-paper-airplane" class="size-4" />
-              </.button>
+            <div class="flex items-start gap-2">
+              <div class="flex-1 min-w-0">
+                <.input
+                  type="textarea"
+                  name="text"
+                  id={"composer-input-#{@composer_key}"}
+                  value=""
+                  rows="2"
+                  class="textarea w-full"
+                  placeholder="Ask about a tracked company's financials or filings…"
+                  disabled={@streaming}
+                />
+              </div>
+              <div class="flex flex-col gap-2">
+                <.button variant="primary" disabled={@streaming}>
+                  <.icon name="hero-paper-airplane" class="size-4" />
+                </.button>
+                <label class="btn btn-outline btn-sm cursor-pointer" title="Attach a file">
+                  <.icon name="hero-paper-clip" class="size-4" />
+                  <.live_file_input upload={@uploads.attachment} class="hidden" />
+                </label>
+              </div>
             </div>
           </.form>
-
-          <p class="mt-2 text-xs text-base-content/50">
-            Equuleus provides analysis and information grounded in your local knowledge base, not
-            investment advice.
-          </p>
         </div>
       </div>
     </Layouts.app>

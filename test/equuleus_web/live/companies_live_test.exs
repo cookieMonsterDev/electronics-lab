@@ -85,6 +85,22 @@ defmodule EquuleusWeb.CompaniesLiveTest do
     assert render(view) =~ "NVIDIA CORP"
   end
 
+  test "shows an error flash when the ticker directory fails to load", %{conn: conn} do
+    Req.Test.stub(Equuleus.Edgar, fn conn ->
+      Plug.Conn.send_resp(conn, 403, "")
+    end)
+
+    Req.Test.allow(Equuleus.Edgar, self(), Process.whereis(TickerCache))
+    :ets.delete_all_objects(:equuleus_ticker_cache)
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("#add-company-button") |> render_click()
+    view |> element("#add-company-search") |> render_keyup(%{"value" => "nvda"})
+
+    assert render(view) =~ "ticker directory couldn"
+  end
+
   test "archiving and unarchiving toggles the status badge and buttons", %{conn: conn} do
     company = create_company!(%{})
 
