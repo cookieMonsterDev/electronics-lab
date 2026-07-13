@@ -1,21 +1,82 @@
 # Equuleus
 
-To start your Phoenix server:
+Equuleus is a Phoenix/LiveView research assistant for tracking public
+companies. Add a ticker, and it pulls the company's profile, filings, and
+XBRL financial facts from SEC EDGAR; filings and any reading material you
+upload (PDFs, articles, URLs) are chunked and embedded into a local RAG
+knowledge base. A tool-using chat agent (backed by Anthropic or a local
+Ollama model) answers questions against that knowledge base, citing the
+filings and materials it drew from.
 
-* Run `mix setup` to install and setup dependencies
-* Start Phoenix endpoint with `mix phx.server` or inside IEx with `iex -S mix phx.server`
+## Prerequisites
 
-Now you can visit [`localhost:4000`](http://localhost:4000) from your browser.
+* Elixir 1.17+ and a compatible Erlang/OTP
+* [`pdftotext`](https://poppler.freedesktop.org/) (part of `poppler-utils` /
+  `poppler`) — required for ingesting PDF materials
+  (`lib/equuleus/materials/text_extractor.ex`). Install via `brew install
+  poppler` or `apt install poppler-utils`.
+* [Ollama](https://ollama.com), if you want to chat with a local model
+  instead of Anthropic. Embeddings always go through Ollama regardless of
+  chat backend (Anthropic has no embeddings endpoint), so it's needed either
+  way for RAG. Pull the default models:
 
-Ready to run in production? Please [check our deployment guides](https://phoenix.hexdocs.pm/deployment.html).
+  ```sh
+  ollama pull qwen3
+  ollama pull nomic-embed-text
+  ```
 
-## Learn more
+No separate database service is required — data is stored in local SQLite
+files (`priv/*.db`) via `sqlite-vec` for vector search.
 
-* Official website: https://www.phoenixframework.org/
-* Guides: https://phoenix.hexdocs.pm/overview.html
-* Docs: https://phoenix.hexdocs.pm
-* Forum: https://elixirforum.com/c/phoenix-forum
-* Source: https://github.com/phoenixframework/phoenix
+## Setup
+
+```sh
+mix setup      # deps.get, ecto.setup, assets.setup, assets.build
+mix phx.server # or: iex -S mix phx.server
+```
+
+Visit [`localhost:4000`](http://localhost:4000).
+
+## Environment variables
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Enables the Anthropic chat backend | unset (Anthropic calls fail without it) |
+| `EDGAR_USER_AGENT` | User-Agent sent to SEC EDGAR, per its [fair-access policy](https://www.sec.gov/os/webmaster-faq#developers) — should identify your app and a real contact | placeholder, set this before syncing companies |
+| `SCRAPER_USER_AGENT` | User-Agent sent when fetching reading-material URLs | placeholder |
+| `OLLAMA_BASE_URL` | Ollama server address | `http://localhost:11434` |
+| `OLLAMA_CHAT_MODEL` | Local chat model | `qwen3` |
+| `OLLAMA_EMBED_MODEL` | Local embedding model | `nomic-embed-text` |
+| `DATABASE_PATH` | SQLite file path (prod only) | — |
+| `SECRET_KEY_BASE` | Phoenix session/cookie signing (prod only) | — |
+
+## Architecture
+
+* **`Equuleus.Companies`** — tracked companies, backed by SEC EDGAR lookups.
+* **`Equuleus.Edgar`** — EDGAR HTTP client. All requests are serialized
+  through `Equuleus.Edgar.RateLimiter` to stay within SEC's fair-access
+  policy (~10 requests/second).
+* **`Equuleus.Financials`** — normalizes EDGAR's XBRL `companyfacts` payload
+  into stored financial facts.
+* **`Equuleus.Materials`** — user-uploaded/URL-ingested reading material
+  (PDF, HTML, plain text).
+* **`Equuleus.RAG`** — chunking, embedding, and vector search over filings
+  and materials (`sqlite-vec`).
+* **`Equuleus.Chat`** — conversations, messages, and the tool-using agent
+  loop (`chat/agent.ex`) that drives the LLM backends against `RAG` and
+  `Companies`/`Financials` data.
+* **`Equuleus.LLM`** — a `Backend` behaviour (`chat/2`, `stream_chat/4`,
+  `embed/2`) with `Anthropic` and `Ollama` implementations.
+* **`Equuleus.Workers`** — Oban jobs: `CompanySync` (EDGAR profile/filings/
+  facts ingestion), `MaterialIngest` (extract/chunk/embed), and
+  `RefreshTickerCache` (weekly, mirrors SEC's own ticker file rebuild).
+  Queues are capped low (`sync: 3, ingest: 2, embed: 2`) since SQLite only
+  supports one writer at a time.
+
+Data flow, end to end: add a company → `CompanySync` fetches its EDGAR
+profile, filings, and financial facts → filing documents are ingested into
+`RAG` alongside any materials you add → the chat agent's tools query
+`Companies`, `Financials`, and `RAG` to answer questions, citing sources.
 
 ## License
 
