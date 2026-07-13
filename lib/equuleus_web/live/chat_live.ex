@@ -382,7 +382,6 @@ defmodule EquuleusWeb.ChatLive do
                   type="button"
                   phx-click="delete_conversation"
                   phx-value-id={conversation.id}
-                  data-confirm="Delete this conversation?"
                   class="opacity-0 group-hover:opacity-100 text-base-content/50 hover:text-error"
                 >
                   <.icon name="hero-trash" class="size-3.5" />
