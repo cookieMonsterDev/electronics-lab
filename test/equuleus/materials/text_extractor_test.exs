@@ -89,4 +89,24 @@ defmodule Equuleus.Materials.TextExtractorTest do
     assert {:error, message} = TextExtractor.extract(path)
     assert message =~ "pdftotext failed"
   end
+
+  test "pdftotext_available?/0 reflects whether pdftotext is on PATH" do
+    assert TextExtractor.pdftotext_available?() == (System.find_executable("pdftotext") != nil)
+  end
+
+  test "extract/1 surfaces an actionable error when pdftotext isn't on PATH" do
+    path = tmp_path(".pdf")
+    File.write!(path, minimal_pdf())
+
+    original_path = System.get_env("PATH")
+    System.put_env("PATH", "")
+
+    try do
+      assert {:error, message} = TextExtractor.extract(path)
+      assert message =~ "pdftotext isn't installed"
+      assert message =~ "poppler"
+    after
+      System.put_env("PATH", original_path)
+    end
+  end
 end

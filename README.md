@@ -13,8 +13,16 @@ filings and materials it drew from.
 * Elixir 1.17+ and a compatible Erlang/OTP
 * [`pdftotext`](https://poppler.freedesktop.org/) (part of `poppler-utils` /
   `poppler`) — required for ingesting PDF materials
-  (`lib/equuleus/materials/text_extractor.ex`). Install via `brew install
-  poppler` or `apt install poppler-utils`.
+  (`lib/equuleus/materials/text_extractor.ex`). Without it, PDF ingestion
+  fails with an error explaining how to install it; other material types
+  (`.txt`/`.md`/`.epub`/URLs) are unaffected. Install per OS:
+  * macOS: `brew install poppler`
+  * Debian/Ubuntu: `apt install poppler-utils`
+  * Windows: no single-command install yet — grab a build from
+    [oschwartz10612/poppler-windows](https://github.com/oschwartz10612/poppler-windows)
+    and add its `bin/` directory to `PATH`. This is a known gap to close
+    with a bundled binary or an in-BEAM extractor before a Windows
+    installer ships (see `docs/improvement-plan.md` §2.4).
 * [Ollama](https://ollama.com), if you want to chat with a local model
   instead of Anthropic. Embeddings always go through Ollama regardless of
   chat backend (Anthropic has no embeddings endpoint), so it's needed either

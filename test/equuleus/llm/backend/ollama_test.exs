@@ -53,6 +53,32 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
              Ollama.chat([%{role: "user", content: "hi"}])
   end
 
+  test "available?/1 returns ok with model names when Ollama is reachable" do
+    Req.Test.stub(Ollama, fn conn ->
+      assert conn.request_path == "/api/tags"
+
+      Req.Test.json(conn, %{
+        "models" => [%{"name" => "qwen3:latest"}, %{"name" => "nomic-embed-text:latest"}]
+      })
+    end)
+
+    assert {:ok, ["qwen3:latest", "nomic-embed-text:latest"]} = Ollama.available?()
+  end
+
+  test "available?/1 surfaces a non-200 response as an error" do
+    Req.Test.stub(Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
+    end)
+
+    assert {:error, {:http_error, 500, %{"error" => "boom"}}} = Ollama.available?()
+  end
+
+  test "available?/1 surfaces a transport error (e.g. Ollama not running)" do
+    Req.Test.stub(Ollama, fn conn -> Req.Test.transport_error(conn, :econnrefused) end)
+
+    assert {:error, %Req.TransportError{reason: :econnrefused}} = Ollama.available?()
+  end
+
   test "embed/2 returns one vector per input" do
     Req.Test.stub(Ollama, fn conn ->
       assert conn.request_path == "/api/embed"

@@ -130,6 +130,35 @@ defmodule Equuleus.LLM.Backend.Ollama do
     |> handle_embed_response()
   end
 
+  # A short receive timeout and no retries, distinct from the settings used
+  # for chat/embed requests — this check exists to fail fast (and
+  # deterministically) when Ollama isn't running.
+  @availability_check_timeout :timer.seconds(3)
+
+  @doc """
+  Cheaply checks whether an Ollama server is reachable at `base_url`, via
+  `GET /api/tags` (the same endpoint the `ollama` CLI uses to list pulled
+  models). Returns `{:ok, models}` with the names of installed models, or
+  `{:error, reason}` if the server can't be reached. Intended for a future
+  onboarding/settings screen to detect Ollama before relying on it.
+  """
+  def available?(opts \\ []) do
+    opts
+    |> request(receive_timeout: @availability_check_timeout, retry: false)
+    |> Req.get(url: "/api/tags")
+    |> handle_tags_response()
+  end
+
+  defp handle_tags_response({:ok, %Req.Response{status: 200, body: %{"models" => models}}}) do
+    {:ok, Enum.map(models, & &1["name"])}
+  end
+
+  defp handle_tags_response({:ok, %Req.Response{status: status, body: body}}) do
+    {:error, {:http_error, status, body}}
+  end
+
+  defp handle_tags_response({:error, reason}), do: {:error, reason}
+
   defp maybe_put_tools(body, tools) when tools in [nil, []], do: body
   defp maybe_put_tools(body, tools), do: Map.put(body, :tools, tools)
 
@@ -185,8 +214,8 @@ defmodule Equuleus.LLM.Backend.Ollama do
   # receive_timeout — so give chat/streaming requests a generous ceiling.
   @receive_timeout :timer.minutes(2)
 
-  defp request(opts) do
-    Req.new([base_url: base_url(opts), receive_timeout: @receive_timeout] ++ req_options(opts))
+  defp request(opts, overrides \\ [receive_timeout: @receive_timeout]) do
+    Req.new([base_url: base_url(opts)] ++ overrides ++ req_options(opts))
   end
 
   defp base_url(opts),

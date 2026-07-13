@@ -15,6 +15,22 @@ defmodule Equuleus.Materials.TextExtractor do
     |> do_extract(file_path)
   end
 
+  @pdftotext_missing_message """
+  pdftotext isn't installed (required for PDF ingestion). Install poppler: \
+  macOS: `brew install poppler`; Debian/Ubuntu: `apt install poppler-utils`; \
+  other Linux: install your distro's `poppler-utils` package; Windows: install \
+  a poppler build (e.g. https://github.com/oschwartz10612/poppler-windows) and \
+  add its `bin/` directory to PATH.\
+  """
+
+  @doc """
+  Returns `true` if `pdftotext` (poppler) is installed and resolvable on
+  `PATH`. Intended for a future onboarding/settings screen to check before
+  enabling PDF ingestion — see `extract_pdf/1` for what happens if a PDF is
+  extracted anyway without it installed.
+  """
+  def pdftotext_available?, do: System.find_executable("pdftotext") != nil
+
   defp do_extract(ext, file_path) when ext in [".txt", ".md"], do: File.read(file_path)
   defp do_extract(".epub", file_path), do: extract_epub(file_path)
   defp do_extract(".pdf", file_path), do: extract_pdf(file_path)
@@ -26,7 +42,15 @@ defmodule Equuleus.Materials.TextExtractor do
       {output, _status} -> {:error, "pdftotext failed: #{String.trim(output)}"}
     end
   rescue
-    e in ErlangError -> {:error, "pdftotext isn't installed: #{Exception.message(e)}"}
+    # `System.cmd/3` raises `ErlangError` (wrapping `:enoent`) rather than
+    # returning `{:error, :enoent}` when the executable can't be found on
+    # `PATH` — surface that specific case with an actionable install message
+    # instead of the raw Erlang error.
+    e in ErlangError ->
+      case e do
+        %ErlangError{original: :enoent} -> {:error, @pdftotext_missing_message}
+        _ -> {:error, "pdftotext isn't installed: #{Exception.message(e)}"}
+      end
   end
 
   defp extract_epub(file_path) do
