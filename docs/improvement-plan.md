@@ -106,17 +106,13 @@ Two things the app currently assumes are on the host:
 
 ---
 
-## Phase 3 — Settings in SQLite
+## Phase 3 — Settings in SQLite — ✅ Complete (all four items landed)
 
-### 3.1 `Equuleus.Settings` context (M)
+### 3.1 `Equuleus.Settings` context (M) — ✅ Done
 
-- **Schema**: a `settings` key/value table (`key` unique, `value` JSON-encoded) *plus* typed accessors — `Settings.get(:edgar_user_agent)`, `Settings.put(:materials_dir, path)` — so call sites never touch raw keys. Known settings declared in one place with type, default, and validation.
-- **Cache**: `:persistent_term`-backed (settings are read on every LLM call; don't hit SQLite each time), invalidated on write and on persistence-subtree restart (DB switch!).
-- **Resolution**: plugs into `Equuleus.Config` (1.1): DB setting → app config/env override → default.
-- **Secrets at rest**: API keys on a single-user desktop machine — encrypt via `cloak_ecto` with a key derived from the bootstrap file's secret, or minimally mark them redacted from logs/inspect. The bootstrap-derived Cloak key is cheap; do it.
-- Settings that live here: per-provider LLM config, active chat provider, embedding provider, `edgar_user_agent`, `scraper_user_agent`, `materials_dir`, `onboarding_completed`, prompt-preset default.
+Implemented close to as planned, one deliberate simplification: a generic `key`/`value` store (two Ecto schemas over one table — `Setting` for plaintext, `SecretSetting` for Cloak-encrypted, since Ecto types are per-schema not per-row) rather than bespoke named accessors — there's no Settings UI writing `materials_dir`/`onboarding_completed` yet (those are Phase 4/5), so building typed accessors for settings that don't exist yet would've been speculative. `:persistent_term` cache, write-through (not just invalidate) so a `put` is immediately visible to the next `get` in the same process. Cloak key derived at runtime from `Equuleus.Bootstrap`'s secret outside `:test`; a fixed key in `:test` (mirroring how `secret_key_base` is already handled there) so tests never touch `Equuleus.Bootstrap`. Plugs into `Equuleus.Config`'s DB-override seam from Phase 1.
 
-### 3.2 Provider metadata + OpenAI & Gemini backends (L)
+### 3.2 Provider metadata + OpenAI & Gemini backends (L) — ✅ Done, with one gap (see below)
 
 Make the provider layer *self-describing* so the Settings UI is generic:
 
@@ -134,19 +130,26 @@ Make the provider layer *self-describing* so the Settings UI is generic:
 - Embedding provider becomes a real setting. **Invariant to enforce, not just document**: the `chunk_embeddings` vec0 table is hardcoded to `FLOAT[768]` (nomic-embed-text). Store `{embed_provider, embed_model, dimension}` in settings when first embedding; on change, require an explicit re-embed (drop + recreate the vec table at the new dimension, re-enqueue `:embed` jobs) with a clear warning UI. This same check guards *opening a foreign DB* (4.2).
 - Tests mirror the existing backend tests with `Req.Test` plugs; extend `llm/pricing.ex` with the new models.
 
-### 3.3 `SettingsLive` at `/settings` (M–L)
+**Gap — not yet done**: the embedding-dimension invariant/guard (`{embed_provider, embed_model, dimension}` tracked in settings, re-embed required on change, `chunk_embeddings` still hardcoded to `FLOAT[768]`) was **not** implemented in this pass. The Settings UI (3.3) *can* now switch the active embedding backend, but nothing yet stops you from doing so and silently corrupting vector search (mixing 768-dim nomic-embed-text vectors with, say, OpenAI's 1536-dim embeddings in the same vec0 table). Needs its own follow-up before the embedding-backend picker in Settings is safe to actually use for anything but Ollama. Track this before relying on 3.3's embedding-provider selector.
 
-New nav entry + route. Sections:
+### 3.3 `SettingsLive` at `/settings` (M–L) — ✅ Done, scoped down (see below)
 
-- **AI Providers** — one card per registry provider, auto-rendered from `config_spec/0`: enable toggle, masked write-only secret inputs (never render stored keys back), model pickers, **Test connection** button with ✓/✗ + error detail, collapsible setup guide (where to get the key: console.anthropic.com / platform.openai.com / aistudio.google.com; Ollama install + `ollama pull`). Radio for active chat provider; select for embedding provider (with the re-embed warning flow from 3.2).
-- **Data & Storage** — current database path + switch/create actions (Phase 4.2), materials directory picker (4.3).
-- **SEC EDGAR** — contact email/user agent (required by SEC fair-access policy; explain why), scraper user agent.
-- **Prompts** — presets (3.4).
-- **General** — "Show welcome screen on startup" toggle, re-run setup button.
+New nav entry + route. Implemented:
 
-### 3.4 System-prompt / scenario presets (M)
+- **AI Providers** — one card per registry provider, genuinely auto-rendered from `config_spec/0`/`capabilities/0` (not four hand-written templates — verified generic against two different backends' specs in tests) — masked write-only secret inputs, capability badges, **Test connection** button with ✓/✗ inline. Active chat backend + active embedding backend pickers, both fully wired through `Equuleus.Config`/`Equuleus.Settings` into `Equuleus.LLM.default_backend/0`/`embed_backend_name/0` — picking either takes effect immediately, no other code changes needed. **Caveat**: the embedding-backend picker is unguarded per the 3.2 gap above — don't switch it away from Ollama yet without also doing that follow-up.
+- **SEC EDGAR** — contact/user-agent settings for `Equuleus.Edgar` and `Equuleus.Scraper`, wired through the same `Equuleus.Config` path the env vars used to feed.
+- **Prompts** — full CRUD + set-default on presets (3.4), via a modal form.
+- **Setup guides / collapsible "where to get a key" text** — not built (cheap to add later, just didn't happen this pass).
 
-Plumbing half exists (`conversation.system_prompt_override`, hardcoded `@system_prompt` in `chat/agent.ex`). Add a `prompt_presets` table (`name`, `description`, `content`, `is_default`), seed with the current prompt as "Financial research", CRUD in Settings, and a scenario picker in `ChatLive` when starting a conversation. (Fine-tuning stays out of scope — presets + RAG are the practical equivalent.)
+**Deliberately not built** (would have been dead UI — the features they control don't exist yet): **Data & Storage** (needs Phase 4.2's DB-switch mechanics and 4.3's materials-dir setting), **General**'s "show welcome screen" toggle (needs Phase 5's onboarding flow). Revisit this LiveView when those phases land — add sections, don't rebuild it.
+
+Found and fixed in passing: `Equuleus.Config.resolve/3` only ever checked `Equuleus.Settings.get/2`, so any secret written via `put_secret/2` (i.e. every provider API key entered through this new UI) was invisible to config reads and silently fell back to the `Application` default. Now checks both `get/2` and `get_secret/2`.
+
+### 3.4 System-prompt / scenario presets (M) — ✅ Done
+
+Implemented as planned: `prompt_presets` table (`name`, `description`, `content`, `is_default`, with a partial unique index enforcing at most one default at the DB level) seeded with the current prompt as "Financial research"; full CRUD reachable from Settings (3.3); a scenario picker on `ChatLive`'s new-conversation flow, defaulting to the default preset and only setting `system_prompt_override` when a non-default one is chosen (so default-path behavior is unchanged). (Fine-tuning stays out of scope — presets + RAG are the practical equivalent.)
+
+Bug caught during implementation: the original `set_default_prompt_preset/1` built its "set true" update from an `Ecto.Changeset` off the caller's struct — if that struct's in-memory `is_default` was already `true` (e.g. re-promoting a previously-default preset after another one had taken over), the changeset saw no diff and silently skipped the write. Fixed by using `Repo.update_all/2` for that half instead of a changeset, so it's an unconditional direct write.
 
 ---
 
@@ -301,3 +304,22 @@ Two workstreams, again in isolated worktrees, verified independently then merged
 No merge conflicts on 2.4 (auto-merged cleanly, including into this same plan doc's 2.4 section). The desktop-shell merge (2.1–2.3) also auto-merged cleanly despite heavy overlap with `application.ex`/`runtime.exs` from Phase 1 — the branch's diff regions didn't collide with what had landed since it forked. Required a `mix deps.get` after cherry-picking (new git dependency) before `mix format`/`compile`/`test` would run.
 
 **Next up**: Phase 3 (Settings in SQLite) — `Equuleus.Settings` context, provider `config_spec/0` metadata, and the OpenAI/Gemini backends. This is the point where the app stops needing any env vars at all for LLM config.
+
+### 2026-07-13 — Phase 3 (Settings in SQLite) complete
+
+Two waves. Wave 1 (three genuinely independent workstreams, parallel worktrees): 3.1 (Settings context), 3.2 (OpenAI/Gemini backends + provider metadata), 3.4 (prompt presets) — none of these needed each other to exist first. Wave 2 (one workstream, after Wave 1 merged): 3.3 (Settings LiveView), which does depend on both 3.1 and 3.2. Each verified independently (`mix precommit`) before merging into `master` one at a time, re-verifying after each. Final state: **294 tests passing, `mix precommit` clean.**
+
+| Item | Commit | Notes |
+|---|---|---|
+| 3.1 Settings context | `59ee9e9` | See corrected 3.1 section above. |
+| 3.2 OpenAI/Gemini backends | `f9118e1` | Models picked for multi-source pricing/name reliability: `gpt-4.1` ($2/$8 per 1M in/out), `gemini-2.5-pro` ($1.25/$10, ≤200k context tier). Env vars `OPENAI_API_KEY`, `GEMINI_API_KEY`. Gemini tool-call results have no natural `id` in the API — matched by `name` instead, unlike OpenAI/Anthropic. See the 3.2 gap note above (embedding-dimension guard not built). |
+| 3.4 Prompt presets | `942b92e` | See corrected 3.4 section above (includes the `set_default_prompt_preset/1` bug fix). |
+| 3.3 Settings UI | `013bbd2` | See corrected 3.3 section above (includes the `Equuleus.Config.resolve/3` secret-blindness bug fix). |
+
+Two merges needed manual conflict resolution: 3.1 into master conflicted on `application.ex` (adding `Equuleus.Vault` alongside the Phase 2 `desktop_window_children()` change — both needed, not either/or) and `mix.exs` (adding `cloak_ecto` alongside the Phase 2 `:desktop` git dep — same resolution). 3.2 into master conflicted on `ollama.ex`: the Phase-2 native-dependency-audit workstream had already added `Ollama.available?/0`, and the 3.2 agent — apparently without finding it — independently built an equivalent `/api/tags` check inside `test_connection/1`. Resolved by keeping `available?/0` as the low-level primitive and making `test_connection/1` delegate to it (wrapping the result in `%{models: ...}` to match the informativeness the 3.2 agent intended), rather than keeping two near-duplicate implementations.
+
+**Two things flagged for follow-up, not yet done**:
+1. The embedding-dimension invariant (3.2's gap) — the Settings UI can now select any embedding backend, but nothing stops mixing incompatible vector dimensions in the `chunk_embeddings` table. Do this before recommending the embedding-provider picker for anything but Ollama.
+2. `SettingsLive` (3.3) intentionally excludes Data & Storage (Phase 4) and the onboarding toggle (Phase 5) sections — add them when those phases land, don't rebuild the page.
+
+**Next up**: Phase 4 (User-controlled data location) — native file/dir dialogs, DB switch/create/open, and the materials storage directory setting. This is also where the 3.2 embedding-dimension gap above gets a natural second call site (validating a foreign DB's embedding dimension on open) — worth closing both at once.
