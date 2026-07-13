@@ -45,13 +45,13 @@ defmodule EquuleusWeb.Layouts do
   def app(assigns) do
     ~H"""
     <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
-      <div class="flex-1">
+      <div class="navbar-start">
         <a href="/" class="flex w-fit items-center gap-2 text-primary">
           <.logo class="size-8" />
           <span class="text-lg font-semibold tracking-tight">Equuleus</span>
         </a>
       </div>
-      <div class="flex-none">
+      <div class="navbar-center">
         <ul id="main-nav" class="flex items-center gap-1">
           <li>
             <.nav_link navigate={~p"/"} active={@active_tab == :chat} id="nav-chat">
@@ -68,10 +68,10 @@ defmodule EquuleusWeb.Layouts do
               Materials
             </.nav_link>
           </li>
-          <li class="ml-2">
-            <.theme_toggle />
-          </li>
         </ul>
+      </div>
+      <div class="navbar-end">
+        <.theme_toggle />
       </div>
     </header>
 
@@ -114,8 +114,8 @@ defmodule EquuleusWeb.Layouts do
       navigate={@navigate}
       id={@id}
       class={[
-        "btn btn-ghost btn-sm",
-        @active && "btn-active text-primary"
+        "rounded-md px-3 py-1.5 text-sm font-medium transition-colors hover:bg-base-content/10",
+        @active && "text-primary"
       ]}
     >
       {render_slot(@inner_block)}
