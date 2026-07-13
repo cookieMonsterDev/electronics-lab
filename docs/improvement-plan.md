@@ -76,39 +76,27 @@ The desktop pivot makes these definitively dead, not "maybe keep":
 
 ---
 
-## Phase 2 — Desktop shell (elixir-desktop)
+## Phase 2 — Desktop shell (elixir-desktop) — ✅ Complete (`1590556`)
 
-### 2.1 Convert the app to elixir-desktop (M–L)
+### 2.1 Convert the app to elixir-desktop (M–L) — ✅ Done
 
-- Add `{:desktop, "~> 1.5"}` (Erlang/OTP must ship `:wx` — standard installers do; document in README).
-- `EquuleusWeb.Endpoint`: `use Desktop.Endpoint` (in place of `Phoenix.Endpoint`), `server: true`, `http: [ip: {127, 0, 0, 1}, port: 0]` — OS-assigned port, loopback-only so nothing is exposed on the network. `secret_key_base` from the bootstrap file (1.2).
-- `application.ex`: append the window child:
+Implemented largely as planned, with two corrections discovered during implementation:
 
-```elixir
-{Desktop.Window,
- [
-   app: :equuleus,
-   id: EquuleusWindow,
-   title: "Equuleus",
-   size: {1280, 840},
-   icon: "icon.png",
-   menubar: EquuleusWeb.MenuBar,
-   url: fn -> EquuleusWeb.Endpoint.url() <> start_path() end
- ]}
-```
+- **Dependency**: the last *published hex release* (`desktop` 1.5.3, March 2024) fails to compile against current `phoenix_html`/`phoenix_live_view` (`Desktop.Menu.__using__` imports `sigil_e`/`sigil_E`, since removed). The package's own "Your first Desktop App" guide itself recommends the git dependency for this reason. Used `{:desktop, github: "elixir-desktop/desktop"}`, pinned to a specific commit SHA in `mix.lock` for reproducibility. Revisit once/if a newer hex release fixes this.
+- `EquuleusWeb.Endpoint`: `use Desktop.Endpoint, otp_app: :equuleus` (confirmed via source: it only overrides `url/0` to substitute the real bound port when configured port is `0` — byte-identical to `Phoenix.Endpoint` behavior otherwise) plus `plug Desktop.Auth` (restricts requests to the app's own WebView, per the package's getting-started guide), gated at *runtime* per-request on `Equuleus.Config.desktop?/0` rather than compile-time, so `EQUULEUS_UI_MODE`/`NO_WX` toggling doesn't need a recompile.
+- `application.ex`: `Desktop.Window` child appended conditionally (see 2.2) — `app`, `id`, `title`, `size`, `menubar` as planned; `icon` deferred (no icon asset exists yet — packaging, Phase 6); `url:` always points at `/` for now (no `/welcome` route yet — Phase 5).
+- Confirmed: merely depending on `:desktop` starts its own `Desktop.Env` supervision subtree regardless of whether `Desktop.Window` is ever added — handled by 2.2's explicit `config :desktop, :backend, :browser` in `:web` mode, layered on top of the package's own `NO_WX` detection rather than replacing it.
+- Migrations already ran at boot via `Equuleus.Persistence`/`Ecto.Migrator` (1.2) — no further change needed here.
 
-  where `start_path/0` returns `/welcome` on first run (Phase 5) and `/` otherwise.
-- Keep migrations auto-running at boot (already done in `application.ex` when `RELEASE_NAME` is set — extend to always run under the desktop shell).
+### 2.2 Dual-mode: desktop and headless (S–M) — **keeps dev & CI working** — ✅ Done
 
-### 2.2 Dual-mode: desktop and headless (S–M) — **keeps dev & CI working**
+`config :equuleus, :ui_mode, :desktop | :web`, resolved in `runtime.exs`: **`:test` is always forced to `:web`, unconditionally** (hard requirement — verified with a regression test, `test/equuleus/application_test.exs`, asserting no `Desktop.Window` child/process exists under `mix test`). `:dev`/`:prod` default to `:desktop`, overridable via `EQUULEUS_UI_MODE=web` or the package's own `NO_WX=1`. `Desktop.Window` is only appended to the supervision tree when `Equuleus.Config.desktop?/0` is true. Endpoint binds to loopback + OS-assigned port (`{127, 0, 0, 1}, port: 0`) in `:desktop` mode; `:web` mode keeps the existing fixed-port `mix phx.server` dev loop untouched.
 
-elixir-desktop falls back to a browser backend when wx is unavailable (`NO_WX=1`). Make the mode explicit: `config :equuleus, :ui_mode, :desktop | :web` — `:web` in test (CI runners have no display; `mix test` must stay green with zero wx involvement) and optionally in dev (`mix phx.server` + browser stays the fast iteration loop). Only start `Desktop.Window` in `:desktop` mode. Everything downstream that touches native dialogs (4.1) must have a web-mode fallback.
+### 2.3 Native menu bar (S–M) — ✅ Done (minimal)
 
-### 2.3 Native menu bar (S–M)
+`EquuleusWeb.MenuBar` (`Desktop.Menu`): File → Quit, Help → About (version info via `Desktop.Window.show_notification/3`). Kept intentionally thin — "New conversation" / "Open database…" / "Settings…" / "Setup guide" items from the original sketch need routes/features that don't exist yet (Settings is Phase 3, onboarding is Phase 5); revisit this menu as those land.
 
-`EquuleusWeb.MenuBar` (a `Desktop.Menu`): File (New conversation, Open database…, Settings…, Quit), Help (Setup guide → re-run onboarding, About). Thin — every item just navigates the window or calls an existing context function.
-
-### 2.4 Bundle-ability of native dependencies (M) — **packaging blocker, decide early**
+### 2.4 Bundle-ability of native dependencies (M) — **packaging blocker, decide early** — ✅ Done (detection helpers; full packaging still Phase 6)
 
 Two things the app currently assumes are on the host:
 
@@ -298,3 +286,18 @@ Two merges required manual conflict resolution (both `application.ex` and, once,
 **Environment notes observed during this pass**: local Ollama has `nomic-embed-text` (matches config default) but not `qwen3` (config's default chat model) — only `qwen2.5-coder:1.5b` is pulled. No `ANTHROPIC_API_KEY` is set in this environment. Neither blocked Phase 1 (no LLM calls were needed for these refactors' tests, which use `Req.Test` plugs), but end-to-end manual testing of the chat feature will need either `ollama pull qwen3` (or an `OLLAMA_CHAT_MODEL` override to `qwen2.5-coder:1.5b`) or an Anthropic API key.
 
 **Next up**: Phase 2 (elixir-desktop shell) — needs confirming `:wx` availability in this environment before attempting 2.1, since that's a hard runtime dependency of the `desktop` hex package.
+
+### 2026-07-13 — Phase 2 (Desktop shell) complete
+
+`:wx` confirmed available on this machine (Homebrew Erlang build ships `wx-2.5.3`; `application:load(wx)` succeeds). User pulled `qwen3:8b` locally (note: Ollama treats this as distinct from the bare `qwen3` tag the config defaults to — use `OLLAMA_CHAT_MODEL=qwen3:8b` for manual testing, or `ollama pull qwen3` for an exact match). No `ANTHROPIC_API_KEY` available in this environment; not a blocker since Ollama is a fully working backend and Phase 2 needed no LLM calls at all.
+
+Two workstreams, again in isolated worktrees, verified independently then merged into `master` one at a time. Final state: 207 tests passing, `mix precommit` clean, confirmed no stray `:wx`/GUI process after `mix test` (checked via `ps aux`).
+
+| Item | Commit | Notes |
+|---|---|---|
+| 2.4 Native-dependency audit | `16f7311` | `TextExtractor.pdftotext_available?/0` + specific/actionable error (names poppler, per-OS install) instead of an opaque `ErlangError{original: :enoent}` when `pdftotext` is missing; `Ollama.available?/0` (`GET /api/tags`, short timeout, no retry) for a future onboarding check; confirmed `sqlite_vec` downloads its precompiled extension from GitHub releases at **compile time** (not bundled in the hex tarball) — Phase 6 needs network access (or vendored `priv/`) on release-build machines. |
+| 2.1 + 2.2 + 2.3 Desktop shell conversion | `1590556` | `{:desktop, github: "elixir-desktop/desktop"}` (hex 1.5.3 doesn't compile against current `phoenix_html`/`phoenix_live_view` — see corrected 2.1 notes above), pinned to a commit SHA. `Desktop.Endpoint` + runtime-gated `Desktop.Auth` plug. `ui_mode` (`:desktop`/`:web`) resolved in `runtime.exs`, hard-forced to `:web` in `:test` (regression-tested in `test/equuleus/application_test.exs`). Minimal `EquuleusWeb.MenuBar` (Quit, About). |
+
+No merge conflicts on 2.4 (auto-merged cleanly, including into this same plan doc's 2.4 section). The desktop-shell merge (2.1–2.3) also auto-merged cleanly despite heavy overlap with `application.ex`/`runtime.exs` from Phase 1 — the branch's diff regions didn't collide with what had landed since it forked. Required a `mix deps.get` after cherry-picking (new git dependency) before `mix format`/`compile`/`test` would run.
+
+**Next up**: Phase 3 (Settings in SQLite) — `Equuleus.Settings` context, provider `config_spec/0` metadata, and the OpenAI/Gemini backends. This is the point where the app stops needing any env vars at all for LLM config.
