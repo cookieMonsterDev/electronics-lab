@@ -230,9 +230,13 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   defp build_body(messages, opts) do
     %{
-      model: Keyword.get(opts, :model, Keyword.fetch!(config(), :default_model)),
+      model: Keyword.get(opts, :model, Equuleus.Config.fetch!(__MODULE__, :default_model)),
       max_tokens:
-        Keyword.get(opts, :max_tokens, Keyword.get(config(), :max_tokens, @default_max_tokens)),
+        Keyword.get(
+          opts,
+          :max_tokens,
+          Equuleus.Config.get(__MODULE__, :max_tokens, @default_max_tokens)
+        ),
       messages: messages,
       thinking: %{type: "adaptive"}
     }
@@ -301,11 +305,10 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     )
   end
 
-  defp base_url(opts), do: Keyword.get(opts, :base_url, Keyword.get(config(), :base_url))
-  defp api_key(opts), do: Keyword.get(opts, :api_key, Keyword.get(config(), :api_key))
+  defp base_url(opts),
+    do: Keyword.get(opts, :base_url, Equuleus.Config.get(__MODULE__, :base_url))
 
-  defp req_options(opts),
-    do: Keyword.get(opts, :req_options, Keyword.get(config(), :req_options, []))
+  defp api_key(opts), do: Keyword.get(opts, :api_key, Equuleus.Config.get(__MODULE__, :api_key))
 
-  defp config, do: Application.get_env(:equuleus, __MODULE__, [])
+  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
 end

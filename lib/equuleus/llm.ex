@@ -26,8 +26,8 @@ defmodule Equuleus.LLM do
 
   @doc "The backend's configured default chat model, e.g. to seed a new conversation."
   def default_model(backend) do
-    config = Application.get_env(:equuleus, backend_module(backend), [])
-    config[:default_model] || config[:chat_model]
+    module = backend_module(backend)
+    Equuleus.Config.get(module, :default_model) || Equuleus.Config.get(module, :chat_model)
   end
 
   @doc "Sends a non-streaming chat completion request through `backend`."
@@ -47,9 +47,11 @@ defmodule Equuleus.LLM do
 
   defp embed_backend(opts),
     do:
-      Keyword.get(opts, :backend, Keyword.get(config(), :embed_backend, default_embed_backend()))
+      Keyword.get(
+        opts,
+        :backend,
+        Equuleus.Config.get(__MODULE__, :embed_backend, default_embed_backend())
+      )
 
   defp default_embed_backend, do: Equuleus.LLM.Backend.Ollama
-
-  defp config, do: Application.get_env(:equuleus, __MODULE__, [])
 end

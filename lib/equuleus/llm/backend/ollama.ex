@@ -208,14 +208,13 @@ defmodule Equuleus.LLM.Backend.Ollama do
     Req.new([base_url: base_url(opts), receive_timeout: @receive_timeout] ++ req_options(opts))
   end
 
-  defp base_url(opts), do: Keyword.get(opts, :base_url, Keyword.fetch!(config(), :base_url))
-  defp model(opts), do: Keyword.get(opts, :model, Keyword.fetch!(config(), :chat_model))
+  defp base_url(opts),
+    do: Keyword.get(opts, :base_url, Equuleus.Config.fetch!(__MODULE__, :base_url))
+
+  defp model(opts), do: Keyword.get(opts, :model, Equuleus.Config.fetch!(__MODULE__, :chat_model))
 
   defp embed_model(opts),
-    do: Keyword.get(opts, :embed_model, Keyword.fetch!(config(), :embed_model))
+    do: Keyword.get(opts, :embed_model, Equuleus.Config.fetch!(__MODULE__, :embed_model))
 
-  defp req_options(opts),
-    do: Keyword.get(opts, :req_options, Keyword.get(config(), :req_options, []))
-
-  defp config, do: Application.get_env(:equuleus, __MODULE__, [])
+  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
 end

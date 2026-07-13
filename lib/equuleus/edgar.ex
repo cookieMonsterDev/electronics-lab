@@ -69,10 +69,8 @@ defmodule Equuleus.Edgar do
 
   defp handle_response({:error, reason}), do: {:error, reason}
 
-  defp user_agent(opts), do: Keyword.get(opts, :user_agent, Keyword.fetch!(config(), :user_agent))
+  defp user_agent(opts),
+    do: Keyword.get(opts, :user_agent, Equuleus.Config.fetch!(__MODULE__, :user_agent))
 
-  defp req_options(opts),
-    do: Keyword.get(opts, :req_options, Keyword.get(config(), :req_options, []))
-
-  defp config, do: Application.get_env(:equuleus, __MODULE__, [])
+  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
 end
