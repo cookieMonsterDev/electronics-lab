@@ -17,9 +17,6 @@ config :equuleus, EquuleusWeb.Endpoint,
   secret_key_base: "gUa+BkUvQ3tG5r+eDTuPB9L7y55K9gfSwtiULoerZCzyvZHiB7q7dL7EfModMdp6",
   server: false
 
-# In test we don't send emails
-config :equuleus, Equuleus.Mailer, adapter: Swoosh.Adapters.Test
-
 # Don't run Oban jobs automatically in test; trigger them explicitly.
 config :equuleus, Oban, testing: :manual
 
@@ -38,9 +35,6 @@ config :equuleus, Equuleus.LLM.Backend.Ollama,
 config :equuleus, Equuleus.LLM.Backend.Anthropic,
   api_key: "test-api-key",
   req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Anthropic}]
-
-# Disable swoosh api client as it is only required for production adapters
-config :swoosh, :api_client, false
 
 # Print only warnings and errors during test
 config :logger, level: :warning

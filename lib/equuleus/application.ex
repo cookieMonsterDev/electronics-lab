@@ -12,7 +12,6 @@ defmodule Equuleus.Application do
       Equuleus.Repo,
       {Ecto.Migrator,
        repos: Application.fetch_env!(:equuleus, :ecto_repos), skip: skip_migrations?()},
-      {DNSCluster, query: Application.get_env(:equuleus, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Equuleus.PubSub},
       {Oban, Application.fetch_env!(:equuleus, Oban)},
       Equuleus.Edgar.RateLimiter,

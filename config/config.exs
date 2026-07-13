@@ -42,15 +42,6 @@ config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.
   root_tag_attribute: "phx-r"
 
-# Configure the mailer
-#
-# By default it uses the "Local" adapter which stores the emails
-# locally. You can see the emails in your browser, at "/dev/mailbox".
-#
-# For production it's recommended to configure a different adapter
-# at the `config/runtime.exs`.
-config :equuleus, Equuleus.Mailer, adapter: Swoosh.Adapters.Local
-
 config :equuleus, Equuleus.Edgar,
   user_agent: "Equuleus/0.1 (set EDGAR_USER_AGENT to your app name + contact email)"
 
