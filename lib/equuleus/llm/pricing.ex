@@ -7,9 +7,14 @@ defmodule Equuleus.LLM.Pricing do
   hardware, not a per-token bill, so `cost/3` returns `nil` for them.
   """
 
-  # $ per 1M tokens, verified current as of 2026-07.
+  # $ per 1M tokens, verified current as of 2026-07 (see each backend's
+  # `config/runtime.exs` default model — these entries cover the OpenAI and
+  # Gemini defaults; embedding models have no entry since `cost/3` only
+  # prices input+output *chat* tokens).
   @prices %{
-    "claude-opus-4-8" => %{input: 5.00, output: 25.00}
+    "claude-opus-4-8" => %{input: 5.00, output: 25.00},
+    "gpt-4.1" => %{input: 2.00, output: 8.00},
+    "gemini-2.5-pro" => %{input: 1.25, output: 10.00}
   }
 
   @doc "USD cost for `input_tokens`/`output_tokens` on `model`, or `nil` if `model` isn't priced (e.g. a local Ollama model)."

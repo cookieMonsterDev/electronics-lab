@@ -195,6 +195,26 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
+  defp to_backend_message(%{role: :assistant} = message, "openai") do
+    base = %{role: "assistant", content: message.content}
+
+    case message.content_blocks do
+      [] -> base
+      blocks -> Map.put(base, :tool_calls, Enum.map(blocks, &openai_tool_call/1))
+    end
+  end
+
+  defp to_backend_message(%{role: :assistant} = message, "gemini") do
+    parts =
+      [
+        gemini_text_part(message.content)
+        | Enum.map(message.content_blocks, &gemini_function_call/1)
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    %{role: "model", parts: parts}
+  end
+
   defp to_backend_message(%{role: :tool} = message, "anthropic") do
     block = tool_result_block(message)
 
@@ -210,6 +230,24 @@ defmodule Equuleus.Chat.Agent do
     %{role: "tool", content: tool_result_block(message)["content"]}
   end
 
+  defp to_backend_message(%{role: :tool} = message, "openai") do
+    block = tool_result_block(message)
+    %{role: "tool", tool_call_id: block["tool_use_id"], content: block["content"]}
+  end
+
+  defp to_backend_message(%{role: :tool} = message, "gemini") do
+    block = tool_result_block(message)
+
+    %{
+      role: "user",
+      parts: [
+        %{
+          functionResponse: %{name: block["name"], response: decode_tool_result(block["content"])}
+        }
+      ]
+    }
+  end
+
   # A tool-result message is only ever persisted with exactly one block
   # (see `run_tools/2`), but a `[block] = message.content_blocks` match
   # would crash the whole turn on a message that somehow has zero or
@@ -221,11 +259,40 @@ defmodule Equuleus.Chat.Agent do
   defp text_block(""), do: nil
   defp text_block(text), do: %{type: "text", text: text}
 
+  defp gemini_text_part(nil), do: nil
+  defp gemini_text_part(""), do: nil
+  defp gemini_text_part(text), do: %{text: text}
+
   defp anthropic_tool_use(block),
     do: %{type: "tool_use", id: block["id"], name: block["name"], input: block["input"]}
 
   defp ollama_tool_call(block),
     do: %{function: %{name: block["name"], arguments: block["input"]}}
+
+  # OpenAI's wire format wants a JSON *string* for tool call arguments
+  # (unlike Ollama's/Gemini's native objects), and needs the call's `id`
+  # echoed back so a matching `tool_call_id` on the result can reference it.
+  defp openai_tool_call(block),
+    do: %{
+      id: block["id"],
+      type: "function",
+      function: %{name: block["name"], arguments: Jason.encode!(block["input"] || %{})}
+    }
+
+  defp gemini_function_call(block),
+    do: %{functionCall: %{name: block["name"], args: block["input"] || %{}}}
+
+  # A tool result's `content` is always a JSON-encoded string (see
+  # `run_tools/2`) — Gemini's `functionResponse.response` wants the
+  # decoded object back, not the raw string.
+  defp decode_tool_result(nil), do: %{}
+
+  defp decode_tool_result(content) do
+    case Jason.decode(content) do
+      {:ok, decoded} -> decoded
+      {:error, _reason} -> %{}
+    end
+  end
 
   defp backend_tool_defs("anthropic") do
     Enum.map(Tools.definitions(), fn t ->
@@ -233,12 +300,23 @@ defmodule Equuleus.Chat.Agent do
     end)
   end
 
-  defp backend_tool_defs("ollama") do
+  defp backend_tool_defs(backend) when backend in ["ollama", "openai"] do
     Enum.map(Tools.definitions(), fn t ->
       %{
         type: "function",
         function: %{name: t.name, description: t.description, parameters: t.parameters}
       }
     end)
+  end
+
+  defp backend_tool_defs("gemini") do
+    [
+      %{
+        functionDeclarations:
+          Enum.map(Tools.definitions(), fn t ->
+            %{name: t.name, description: t.description, parameters: t.parameters}
+          end)
+      }
+    ]
   end
 end

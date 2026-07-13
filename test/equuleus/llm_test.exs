@@ -10,6 +10,15 @@ defmodule Equuleus.LLMTest.FakeBackend do
 
   @impl true
   def stream_chat(_messages, _tools, _opts, _pid), do: {:error, :not_implemented}
+
+  @impl true
+  def config_spec, do: []
+
+  @impl true
+  def capabilities, do: [:embeddings]
+
+  @impl true
+  def test_connection(_opts), do: {:error, :not_implemented}
 end
 
 defmodule Equuleus.LLMTest do
@@ -53,12 +62,39 @@ defmodule Equuleus.LLMTest do
   end
 
   test "backend_names/0 lists the supported conversation backends" do
-    assert Enum.sort(LLM.backend_names()) == ["anthropic", "ollama"]
+    assert Enum.sort(LLM.backend_names()) == ["anthropic", "gemini", "ollama", "openai"]
   end
 
   test "default_model/1 reads each backend's configured default" do
     assert LLM.default_model("anthropic") == "claude-opus-4-8"
     assert LLM.default_model("ollama") == "qwen3"
+    assert LLM.default_model("openai") == "gpt-4.1"
+    assert LLM.default_model("gemini") == "gemini-2.5-pro"
+  end
+
+  test "backend_module/1 resolves the new openai and gemini backend names" do
+    assert LLM.backend_module("openai") == {:ok, Equuleus.LLM.Backend.OpenAI}
+    assert LLM.backend_module("gemini") == {:ok, Equuleus.LLM.Backend.Gemini}
+  end
+
+  @known_capabilities [:chat, :streaming, :embeddings, :tools]
+  @known_field_types [:secret, :string, :select]
+
+  test "every registered backend's config_spec/0 and capabilities/0 are sanely shaped" do
+    for name <- LLM.backend_names() do
+      {:ok, module} = LLM.backend_module(name)
+
+      for field <- module.config_spec() do
+        assert is_atom(field.key)
+        assert field.type in @known_field_types
+        assert is_binary(field.label)
+        assert is_boolean(field.required)
+      end
+
+      capabilities = module.capabilities()
+      assert capabilities -- @known_capabilities == []
+      assert capabilities != []
+    end
   end
 
   test "chat/3 and stream_chat/5 dispatch to the named backend" do

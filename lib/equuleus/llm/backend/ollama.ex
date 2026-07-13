@@ -130,6 +130,26 @@ defmodule Equuleus.LLM.Backend.Ollama do
     |> handle_embed_response()
   end
 
+  @impl true
+  def config_spec do
+    [
+      %{key: :base_url, type: :string, label: "Base URL", required: true},
+      %{key: :chat_model, type: :string, label: "Chat model", required: true},
+      %{key: :embed_model, type: :string, label: "Embedding model", required: true}
+    ]
+  end
+
+  @impl true
+  def capabilities, do: [:chat, :streaming, :embeddings, :tools]
+
+  @impl true
+  def test_connection(opts \\ []) do
+    case available?(opts) do
+      {:ok, models} -> {:ok, %{models: models}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   # A short receive timeout and no retries, distinct from the settings used
   # for chat/embed requests — this check exists to fail fast (and
   # deterministically) when Ollama isn't running.

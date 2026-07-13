@@ -88,6 +88,28 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
     assert {:ok, [[0.1, 0.2], [0.3, 0.4]]} = Ollama.embed(["chunk one", "chunk two"])
   end
 
+  test "config_spec/0 and capabilities/0 describe the backend" do
+    assert [%{key: :base_url, type: :string} | _] = Ollama.config_spec()
+    assert Enum.sort(Ollama.capabilities()) == [:chat, :embeddings, :streaming, :tools]
+  end
+
+  test "test_connection/1 lists models when the server is reachable" do
+    Req.Test.stub(Ollama, fn conn ->
+      assert conn.request_path == "/api/tags"
+      Req.Test.json(conn, %{"models" => [%{"name" => "qwen3"}]})
+    end)
+
+    assert {:ok, %{models: ["qwen3"]}} = Ollama.test_connection()
+  end
+
+  test "test_connection/1 surfaces an error when the server is unreachable" do
+    Req.Test.stub(Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "unreachable"})
+    end)
+
+    assert {:error, {:http_error, 500, %{"error" => "unreachable"}}} = Ollama.test_connection()
+  end
+
   test "stream_chat/4 streams text deltas then a final normalized response" do
     ndjson =
       Enum.join(

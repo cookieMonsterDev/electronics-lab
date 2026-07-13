@@ -99,14 +99,36 @@ config :equuleus, Equuleus.LLM.Backend.Anthropic,
   default_model: "claude-opus-4-8",
   max_tokens: 16_000
 
+config :equuleus, Equuleus.LLM.Backend.OpenAI,
+  base_url: "https://api.openai.com/v1",
+  chat_model: System.get_env("OPENAI_CHAT_MODEL", "gpt-4.1"),
+  embed_model: System.get_env("OPENAI_EMBED_MODEL", "text-embedding-3-small")
+
+config :equuleus, Equuleus.LLM.Backend.Gemini,
+  base_url: "https://generativelanguage.googleapis.com/v1beta",
+  chat_model: System.get_env("GEMINI_CHAT_MODEL", "gemini-2.5-pro"),
+  embed_model: System.get_env("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+
 # Anthropic has no embeddings endpoint, so Equuleus.RAG always embeds
 # through the local backend.
 config :equuleus, Equuleus.LLM, embed_backend: Equuleus.LLM.Backend.Ollama
 
-# Only set the key when present, so the test environment's stub key (set in
-# config/test.exs) isn't clobbered by this file loading after it.
+# Only set each key when present, so the test environment's stub keys (set
+# in config/test.exs) aren't clobbered by this file loading after it.
 if api_key = System.get_env("ANTHROPIC_API_KEY") do
   config :equuleus, Equuleus.LLM.Backend.Anthropic, api_key: api_key
+end
+
+if api_key = System.get_env("OPENAI_API_KEY") do
+  config :equuleus, Equuleus.LLM.Backend.OpenAI, api_key: api_key
+end
+
+# Google's Gemini Developer API docs and SDKs treat GEMINI_API_KEY as the
+# primary env var for this API (GOOGLE_API_KEY also works in some SDKs but
+# is ambiguous with other Google Cloud APIs), so that's the only one this
+# app recognizes.
+if api_key = System.get_env("GEMINI_API_KEY") do
+  config :equuleus, Equuleus.LLM.Backend.Gemini, api_key: api_key
 end
 
 if config_env() == :dev do

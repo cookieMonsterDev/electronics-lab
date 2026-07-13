@@ -63,6 +63,27 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     {:error, :not_supported}
   end
 
+  @impl true
+  def config_spec do
+    [
+      %{key: :api_key, type: :secret, label: "API Key", required: true},
+      %{key: :base_url, type: :string, label: "Base URL", required: false},
+      %{key: :default_model, type: :string, label: "Chat model", required: true},
+      %{key: :max_tokens, type: :string, label: "Max tokens", required: false}
+    ]
+  end
+
+  @impl true
+  def capabilities, do: [:chat, :streaming, :tools]
+
+  @impl true
+  def test_connection(opts \\ []) do
+    case chat([%{role: "user", content: "ping"}], Keyword.put_new(opts, :max_tokens, 1)) do
+      {:ok, _response} -> {:ok, %{}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp run_stream(req, body, pid, ref) do
     StreamParser.run(
       req,

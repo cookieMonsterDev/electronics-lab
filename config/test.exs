@@ -44,6 +44,14 @@ config :equuleus, Equuleus.LLM.Backend.Anthropic,
   api_key: "test-api-key",
   req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Anthropic}]
 
+config :equuleus, Equuleus.LLM.Backend.OpenAI,
+  api_key: "test-api-key",
+  req_options: [plug: {Req.Test, Equuleus.LLM.Backend.OpenAI}]
+
+config :equuleus, Equuleus.LLM.Backend.Gemini,
+  api_key: "test-api-key",
+  req_options: [plug: {Req.Test, Equuleus.LLM.Backend.Gemini}]
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

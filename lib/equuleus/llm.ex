@@ -11,7 +11,9 @@ defmodule Equuleus.LLM do
 
   @backends %{
     "anthropic" => Equuleus.LLM.Backend.Anthropic,
-    "ollama" => Equuleus.LLM.Backend.Ollama
+    "ollama" => Equuleus.LLM.Backend.Ollama,
+    "openai" => Equuleus.LLM.Backend.OpenAI,
+    "gemini" => Equuleus.LLM.Backend.Gemini
   }
 
   @doc "The conversation `:backend` values this app supports, e.g. for a picker UI."

@@ -112,6 +112,32 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
     assert {:error, :not_supported} = Anthropic.embed(["some text"])
   end
 
+  test "config_spec/0 and capabilities/0 describe the backend" do
+    assert [%{key: :api_key, type: :secret} | _] = Anthropic.config_spec()
+    assert :chat in Anthropic.capabilities()
+    refute :embeddings in Anthropic.capabilities()
+  end
+
+  test "test_connection/1 succeeds when the configured credentials work" do
+    Req.Test.stub(Anthropic, fn conn ->
+      Req.Test.json(conn, %{
+        "content" => [%{"type" => "text", "text" => "pong"}],
+        "stop_reason" => "end_turn",
+        "usage" => %{"input_tokens" => 1, "output_tokens" => 1}
+      })
+    end)
+
+    assert {:ok, _info} = Anthropic.test_connection()
+  end
+
+  test "test_connection/1 surfaces an error when the credentials don't work" do
+    Req.Test.stub(Anthropic, fn conn ->
+      conn |> Plug.Conn.put_status(401) |> Req.Test.json(%{"error" => %{"message" => "bad key"}})
+    end)
+
+    assert {:error, {:http_error, 401, _body}} = Anthropic.test_connection()
+  end
+
   defp sse(events) do
     Enum.map_join(events, "", fn {event, data} ->
       "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
