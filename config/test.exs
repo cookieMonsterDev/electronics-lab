@@ -17,6 +17,14 @@ config :equuleus, EquuleusWeb.Endpoint,
   secret_key_base: "gUa+BkUvQ3tG5r+eDTuPB9L7y55K9gfSwtiULoerZCzyvZHiB7q7dL7EfModMdp6",
   server: false
 
+# Equuleus.Vault (secret settings encryption) needs a fixed 32-byte AES-256
+# key in test, same spirit as the fixed secret_key_base above — outside
+# :test this is derived at runtime from the bootstrap file's
+# secret_key_base (see config/runtime.exs), but :test never runs
+# Equuleus.Bootstrap, so it gets its own hardcoded, deterministic key here.
+config :equuleus, Equuleus.Vault,
+  key: :crypto.hash(:sha256, "equuleus-test-vault-key-do-not-use-outside-test")
+
 # Don't run Oban jobs automatically in test; trigger them explicitly.
 config :equuleus, Oban, testing: :manual
 

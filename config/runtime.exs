@@ -148,6 +148,11 @@ unless config_env() == :test do
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
   config :equuleus, EquuleusWeb.Endpoint, secret_key_base: bootstrap.secret_key_base
+
+  # Equuleus.Vault (secret settings encryption, see Equuleus.Settings)
+  # derives its AES-256-GCM key from the same per-install secret, hashed
+  # down to 32 bytes — no separate key file, no extra setup step.
+  config :equuleus, Equuleus.Vault, key: :crypto.hash(:sha256, bootstrap.secret_key_base)
 end
 
 if config_env() == :prod and ui_mode != :desktop do

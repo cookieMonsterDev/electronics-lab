@@ -83,6 +83,7 @@ defmodule Equuleus.MixProject do
       # "Your first Desktop App" guide recommends tracking `master` directly
       # for this reason; master has already dropped that import.
       {:desktop, github: "elixir-desktop/desktop"},
+      {:cloak_ecto, "~> 1.3"},
       {:git_hooks, "~> 0.9.0", only: [:dev], runtime: false}
     ]
   end

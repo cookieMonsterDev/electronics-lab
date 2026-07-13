@@ -9,11 +9,22 @@ defmodule Equuleus.Config do
   Callers pass the module whose config they want (typically `__MODULE__`)
   plus the key, e.g. `Equuleus.Config.get(Equuleus.Edgar, :user_agent)`.
 
-  `resolve/3` is the single seam through which config is read; right now it
-  only checks `Application` config, but it's where a future DB-backed
-  settings layer (Phase 3 of the desktop plan) will be inserted ahead of the
-  `Application` fallback.
+  `resolve/3` is the single seam through which config is read. Resolution
+  order is: `Equuleus.Settings` (a DB-backed override, Phase 3 of the
+  desktop plan) → `Application` config → the caller's `default`. A
+  `module`/`key` pair is looked up in `Equuleus.Settings` under the string
+  key `"\#{inspect(module)}.\#{key}"`, e.g.
+  `"Equuleus.LLM.Backend.Anthropic.api_key"` — so a future Settings UI
+  writes overrides with `Equuleus.Settings.put(Equuleus.Config.settings_key(module, key), value)`
+  and every existing caller of `get/3`/`fetch!/2` picks them up for free.
+  Until something writes to `Equuleus.Settings`, this is a no-op: an empty
+  `settings` table falls straight through to `Application` config exactly
+  as before.
   """
+
+  # Sentinel passed as `Equuleus.Settings.get/2`'s default so a settings row
+  # legitimately storing `nil` isn't confused with "no override set".
+  @unset :__equuleus_config_unset__
 
   @doc """
   Fetches `key` from `module`'s configuration (`config :equuleus, module,
@@ -65,10 +76,30 @@ defmodule Equuleus.Config do
     Keyword.get(opts, :req_options, get(module, :req_options, []))
   end
 
-  # DB-backed override (Phase 3) will be checked here, ahead of `Application` config.
+  @doc """
+  The `Equuleus.Settings` key a `module`/`key` config pair is stored under,
+  e.g. `settings_key(Equuleus.Edgar, :user_agent)` #=>
+  `"Equuleus.Edgar.user_agent"`. Exposed so a future Settings UI (or any
+  other writer of DB-backed overrides) composes the same key `resolve/3`
+  reads.
+  """
+  @spec settings_key(module(), atom()) :: String.t()
+  def settings_key(module, key), do: "#{inspect(module)}.#{key}"
+
+  # DB-backed override (Phase 3), checked here ahead of `Application`
+  # config. `Equuleus.Settings.get/2` treats a missing/unreadable settings
+  # store as "no override" and returns the sentinel default below, so this
+  # falls straight through to `Application` config when nothing has been
+  # written to the DB — see `Equuleus.Settings`'s moduledoc.
   defp resolve(module, key, default) do
-    :equuleus
-    |> Application.get_env(module, [])
-    |> Keyword.get(key, default)
+    case Equuleus.Settings.get(settings_key(module, key), @unset) do
+      @unset ->
+        :equuleus
+        |> Application.get_env(module, [])
+        |> Keyword.get(key, default)
+
+      value ->
+        value
+    end
   end
 end

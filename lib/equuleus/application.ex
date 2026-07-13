@@ -11,6 +11,7 @@ defmodule Equuleus.Application do
       [
         EquuleusWeb.Telemetry,
         {Phoenix.PubSub, name: Equuleus.PubSub},
+        Equuleus.Vault,
         Equuleus.Persistence,
         {Task.Supervisor, name: Equuleus.TaskSupervisor},
         Equuleus.Edgar.RateLimiter,
