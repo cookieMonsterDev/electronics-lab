@@ -11,6 +11,11 @@ defmodule EquuleusWeb.Layouts do
   # and other static content.
   embed_templates "layouts/*"
 
+  @doc "App-level fallback for the `@meta_description` assign."
+  def default_meta_description do
+    "Equuleus tracks public companies via SEC EDGAR and answers research questions with a citation-backed chat agent."
+  end
+
   @doc """
   Renders your app layout.
 

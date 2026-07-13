@@ -57,6 +57,7 @@ defmodule EquuleusWeb.CompanyLive do
 
     assign(socket,
       page_title: company.name,
+      meta_description: company_meta_description(company),
       company: company,
       facts: Enum.uniq_by(Financials.list_facts(company.id), & &1.tag),
       revenue_history: revenue_history(company.id),
@@ -65,6 +66,16 @@ defmodule EquuleusWeb.CompanyLive do
       knowledge_base_document_count: RAG.filing_document_count(company.id),
       syncing_step: socket.assigns[:syncing_step]
     )
+  end
+
+  defp company_meta_description(company) do
+    [company.ticker, company.sic_description]
+    |> Enum.filter(& &1)
+    |> Enum.join(" · ")
+    |> case do
+      "" -> "#{company.name} on Equuleus."
+      details -> "#{company.name} (#{details}) on Equuleus."
+    end
   end
 
   # Annual (FY) Revenues facts, oldest to newest, one per fiscal year, capped
