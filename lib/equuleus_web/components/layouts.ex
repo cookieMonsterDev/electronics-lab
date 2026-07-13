@@ -38,7 +38,7 @@ defmodule EquuleusWeb.Layouts do
 
   attr :active_tab, :atom,
     default: nil,
-    doc: "which primary nav item to highlight (:chat, :companies, :materials)"
+    doc: "which primary nav item to highlight (:chat, :companies, :materials, :settings)"
 
   slot :inner_block, required: true
 
@@ -70,7 +70,10 @@ defmodule EquuleusWeb.Layouts do
           </li>
         </ul>
       </div>
-      <div class="navbar-end">
+      <div class="navbar-end flex items-center gap-2">
+        <.nav_link navigate={~p"/settings"} active={@active_tab == :settings} id="nav-settings">
+          Settings
+        </.nav_link>
         <.theme_toggle />
       </div>
     </header>

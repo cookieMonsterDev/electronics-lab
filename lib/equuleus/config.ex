@@ -14,12 +14,19 @@ defmodule Equuleus.Config do
   desktop plan) → `Application` config → the caller's `default`. A
   `module`/`key` pair is looked up in `Equuleus.Settings` under the string
   key `"\#{inspect(module)}.\#{key}"`, e.g.
-  `"Equuleus.LLM.Backend.Anthropic.api_key"` — so a future Settings UI
-  writes overrides with `Equuleus.Settings.put(Equuleus.Config.settings_key(module, key), value)`
+  `"Equuleus.LLM.Backend.Anthropic.api_key"` — so a Settings UI (see
+  `EquuleusWeb.SettingsLive`) writes overrides with
+  `Equuleus.Settings.put(Equuleus.Config.settings_key(module, key), value)`
   and every existing caller of `get/3`/`fetch!/2` picks them up for free.
-  Until something writes to `Equuleus.Settings`, this is a no-op: an empty
-  `settings` table falls straight through to `Application` config exactly
-  as before.
+  Both `Equuleus.Settings.get/2` and `get_secret/2` are checked under that
+  same key — `get/3` has no way to know ahead of time whether a given
+  `module`/`key` pair (e.g. a backend's `:api_key`, an encrypted setting)
+  was written via `put/2` or `put_secret/2`, and each schema safely treats
+  the other's stored value as "not found" rather than misdecoding it (see
+  `Equuleus.Settings`'s moduledoc), so trying both is harmless for the miss
+  case and required for the hit case. Until something writes to
+  `Equuleus.Settings`, this is a no-op: an empty `settings` table falls
+  straight through to `Application` config exactly as before.
   """
 
   # Sentinel passed as `Equuleus.Settings.get/2`'s default so a settings row
@@ -87,16 +94,25 @@ defmodule Equuleus.Config do
   def settings_key(module, key), do: "#{inspect(module)}.#{key}"
 
   # DB-backed override (Phase 3), checked here ahead of `Application`
-  # config. `Equuleus.Settings.get/2` treats a missing/unreadable settings
-  # store as "no override" and returns the sentinel default below, so this
-  # falls straight through to `Application` config when nothing has been
-  # written to the DB — see `Equuleus.Settings`'s moduledoc.
+  # config. `Equuleus.Settings.get/2`/`get_secret/2` treat a missing,
+  # unreadable, or wrong-schema settings row as "no override" and return
+  # the sentinel default below, so this falls straight through to
+  # `Application` config when nothing has been written to the DB — see
+  # `Equuleus.Settings`'s moduledoc.
   defp resolve(module, key, default) do
-    case Equuleus.Settings.get(settings_key(module, key), @unset) do
+    settings_key = settings_key(module, key)
+
+    case Equuleus.Settings.get(settings_key, @unset) do
       @unset ->
-        :equuleus
-        |> Application.get_env(module, [])
-        |> Keyword.get(key, default)
+        case Equuleus.Settings.get_secret(settings_key, @unset) do
+          @unset ->
+            :equuleus
+            |> Application.get_env(module, [])
+            |> Keyword.get(key, default)
+
+          value ->
+            value
+        end
 
       value ->
         value

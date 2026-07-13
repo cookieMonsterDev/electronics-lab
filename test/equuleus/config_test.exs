@@ -36,4 +36,12 @@ defmodule Equuleus.ConfigTest do
 
     assert Config.get(FakeModule, key) == "from-settings"
   end
+
+  test "get/3 also sees an override written via Settings.put_secret/2 (e.g. a provider API key)" do
+    key = unique_atom_key()
+
+    Settings.put_secret(Config.settings_key(FakeModule, key), "from-secret-settings")
+
+    assert Config.get(FakeModule, key) == "from-secret-settings"
+  end
 end

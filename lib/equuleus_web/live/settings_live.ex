@@ -1,0 +1,566 @@
+defmodule EquuleusWeb.SettingsLive do
+  use EquuleusWeb, :live_view
+
+  alias Equuleus.Chat
+  alias Equuleus.Config
+  alias Equuleus.LLM
+  alias Equuleus.Settings
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok,
+     socket
+     |> assign(page_title: "Settings")
+     |> assign(test_results: %{})
+     |> assign(show_preset_modal: false, editing_preset: nil)
+     |> assign_providers()
+     |> assign_backend_pickers()
+     |> assign_edgar_settings()
+     |> assign_prompt_presets()}
+  end
+
+  defp assign_providers(socket) do
+    providers =
+      for name <- LLM.backend_names(), {:ok, module} <- [LLM.backend_module(name)] do
+        %{
+          name: name,
+          module: module,
+          spec: module.config_spec(),
+          capabilities: module.capabilities()
+        }
+      end
+
+    assign(socket, providers: providers)
+  end
+
+  defp assign_backend_pickers(socket) do
+    embed_capable_backends =
+      for name <- LLM.backend_names(),
+          {:ok, module} <- [LLM.backend_module(name)],
+          :embeddings in module.capabilities(),
+          do: name
+
+    assign(socket,
+      active_chat_backend: LLM.default_backend(),
+      embed_backend: LLM.embed_backend_name(),
+      embed_capable_backends: embed_capable_backends
+    )
+  end
+
+  defp assign_edgar_settings(socket) do
+    assign(socket,
+      edgar_user_agent: Config.get(Equuleus.Edgar, :user_agent, ""),
+      scraper_user_agent: Config.get(Equuleus.Scraper, :user_agent, "")
+    )
+  end
+
+  defp assign_prompt_presets(socket) do
+    assign(socket, prompt_presets: Chat.list_prompt_presets())
+  end
+
+  # --- AI providers -------------------------------------------------------
+
+  @impl true
+  def handle_event("save_provider", %{"backend" => backend, "field" => field_params}, socket) do
+    case LLM.backend_module(backend) do
+      {:ok, module} ->
+        Enum.each(module.config_spec(), fn field ->
+          save_provider_field(module, field, Map.get(field_params, to_string(field.key)))
+        end)
+
+        {:noreply, put_flash(socket, :info, "Saved #{backend} settings.")}
+
+      {:error, :unknown_backend} ->
+        {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
+    end
+  end
+
+  def handle_event("test_connection", %{"backend" => backend}, socket) do
+    case LLM.backend_module(backend) do
+      {:ok, module} ->
+        result = module.test_connection([])
+        test_results = Map.put(socket.assigns.test_results, backend, result)
+        {:noreply, assign(socket, test_results: test_results)}
+
+      {:error, :unknown_backend} ->
+        {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
+    end
+  end
+
+  def handle_event("set_active_chat_backend", %{"backend" => backend}, socket) do
+    if backend in LLM.backend_names() do
+      Settings.put(Config.settings_key(LLM, :default_backend), backend)
+      {:noreply, assign(socket, active_chat_backend: backend)}
+    else
+      {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
+    end
+  end
+
+  def handle_event("set_embed_backend", %{"backend" => backend}, socket) do
+    if backend in socket.assigns.embed_capable_backends do
+      Settings.put(Config.settings_key(LLM, :embed_backend), backend)
+      {:noreply, assign(socket, embed_backend: backend)}
+    else
+      {:noreply, put_flash(socket, :error, "#{backend} doesn't support embeddings.")}
+    end
+  end
+
+  # --- SEC EDGAR -----------------------------------------------------------
+
+  def handle_event(
+        "save_edgar_settings",
+        %{"edgar_user_agent" => edgar_user_agent, "scraper_user_agent" => scraper_user_agent},
+        socket
+      ) do
+    Settings.put(Config.settings_key(Equuleus.Edgar, :user_agent), String.trim(edgar_user_agent))
+
+    Settings.put(
+      Config.settings_key(Equuleus.Scraper, :user_agent),
+      String.trim(scraper_user_agent)
+    )
+
+    {:noreply,
+     socket
+     |> assign(edgar_user_agent: edgar_user_agent, scraper_user_agent: scraper_user_agent)
+     |> put_flash(:info, "Saved SEC EDGAR settings.")}
+  end
+
+  # --- Prompt presets --------------------------------------------------------
+
+  def handle_event("open_add_preset_modal", _params, socket) do
+    {:noreply, assign(socket, show_preset_modal: true, editing_preset: nil)}
+  end
+
+  def handle_event("open_edit_preset_modal", %{"id" => id}, socket) do
+    {:noreply,
+     assign(socket, show_preset_modal: true, editing_preset: Chat.get_prompt_preset!(id))}
+  end
+
+  def handle_event("close_preset_modal", _params, socket) do
+    {:noreply, assign(socket, show_preset_modal: false)}
+  end
+
+  def handle_event("save_preset", %{"name" => name, "content" => content} = params, socket) do
+    attrs = %{name: name, description: presence(params["description"]), content: content}
+
+    result =
+      case presence(params["preset_id"]) do
+        nil -> Chat.create_prompt_preset(attrs)
+        id -> Chat.update_prompt_preset(Chat.get_prompt_preset!(id), attrs)
+      end
+
+    case result do
+      {:ok, _preset} ->
+        {:noreply,
+         socket
+         |> assign(show_preset_modal: false)
+         |> assign_prompt_presets()
+         |> put_flash(:info, "Saved prompt preset.")}
+
+      {:error, changeset} ->
+        {:noreply, put_flash(socket, :error, "Couldn't save preset: #{error_summary(changeset)}")}
+    end
+  end
+
+  def handle_event("set_default_preset", %{"id" => id}, socket) do
+    preset = Chat.get_prompt_preset!(id)
+
+    case Chat.set_default_prompt_preset(preset) do
+      {:ok, _preset} ->
+        {:noreply, assign_prompt_presets(socket)}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't set default preset.")}
+    end
+  end
+
+  def handle_event("delete_preset", %{"id" => id}, socket) do
+    preset = Chat.get_prompt_preset!(id)
+    {:ok, _} = Chat.delete_prompt_preset(preset)
+    {:noreply, assign_prompt_presets(socket)}
+  end
+
+  defp save_provider_field(_module, _field, nil), do: :ok
+  defp save_provider_field(_module, _field, ""), do: :ok
+
+  defp save_provider_field(module, %{type: :secret} = field, value) do
+    Settings.put_secret(Config.settings_key(module, field.key), String.trim(value))
+  end
+
+  defp save_provider_field(module, field, value) do
+    Settings.put(Config.settings_key(module, field.key), String.trim(value))
+  end
+
+  defp presence(nil), do: nil
+  defp presence(""), do: nil
+  defp presence(value), do: String.trim(value)
+
+  defp error_summary(changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Enum.reduce(opts, msg, fn {key, value}, acc ->
+        String.replace(acc, "%{#{key}}", to_string(value))
+      end)
+    end)
+    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
+  end
+
+  # --- AI Providers: the generic config_spec-driven card ------------------
+
+  attr :name, :string, required: true
+  attr :module, :atom, required: true
+  attr :spec, :list, required: true
+  attr :capabilities, :list, required: true
+  attr :test_result, :any, default: nil
+
+  def provider_card(assigns) do
+    ~H"""
+    <div id={"provider-card-#{@name}"} class="rounded-box border border-base-200 bg-base-100 p-4">
+      <div class="flex items-center justify-between gap-3">
+        <h3 class="font-semibold capitalize">{@name}</h3>
+        <div class="flex gap-1">
+          <span :for={cap <- @capabilities} class="badge badge-sm badge-ghost">{cap}</span>
+        </div>
+      </div>
+
+      <form
+        id={"provider-form-#{@name}"}
+        phx-submit="save_provider"
+        class="mt-3 space-y-1"
+      >
+        <input type="hidden" name="backend" value={@name} />
+        <.provider_field :for={field <- @spec} field={field} module={@module} name={@name} />
+
+        <div class="mt-2 flex items-center gap-3">
+          <.button id={"save-provider-#{@name}"}>Save</.button>
+          <button
+            type="button"
+            id={"test-connection-#{@name}"}
+            class="btn btn-sm"
+            phx-click="test_connection"
+            phx-value-backend={@name}
+          >
+            Test connection
+          </button>
+          <.test_result_badge name={@name} result={@test_result} />
+        </div>
+      </form>
+    </div>
+    """
+  end
+
+  attr :field, :map, required: true
+  attr :module, :atom, required: true
+  attr :name, :string, required: true
+
+  defp provider_field(assigns) do
+    ~H"""
+    <label class="fieldset mb-2 block">
+      <span class="label mb-1">
+        {@field.label}<span :if={@field.required} class="text-error">*</span>
+      </span>
+      <.provider_input field={@field} module={@module} name={@name} />
+    </label>
+    """
+  end
+
+  attr :field, :map, required: true
+  attr :module, :atom, required: true
+  attr :name, :string, required: true
+
+  defp provider_input(%{field: %{type: :secret}} = assigns) do
+    configured? = provider_field_configured?(assigns.module, assigns.field.key)
+    assigns = assign(assigns, :configured?, configured?)
+
+    ~H"""
+    <input
+      type="password"
+      id={"provider-#{@name}-#{@field.key}"}
+      name={"field[#{@field.key}]"}
+      value=""
+      placeholder={if @configured?, do: "•••• (set)", else: ""}
+      autocomplete="new-password"
+      class="w-full input"
+    />
+    """
+  end
+
+  defp provider_input(%{field: %{type: :select}} = assigns) do
+    assigns = assign(assigns, :current, provider_field_value(assigns.module, assigns.field.key))
+
+    ~H"""
+    <select id={"provider-#{@name}-#{@field.key}"} name={"field[#{@field.key}]"} class="w-full select">
+      <option :for={opt <- @field[:options] || []} value={opt} selected={opt == @current}>
+        {opt}
+      </option>
+    </select>
+    """
+  end
+
+  defp provider_input(assigns) do
+    assigns = assign(assigns, :current, provider_field_value(assigns.module, assigns.field.key))
+
+    ~H"""
+    <input
+      type="text"
+      id={"provider-#{@name}-#{@field.key}"}
+      name={"field[#{@field.key}]"}
+      value={@current}
+      class="w-full input"
+    />
+    """
+  end
+
+  defp provider_field_value(module, key) do
+    case Config.get(module, key) do
+      nil -> ""
+      value -> to_string(value)
+    end
+  end
+
+  defp provider_field_configured?(module, key), do: !is_nil(Config.get(module, key))
+
+  attr :name, :string, required: true
+  attr :result, :any, required: true
+
+  defp test_result_badge(%{result: nil} = assigns), do: ~H""
+
+  defp test_result_badge(%{result: {:ok, info}} = assigns) do
+    assigns = assign(assigns, :title, inspect(info))
+
+    ~H"""
+    <span
+      id={"test-result-#{@name}"}
+      class="badge badge-success gap-1"
+      title={@title}
+      data-result="ok"
+    >
+      <.icon name="hero-check-circle" class="size-3" /> Connected
+    </span>
+    """
+  end
+
+  defp test_result_badge(%{result: {:error, reason}} = assigns) do
+    assigns = assign(assigns, :reason, inspect(reason))
+
+    ~H"""
+    <span id={"test-result-#{@name}"} class="badge badge-error gap-1" data-result="error">
+      <.icon name="hero-x-circle" class="size-3" /> {@reason}
+    </span>
+    """
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash} active_tab={:settings}>
+      <.header>
+        Settings
+        <:subtitle>Configure AI providers, SEC EDGAR access, and prompt presets.</:subtitle>
+      </.header>
+
+      <section class="mb-8">
+        <h2 class="text-base font-semibold mb-1">AI Providers</h2>
+        <p class="text-sm text-base-content/70 mb-4">
+          Configure each backend and pick the ones used for chat and embeddings.
+        </p>
+
+        <div class="mb-4 grid gap-4 sm:grid-cols-2">
+          <div class="rounded-box border border-base-200 bg-base-100 p-4">
+            <h3 class="font-semibold mb-2">Active chat backend</h3>
+            <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
+              <div :for={name <- LLM.backend_names()} class="flex items-center gap-2 mb-1">
+                <input
+                  type="radio"
+                  id={"active-chat-backend-#{name}"}
+                  name="backend"
+                  value={name}
+                  checked={name == @active_chat_backend}
+                  class="radio radio-sm"
+                />
+                <label for={"active-chat-backend-#{name}"} class="capitalize">{name}</label>
+              </div>
+            </form>
+          </div>
+
+          <div class="rounded-box border border-base-200 bg-base-100 p-4">
+            <h3 class="font-semibold mb-2">Active embedding backend</h3>
+            <form phx-change="set_embed_backend" id="embed-backend-form">
+              <select id="embed-backend-picker" name="backend" class="w-full select">
+                <option
+                  :for={name <- @embed_capable_backends}
+                  value={name}
+                  selected={name == @embed_backend}
+                >
+                  {name}
+                </option>
+              </select>
+            </form>
+          </div>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <.provider_card
+            :for={provider <- @providers}
+            name={provider.name}
+            module={provider.module}
+            spec={provider.spec}
+            capabilities={provider.capabilities}
+            test_result={@test_results[provider.name]}
+          />
+        </div>
+      </section>
+
+      <section class="mb-8">
+        <h2 class="text-base font-semibold mb-1">SEC EDGAR</h2>
+        <p class="text-sm text-base-content/70 mb-4">
+          SEC's fair-access policy requires a descriptive user agent (app name + a real contact)
+          on every request, so EDGAR can reach you instead of just blocking the traffic if it
+          ever needs throttling.
+        </p>
+
+        <form
+          id="edgar-settings-form"
+          phx-submit="save_edgar_settings"
+          class="rounded-box border border-base-200 bg-base-100 p-4 space-y-2 max-w-xl"
+        >
+          <label class="fieldset block">
+            <span class="label mb-1">EDGAR contact / user agent</span>
+            <input
+              type="text"
+              id="edgar-user-agent"
+              name="edgar_user_agent"
+              value={@edgar_user_agent}
+              class="w-full input"
+            />
+          </label>
+          <label class="fieldset block">
+            <span class="label mb-1">Scraper user agent</span>
+            <input
+              type="text"
+              id="scraper-user-agent"
+              name="scraper_user_agent"
+              value={@scraper_user_agent}
+              class="w-full input"
+            />
+          </label>
+          <.button id="save-edgar-settings">Save</.button>
+        </form>
+      </section>
+
+      <section>
+        <.header>
+          Prompts
+          <:subtitle>Reusable system prompts / scenarios for new conversations.</:subtitle>
+          <:actions>
+            <.button id="add-preset-button" variant="primary" phx-click="open_add_preset_modal">
+              <.icon name="hero-plus" class="size-4" /> New preset
+            </.button>
+          </:actions>
+        </.header>
+
+        <table class="table table-zebra">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Description</th>
+              <th>Default</th>
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="prompt-presets">
+            <tr :for={preset <- @prompt_presets} id={"prompt-preset-#{preset.id}"}>
+              <td>{preset.name}</td>
+              <td>{preset.description}</td>
+              <td>
+                <span :if={preset.is_default} class="badge badge-success">default</span>
+              </td>
+              <td class="whitespace-nowrap">
+                <button
+                  :if={!preset.is_default}
+                  class="btn btn-ghost btn-sm"
+                  phx-click="set_default_preset"
+                  phx-value-id={preset.id}
+                >
+                  Set default
+                </button>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  phx-click="open_edit_preset_modal"
+                  phx-value-id={preset.id}
+                >
+                  Edit
+                </button>
+                <button
+                  class="btn btn-ghost btn-sm text-error"
+                  phx-click="delete_preset"
+                  phx-value-id={preset.id}
+                  data-confirm={"Permanently delete #{preset.name}?"}
+                >
+                  Delete
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <dialog id="preset-modal" class="modal" open={@show_preset_modal}>
+        <div class="modal-box">
+          <h3 class="text-lg font-semibold">
+            {if @editing_preset, do: "Edit preset", else: "New preset"}
+          </h3>
+
+          <form id="preset-form" phx-submit="save_preset" class="mt-4 space-y-3">
+            <input type="hidden" name="preset_id" value={@editing_preset && @editing_preset.id} />
+            <label class="fieldset block">
+              <span class="label mb-1">Name</span>
+              <input
+                type="text"
+                id="preset-name"
+                name="name"
+                required
+                value={@editing_preset && @editing_preset.name}
+                class="w-full input"
+              />
+            </label>
+            <label class="fieldset block">
+              <span class="label mb-1">Description (optional)</span>
+              <input
+                type="text"
+                id="preset-description"
+                name="description"
+                value={@editing_preset && @editing_preset.description}
+                class="w-full input"
+              />
+            </label>
+            <label class="fieldset block">
+              <span class="label mb-1">Prompt content</span>
+              <textarea
+                id="preset-content"
+                name="content"
+                required
+                rows="6"
+                class="w-full textarea"
+              >{@editing_preset && @editing_preset.content}</textarea>
+            </label>
+
+            <div class="modal-action">
+              <button
+                id="close-preset-modal"
+                type="button"
+                class="btn btn-sm"
+                phx-click="close_preset_modal"
+              >
+                Cancel
+              </button>
+              <.button id="submit-preset">Save</.button>
+            </div>
+          </form>
+        </div>
+        <button class="modal-backdrop" phx-click="close_preset_modal" aria-label="Close"></button>
+      </dialog>
+    </Layouts.app>
+    """
+  end
+end
