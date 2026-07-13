@@ -12,16 +12,30 @@ defmodule EquuleusWeb.ChatLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    prompt_presets = Chat.list_prompt_presets()
+
     {:ok,
      socket
      |> stream_configure(:messages, dom_id: &message_dom_id/1)
      |> stream(:messages, [])
-     |> assign(conversation: nil, composer_key: System.unique_integer([:positive]))
+     |> assign(
+       conversation: nil,
+       composer_key: System.unique_integer([:positive]),
+       prompt_presets: prompt_presets,
+       selected_prompt_preset_id: default_prompt_preset_id(prompt_presets)
+     )
      |> allow_upload(:attachment,
        accept: @attachment_extensions,
        max_entries: 5,
        max_file_size: 20_000_000
      )}
+  end
+
+  defp default_prompt_preset_id(prompt_presets) do
+    case Enum.find(prompt_presets, & &1.is_default) do
+      nil -> nil
+      preset -> preset.id
+    end
   end
 
   @impl true
@@ -114,6 +128,16 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_event("validate", _params, socket), do: {:noreply, socket}
 
+  def handle_event("select_prompt_preset", %{"prompt_preset_id" => id}, socket) do
+    # The picker only ever renders `@prompt_presets` ids as option values,
+    # but the value is attacker-controlled input as far as the server is
+    # concerned — parse defensively instead of assuming it's an integer.
+    case Integer.parse(id) do
+      {parsed_id, ""} -> {:noreply, assign(socket, selected_prompt_preset_id: parsed_id)}
+      _ -> {:noreply, socket}
+    end
+  end
+
   def handle_event("cancel_upload", %{"ref" => ref}, socket) do
     {:noreply, cancel_upload(socket, :attachment, ref)}
   end
@@ -152,7 +176,11 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   defp ensure_conversation(%{assigns: %{conversation: nil}} = socket, title_source) do
-    {:ok, conversation} = Chat.create_conversation(%{title: title_from_text(title_source)})
+    attrs =
+      %{title: title_from_text(title_source)}
+      |> Map.merge(prompt_preset_override_attrs(socket))
+
+    {:ok, conversation} = Chat.create_conversation(attrs)
 
     socket
     |> assign(conversation: conversation, conversations: Chat.list_conversations())
@@ -160,6 +188,22 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   defp ensure_conversation(socket, _title_source), do: socket
+
+  # Only sets `system_prompt_override` when the picker was moved off the
+  # default preset — leaving it nil for the default (or an untouched
+  # picker) means `Chat.Agent`'s own precedence (override > default preset
+  # > hardcoded fallback) already lands on the same content, so the common
+  # case behaves exactly as it did before presets existed.
+  defp prompt_preset_override_attrs(socket) do
+    selected_id = socket.assigns.selected_prompt_preset_id
+
+    socket.assigns.prompt_presets
+    |> Enum.find(&(&1.id == selected_id and not &1.is_default))
+    |> case do
+      nil -> %{}
+      preset -> %{system_prompt_override: preset.content}
+    end
+  end
 
   @title_max_length 60
 
@@ -420,6 +464,26 @@ defmodule EquuleusWeb.ChatLive do
         </aside>
 
         <div class="flex-1 flex flex-col rounded-box border border-base-200 bg-base-100 p-4 min-w-0">
+          <div
+            :if={is_nil(@conversation)}
+            class="flex items-center gap-2 mb-3"
+          >
+            <label for="prompt-preset-picker" class="text-xs text-base-content/60">
+              Scenario
+            </label>
+            <form phx-change="select_prompt_preset" id="prompt-preset-form">
+              <select id="prompt-preset-picker" name="prompt_preset_id" class="select select-sm">
+                <option
+                  :for={preset <- @prompt_presets}
+                  value={preset.id}
+                  selected={preset.id == @selected_prompt_preset_id}
+                >
+                  {preset.name}
+                </option>
+              </select>
+            </form>
+          </div>
+
           <div :if={@conversation} class="flex items-center justify-between mb-3">
             <h1 class="text-base font-semibold truncate">{@conversation.title}</h1>
             <div class="flex items-center gap-3">

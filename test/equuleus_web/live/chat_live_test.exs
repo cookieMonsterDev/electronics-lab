@@ -54,6 +54,54 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert has_element?(view, "#new-conversation")
   end
 
+  test "renders a scenario picker defaulting to the default prompt preset, hidden once a conversation is loaded",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#prompt-preset-picker")
+    assert has_element?(view, "#prompt-preset-picker option[selected]", "Financial research")
+
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    refute has_element?(view, "#prompt-preset-picker")
+  end
+
+  test "picking a non-default preset sets system_prompt_override on the created conversation",
+       %{conn: conn} do
+    {:ok, preset} =
+      Chat.create_prompt_preset(%{name: "Casual", content: "You are a casual chat buddy."})
+
+    stub_anthropic_reply("Hi!")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("#prompt-preset-form")
+    |> render_change(%{"prompt_preset_id" => to_string(preset.id)})
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    [conversation] = Chat.list_conversations()
+    assert conversation.system_prompt_override == "You are a casual chat buddy."
+  end
+
+  test "picking the default preset (or leaving the picker untouched) leaves system_prompt_override nil",
+       %{conn: conn} do
+    stub_anthropic_reply("Hi!")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    [conversation] = Chat.list_conversations()
+    assert conversation.system_prompt_override == nil
+  end
+
   test "sending the first message creates a conversation, titles it, and streams a reply", %{
     conn: conn
   } do

@@ -225,4 +225,102 @@ defmodule Equuleus.Chat.AgentTest do
     assert_receive {:agent_error, ^ref, :timeout}, 1000
     assert_receive {:DOWN, ^task_monitor, :process, ^task_pid, _reason}, 1000
   end
+
+  describe "system prompt precedence" do
+    # The hardcoded fallback in `Equuleus.Chat.Agent`, copied verbatim so
+    # these tests notice if it ever drifts from what's actually compiled in.
+    @hardcoded_fallback """
+    You are Equuleus, a financial research assistant grounded in the user's
+    local knowledge base of tracked companies' SEC filings and financial
+    facts. Prefer tool data over your own memory: call get_financials for
+    exact numbers and search_knowledge_base for qualitative filing text, and
+    say plainly when data is missing or stale rather than guessing. Cite
+    search_knowledge_base results with [source:N] markers. You provide
+    analysis and information, not investment advice or a recommendation to
+    buy or sell — say so if asked to make one.
+    """
+
+    defp sse(events) do
+      Enum.map_join(events, "", fn {event, data} ->
+        "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+      end)
+    end
+
+    defp stub_anthropic_and_capture_system(test_pid) do
+      body =
+        sse([
+          {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 1}}}},
+          {"message_delta",
+           %{
+             type: "message_delta",
+             delta: %{stop_reason: "end_turn"},
+             usage: %{output_tokens: 1}
+           }},
+          {"message_stop", %{type: "message_stop"}}
+        ])
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        request_body = Jason.decode!(raw_body)
+        [%{"text" => system_text}] = request_body["system"]
+        send(test_pid, {:captured_system_prompt, system_text})
+        Plug.Conn.send_resp(conn, 200, body)
+      end)
+    end
+
+    test "a conversation's system_prompt_override wins over everything else" do
+      {:ok, conversation} =
+        Chat.create_conversation(%{
+          backend: "anthropic",
+          model: "claude-opus-4-8",
+          system_prompt_override: "You are a pirate-themed assistant."
+        })
+
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      stub_anthropic_and_capture_system(self())
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_system_prompt, "You are a pirate-themed assistant."}
+    end
+
+    test "with no override, the default prompt preset's content is used" do
+      # The seed migration inserts "Financial research" as the default, so
+      # promoting a distinct new preset proves this reads the *preset
+      # table*, not just coincidentally matching the hardcoded fallback
+      # (whose text happens to equal that seeded preset's content).
+      {:ok, preset} =
+        Chat.create_prompt_preset(%{name: "Casual", content: "You are a casual chat buddy."})
+
+      assert {:ok, _preset} = Chat.set_default_prompt_preset(preset)
+
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      stub_anthropic_and_capture_system(self())
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_system_prompt, "You are a casual chat buddy."}
+    end
+
+    test "with no override and no default preset, the hardcoded fallback is used" do
+      Enum.each(Chat.list_prompt_presets(), &Chat.delete_prompt_preset/1)
+      assert Chat.default_prompt_preset() == nil
+
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      stub_anthropic_and_capture_system(self())
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_system_prompt, @hardcoded_fallback}
+    end
+  end
 end

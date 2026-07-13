@@ -167,7 +167,22 @@ defmodule Equuleus.Chat.Agent do
     end)
   end
 
-  defp system_prompt(conversation), do: conversation.system_prompt_override || @system_prompt
+  # Precedence: a per-conversation override wins; otherwise the preset
+  # marked default in the `prompt_presets` table (seeded with the text
+  # below as "Financial research" — see the create_prompt_presets
+  # migration); `@system_prompt` is the final fallback for the edge case
+  # where the table is empty (a fresh test DB before seeding, or every
+  # preset having been deleted).
+  defp system_prompt(conversation) do
+    conversation.system_prompt_override || default_preset_prompt() || @system_prompt
+  end
+
+  defp default_preset_prompt do
+    case Chat.default_prompt_preset() do
+      nil -> nil
+      preset -> preset.content
+    end
+  end
 
   defp build_messages(conversation) do
     conversation.id

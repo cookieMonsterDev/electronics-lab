@@ -107,4 +107,82 @@ defmodule Equuleus.ChatTest do
     assert [found] = Chat.list_attachments(message.id)
     assert found.document_id == document.id
   end
+
+  describe "prompt presets" do
+    # The create_prompt_presets migration seeds one "Financial research"
+    # preset marked default — every test here starts from that baseline.
+    test "the seeded default preset exists after migrating" do
+      assert [preset] = Chat.list_prompt_presets()
+      assert preset.name == "Financial research"
+      assert preset.is_default
+      assert preset.content =~ "financial research assistant"
+    end
+
+    test "create_prompt_preset/1, get_prompt_preset!/1, update_prompt_preset/2, and delete_prompt_preset/1 round-trip" do
+      assert {:ok, preset} =
+               Chat.create_prompt_preset(%{
+                 name: "Casual",
+                 description: "A relaxed tone",
+                 content: "You are a laid-back assistant."
+               })
+
+      assert Chat.get_prompt_preset!(preset.id).name == "Casual"
+
+      assert {:ok, updated} = Chat.update_prompt_preset(preset, %{name: "Casual v2"})
+      assert updated.name == "Casual v2"
+
+      assert {:ok, _} = Chat.delete_prompt_preset(updated)
+      assert_raise Ecto.NoResultsError, fn -> Chat.get_prompt_preset!(preset.id) end
+    end
+
+    test "create_prompt_preset/1 requires a name and content" do
+      assert {:error, changeset} = Chat.create_prompt_preset(%{})
+      errors = errors_on(changeset)
+      assert "can't be blank" in errors.name
+      assert "can't be blank" in errors.content
+    end
+
+    test "list_prompt_presets/0 orders alphabetically by name" do
+      {:ok, _zebra} = Chat.create_prompt_preset(%{name: "Zebra", content: "z"})
+      {:ok, _apple} = Chat.create_prompt_preset(%{name: "Apple", content: "a"})
+
+      assert Enum.map(Chat.list_prompt_presets(), & &1.name) == [
+               "Apple",
+               "Financial research",
+               "Zebra"
+             ]
+    end
+
+    test "default_prompt_preset/0 returns the one marked default, or nil if none is" do
+      assert %{name: "Financial research"} = Chat.default_prompt_preset()
+
+      Enum.each(Chat.list_prompt_presets(), &Chat.delete_prompt_preset/1)
+
+      assert Chat.default_prompt_preset() == nil
+    end
+
+    test "set_default_prompt_preset/1 atomically unsets any other default" do
+      seeded = Chat.default_prompt_preset()
+      {:ok, casual} = Chat.create_prompt_preset(%{name: "Casual", content: "casual"})
+
+      assert only_default(seeded)
+
+      assert {:ok, _} = Chat.set_default_prompt_preset(casual)
+      assert only_default(casual)
+
+      assert {:ok, _} = Chat.set_default_prompt_preset(seeded)
+      assert only_default(seeded)
+    end
+
+    # Asserts exactly one preset is marked default at a time, and that it's
+    # `expected` — reloads from the DB rather than trusting in-memory
+    # structs, so this actually exercises what `set_default_prompt_preset/1`
+    # persisted.
+    defp only_default(expected) do
+      presets = Chat.list_prompt_presets()
+      defaults = Enum.filter(presets, & &1.is_default)
+
+      match?([%{id: _id}], defaults) and hd(defaults).id == expected.id
+    end
+  end
 end

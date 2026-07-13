@@ -10,6 +10,7 @@ defmodule Equuleus.Chat do
   alias Equuleus.Chat.Conversation
   alias Equuleus.Chat.Message
   alias Equuleus.Chat.MessageAttachment
+  alias Equuleus.Chat.PromptPreset
   alias Equuleus.LLM
   alias Equuleus.Repo
 
@@ -97,5 +98,54 @@ defmodule Equuleus.Chat do
     MessageAttachment
     |> where([a], a.message_id == ^message_id)
     |> Repo.all()
+  end
+
+  @doc "Lists prompt presets, alphabetically by name."
+  def list_prompt_presets do
+    PromptPreset |> order_by([p], asc: p.name) |> Repo.all()
+  end
+
+  def get_prompt_preset!(id), do: Repo.get!(PromptPreset, id)
+
+  @doc "Builds a changeset for form rendering."
+  def change_prompt_preset(%PromptPreset{} = prompt_preset \\ %PromptPreset{}, attrs \\ %{}) do
+    PromptPreset.changeset(prompt_preset, attrs)
+  end
+
+  def create_prompt_preset(attrs \\ %{}) do
+    %PromptPreset{} |> PromptPreset.changeset(attrs) |> Repo.insert()
+  end
+
+  def update_prompt_preset(%PromptPreset{} = prompt_preset, attrs) do
+    prompt_preset |> PromptPreset.changeset(attrs) |> Repo.update()
+  end
+
+  def delete_prompt_preset(%PromptPreset{} = prompt_preset), do: Repo.delete(prompt_preset)
+
+  @doc "Returns the prompt preset marked default, or nil if none is."
+  def default_prompt_preset, do: Repo.get_by(PromptPreset, is_default: true)
+
+  @doc """
+  Marks `prompt_preset` as the default, atomically unsetting any other
+  default first — the `prompt_presets_only_one_default` partial unique
+  index backs this at the DB level too, so a crash mid-transaction can't
+  leave two rows marked default.
+  """
+  def set_default_prompt_preset(%PromptPreset{id: id}) do
+    Repo.transaction(fn ->
+      from(p in PromptPreset, where: p.is_default == true and p.id != ^id)
+      |> Repo.update_all(set: [is_default: false])
+
+      # Deliberately `update_all` rather than a changeset built from the
+      # caller's (possibly stale) struct: if that struct's `is_default` was
+      # already `true` in memory, a changeset diff against it sees "no
+      # change" and skips the UPDATE entirely — silently leaving the row
+      # however the `update_all` above just left it in the DB.
+      case from(p in PromptPreset, where: p.id == ^id)
+           |> Repo.update_all(set: [is_default: true]) do
+        {1, _} -> Repo.get!(PromptPreset, id)
+        {0, _} -> Repo.rollback(:not_found)
+      end
+    end)
   end
 end
