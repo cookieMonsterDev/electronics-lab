@@ -4,8 +4,7 @@ defmodule Equuleus.Materials.TextExtractor do
   extension. `.txt`/`.md` are read as-is; `.epub` is unzipped in memory
   (Erlang's built-in `:zip`, no extra dependency) and its XHTML content
   pages are concatenated via Floki; `.pdf` shells out to `pdftotext`
-  (poppler — not a hex dependency, must be installed separately, see
-  `docs/build-plan.md` §2/§7 Phase 4).
+  (poppler — not a hex dependency, must be installed separately).
   """
 
   @doc "Extracts text from `file_path`, dispatching on its extension. Returns `{:ok, text} | {:error, reason}`."

@@ -11,9 +11,9 @@ defmodule Equuleus.Financials do
   alias Equuleus.Financials.Fact
   alias Equuleus.Repo
 
-  # Curated tag list from docs/build-plan.md §4.3 — the metrics the agent's
-  # get_financials tool and the company dashboard care about, not the full
-  # ~600-tag firehose in a company's raw companyfacts payload.
+  # The metrics the agent's get_financials tool and the company dashboard
+  # care about, not the full ~600-tag firehose in a company's raw
+  # companyfacts payload.
   @curated_tags %{
     "us-gaap" =>
       ~w(Revenues RevenueFromContractWithCustomerExcludingAssessedTax CostOfRevenue GrossProfit

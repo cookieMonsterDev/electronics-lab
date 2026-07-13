@@ -18,7 +18,7 @@ defmodule Equuleus.Workers.CompanySync do
   alias Equuleus.RAG
 
   # Forms worth chunking/embedding into the knowledge base — 8-Ks and other
-  # event filings aren't curated here (see docs/build-plan.md §4.2).
+  # event filings aren't curated here.
   @filing_forms ~w(10-K 10-Q)
   # Caps how much a single sync fetches/embeds — the rest catch up on the
   # next "Update data" click, since already-ingested filings are skipped.

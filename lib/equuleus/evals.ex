@@ -1,7 +1,7 @@
 defmodule Equuleus.Evals do
   @moduledoc """
-  A small grounding/tool-use eval harness (see `docs/build-plan.md` §6.4): a
-  fixed set of Q/A pairs run against a real chat backend (not `Req.Test`
+  A small grounding/tool-use eval harness: a fixed set of Q/A pairs run
+  against a real chat backend (not `Req.Test`
   stubs) to measure whether the agent grounds answers in tool data and
   cites sources, before considering any fine-tuning. Run via `mix eval` —
   this is a manual reporting tool, not a `mix test`/`mix precommit` gate,

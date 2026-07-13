@@ -3,9 +3,9 @@ defmodule Mix.Tasks.Equuleus.Eval do
 
   @moduledoc """
   Runs `Equuleus.Evals`' fixed Q/A cases against a real chat backend (not
-  `Req.Test` stubs) and prints a pass/fail report — see `docs/build-plan.md`
-  §6.4. Needs a real local embedding model (Ollama) regardless of chat
-  backend, since `Equuleus.LLM` always embeds locally.
+  `Req.Test` stubs) and prints a pass/fail report. Needs a real local
+  embedding model (Ollama) regardless of chat backend, since `Equuleus.LLM`
+  always embeds locally.
 
       mix equuleus.eval                  # anthropic backend (needs ANTHROPIC_API_KEY)
       mix equuleus.eval --backend ollama

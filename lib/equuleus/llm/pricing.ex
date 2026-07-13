@@ -7,7 +7,7 @@ defmodule Equuleus.LLM.Pricing do
   hardware, not a per-token bill, so `cost/3` returns `nil` for them.
   """
 
-  # $ per 1M tokens, verified current as of this app's Phase 5 (2026-07).
+  # $ per 1M tokens, verified current as of 2026-07.
   @prices %{
     "claude-opus-4-8" => %{input: 5.00, output: 25.00}
   }

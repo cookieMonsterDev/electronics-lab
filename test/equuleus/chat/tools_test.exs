@@ -15,7 +15,7 @@ defmodule Equuleus.Chat.ToolsTest do
     %{company: company}
   end
 
-  test "definitions/0 covers all build-plan tools with a name/description/parameters shape" do
+  test "definitions/0 covers all tools with a name/description/parameters shape" do
     names = Enum.map(Tools.definitions(), & &1.name)
 
     assert names == [

@@ -1,8 +1,8 @@
 defmodule Equuleus.SchemaTest do
   @moduledoc """
-  Smoke tests for the migrations in priv/repo/migrations: every table from
-  the data model in docs/build-plan.md exists, basic inserts succeed, and
-  the sqlite_vec chunk_embeddings virtual table performs a KNN search.
+  Smoke tests for the migrations in priv/repo/migrations: every table in
+  the data model exists, basic inserts succeed, and the sqlite_vec
+  chunk_embeddings virtual table performs a KNN search.
   """
   # SQLite's Sandbox mode doesn't isolate concurrent transactions the way
   # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.

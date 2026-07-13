@@ -3,10 +3,10 @@ defmodule Equuleus.RAG do
   The local knowledge base: chunking + embedding filings/materials into
   `chunks`/`chunk_embeddings`, and vector search over them.
 
-  This is the `ChunkAndEmbed` half of the ingestion pipeline in
-  `docs/build-plan.md` §4.2 — `Equuleus.Workers.CompanySync` handles the
-  structured-data half (profile, filings list, financial_facts); this
-  module turns each filing's HTML into embedded, retrievable text.
+  This is the chunk-and-embed half of filing ingestion —
+  `Equuleus.Workers.CompanySync` handles the structured-data half (profile,
+  filings list, financial_facts); this module turns each filing's HTML into
+  embedded, retrievable text.
   """
 
   import Ecto.Query, warn: false

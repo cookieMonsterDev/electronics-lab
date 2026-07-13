@@ -1,8 +1,7 @@
 defmodule Equuleus.Scraper do
   @moduledoc """
   Fetches a URL and extracts its readable article text, for
-  `Equuleus.Materials`' URL-based ingestion — see `docs/build-plan.md`
-  §4.4/§7 Phase 4.
+  `Equuleus.Materials`' URL-based ingestion.
 
   Checks the target host's `/robots.txt` for a blanket `Disallow` under a
   `User-agent: *` block before fetching the page (a deliberately simple

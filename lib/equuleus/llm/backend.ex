@@ -4,8 +4,7 @@ defmodule Equuleus.LLM.Backend do
   `Equuleus.LLM.Backend.Anthropic`, ...).
 
   Every backend normalizes its provider's response into the same shape so the
-  chat agent (`Equuleus.Chat.Agent`, added in a later phase) can treat backends
-  interchangeably.
+  chat agent (`Equuleus.Chat.Agent`) can treat backends interchangeably.
   """
 
   @type message :: %{role: String.t(), content: String.t()}
