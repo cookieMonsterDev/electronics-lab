@@ -22,11 +22,11 @@ Completed since the previous plan: MIT `LICENSE`, real README, fixed `docs*` git
 
 ---
 
-## Phase 1 — Foundations
+## Phase 1 — Foundations ✅ Complete
 
-Refactors that everything later depends on. No user-visible change yet.
+Refactors that everything later depends on. No user-visible change yet. All six items landed on `master` on 2026-07-13 (see Progress Log at the end of this file).
 
-### 1.1 Config resolution helper (S–M)
+### 1.1 Config resolution helper (S–M) — ✅ Done (`88cdc72`)
 
 The `Application.get_env(:equuleus, __MODULE__)` + `req_options`/`base_url`/`api_key` boilerplate is copy-pasted across `llm.ex`, `edgar.ex`, `scraper.ex`, and both LLM backends. Extract `Equuleus.Config` with a single resolution order baked in:
 
@@ -36,7 +36,7 @@ DB setting (Phase 3) → Application config → compiled default
 
 Until Phase 3 lands the DB layer is a no-op, so this is a pure refactor now and a drop-in later. Keep the `:req_options` test-injection path (`config/test.exs` uses `Req.Test` plugs) working through the helper.
 
-### 1.2 `Equuleus.Paths` + bootstrap file (M) — **new, load-bearing**
+### 1.2 `Equuleus.Paths` + bootstrap file (M) — **new, load-bearing** — ✅ Done (`f53334a`)
 
 Settings live in SQLite, but the *database path itself* can't (chicken-and-egg). Introduce a two-tier scheme:
 
@@ -48,11 +48,11 @@ Wire `application.ex`/`runtime.exs` to configure `Equuleus.Repo` from the bootst
 
 Also introduce an **`Equuleus.Persistence` supervisor** wrapping `Repo` → `Ecto.Migrator` → `Oban` → `TickerCache` as one restartable subtree. This is what makes "switch database at runtime" (4.2) a supervisor restart instead of an app relaunch.
 
-### 1.3 Supervise the agent and streaming tasks (M)
+### 1.3 Supervise the agent and streaming tasks (M) — ✅ Done (`86cdfe4`)
 
 `chat/agent.ex:46` runs the agent loop via bare `Task.start` (unsupervised, unlinked) — a crash mid-loop is silently lost and the UI hangs on "thinking"; both LLM backends do the same for streaming. Add `Equuleus.TaskSupervisor` to the tree, use `Task.Supervisor.start_child/2`, notify the LiveView on abnormal exit, and actually cancel the task when the 2-minute stream timeout fires.
 
-### 1.4 Error-handling hardening (M)
+### 1.4 Error-handling hardening (M) — ✅ Done (`86cdfe4`)
 
 Known crash points on malformed input — all worse in a desktop app where a crash means a broken window, not a 500 page:
 
@@ -61,11 +61,11 @@ Known crash points on malformed input — all worse in a desktop app where a cra
 - `agent.ex:165`: `[block] = message.content_blocks` crashes on multi-block messages → defensive match.
 - Both backends: `Jason.decode!` on provider payloads → decode defensively at the trust boundary, map to `{:llm_stream_error, ...}`. Sweep for other bang-calls on external data.
 
-### 1.5 Deduplicate LLM backends (M)
+### 1.5 Deduplicate LLM backends (M) — ✅ Done (`86cdfe4`)
 
 `drain/1`, response handling, and stream-buffer parsing are near-identical between `anthropic.ex` and `ollama.ex` → extract shared `Equuleus.LLM.SSE`/`StreamParser` helpers. Directly lowers the cost of the OpenAI/Gemini backends (3.2). Same for the `to_date/1` + batch-insert helpers duplicated across `companies.ex`, `financials.ex`, `rag.ex`.
 
-### 1.6 Strip server-deployment scaffolding (S)
+### 1.6 Strip server-deployment scaffolding (S) — ✅ Done (`098919c`)
 
 The desktop pivot makes these definitively dead, not "maybe keep":
 
@@ -273,3 +273,28 @@ Phase 8 opportunistic
 3. **M3 — user-owned data + onboarding**: 4.1 → 4.3, then Phase 5. First-run experience complete.
 4. **M4 — distributable**: Phase 6 installers; OpenAI/Gemini (rest of 3.2) and 3.4 presets round out the release.
 5. Then 7.x extensibility and 8.x quality as ongoing tracks.
+
+---
+
+## Progress Log
+
+### 2026-07-13 — Phase 1 (Foundations) complete
+
+All six Phase 1 items implemented in parallel (four isolated worktree agents), each verified independently (`mix precommit`: compile --warnings-as-errors, deps.unlock --unused, format, full test suite) before being merged into `master` one at a time, re-verifying after each merge. Final state: 200 tests passing, `mix precommit` clean.
+
+| Item | Commit | Notes |
+|---|---|---|
+| 1.6 Strip server-deployment scaffolding | `098919c` | Removed `dns_cluster`/`swoosh`/`Equuleus.Mailer`/`/dev/mailbox`; pinned `ecto_sqlite3` and `lazy_html` to `~>` constraints; trimmed dead SSL/mailer guidance comments from `runtime.exs`. |
+| 1.1 Config resolution helper | `88cdc72` | New `Equuleus.Config` (`get/3`, `fetch!/2`, `req_options/2`) replacing the duplicated `defp config` boilerplate in `llm.ex`, `edgar.ex`, `scraper.ex`, and both backends; DB-override seam left as a one-line comment for Phase 3. |
+| 1.2 `Equuleus.Paths` + bootstrap file | `f53334a` | New `Equuleus.Paths` (OS user-data dir via `:filename.basedir/2`), `Equuleus.Bootstrap` (JSON file holding `database_path` + generated `secret_key_base`), and `Equuleus.Persistence` supervisor (`Repo` → `Migrator` → `Oban` → `TickerCache`, `:rest_for_one`) replacing the individually-listed children in `application.ex`. `DATABASE_PATH` env var still honored as an override; `:test` env untouched. |
+| 1.3 Supervise agent/streaming tasks | `86cdfe4` | `Equuleus.TaskSupervisor` added to the application tree; `Chat.Agent` and both backends' `stream_chat/4` now run under `Task.Supervisor.start_child/2`; the stream timeout now calls `Task.Supervisor.terminate_child/2` instead of abandoning the task; crashes are caught and reported to the LiveView (`{:agent_error, ...}`) before re-raising. |
+| 1.4 Error-handling hardening | `86cdfe4` | `chat_live.ex` uses `Integer.parse/1` for conversation ids and citation markers (bad input → flash + redirect, not a crash); `Equuleus.LLM.backend_module/1` returns `{:error, :unknown_backend}` instead of raising; `chat/agent.ex`'s `content_blocks` match is defensive; both backends decode SSE/NDJSON payloads defensively, surfacing `{:llm_stream_error, ...}` instead of raising on malformed provider output. |
+| 1.5 Deduplicate LLM backends | `86cdfe4` | New `Equuleus.LLM.StreamParser` (shared buffer-splitting/drain/decode logic) used by both `anthropic.ex` and `ollama.ex`; new `Equuleus.EctoHelpers` (`to_date/1`, `insert_in_batches/5`) replacing duplicated code in `companies.ex`, `financials.ex`, `rag.ex`. |
+
+Landed together with items 1.3–1.5 (combined into one workstream since all three touch the same files): commit `86cdfe4`, message `refactor: supervise LLM agent tasks and harden stream/error handling`.
+
+Two merges required manual conflict resolution (both `application.ex` and, once, `llm.ex`/`runtime.exs`) — expected, since 1.2, 1.3, and 1.6 all touch `application.ex`, and 1.1/1.4 both touch `llm.ex`'s `default_model/1`. Resolved by keeping `Equuleus.Persistence` (1.2) + adding `Task.Supervisor` alongside it (1.3), rather than reintroducing the individually-listed `Oban`/`DNSCluster` children either merge had branched from.
+
+**Environment notes observed during this pass**: local Ollama has `nomic-embed-text` (matches config default) but not `qwen3` (config's default chat model) — only `qwen2.5-coder:1.5b` is pulled. No `ANTHROPIC_API_KEY` is set in this environment. Neither blocked Phase 1 (no LLM calls were needed for these refactors' tests, which use `Req.Test` plugs), but end-to-end manual testing of the chat feature will need either `ollama pull qwen3` (or an `OLLAMA_CHAT_MODEL` override to `qwen2.5-coder:1.5b`) or an Anthropic API key.
+
+**Next up**: Phase 2 (elixir-desktop shell) — needs confirming `:wx` availability in this environment before attempting 2.1, since that's a hard runtime dependency of the `desktop` hex package.
