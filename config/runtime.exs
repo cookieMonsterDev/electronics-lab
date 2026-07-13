@@ -10,6 +10,35 @@ config :equuleus, Equuleus.Repo, load_extensions: [SqliteVec.path()]
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
+# --- ui_mode (Phase 2 desktop shell — docs/improvement-plan.md 2.1/2.2) ---
+#
+# `:test` is always forced to `:web`, with no override: CI/test runners have
+# no display, and `mix test` must never touch `:wx`. `:dev` and `:prod`
+# default to `:desktop`, but honor `EQUULEUS_UI_MODE=web` (for a developer
+# without a display, or a headless smoke-test build) as well as the
+# `desktop` package's own `NO_WX` escape hatch — if either says "no window",
+# we agree and simply never start a `Desktop.Window` (see
+# `Equuleus.Application`) instead of fighting the package's own fallback.
+ui_mode =
+  cond do
+    config_env() == :test -> :web
+    System.get_env("EQUULEUS_UI_MODE") == "web" -> :web
+    System.get_env("NO_WX") in ["1", "true"] -> :web
+    true -> :desktop
+  end
+
+config :equuleus, :ui_mode, ui_mode
+
+# `:web` mode (browser dev loop, tests, headless CI) must involve zero
+# `:wx`. Force `desktop`'s own backend selection to the browser fallback
+# rather than relying solely on `NO_WX` being set upstream — merely
+# depending on `:desktop` starts its `Desktop.Env` regardless of whether we
+# ever start a `Desktop.Window`, so this is belt-and-suspenders for the
+# hard "no display touched in test" requirement.
+if ui_mode == :web do
+  config :desktop, :backend, :browser
+end
+
 # ## Using releases
 #
 # If you use `mix release`, you need to explicitly enable the server
@@ -19,12 +48,32 @@ config :equuleus, Equuleus.Repo, load_extensions: [SqliteVec.path()]
 #
 # Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
 # script that automatically sets the env var above.
-if System.get_env("PHX_SERVER") do
-  config :equuleus, EquuleusWeb.Endpoint, server: true
-end
+#
+# This whole block is skipped for `:test` — it keeps its own fixed
+# `http: [ip: {127, 0, 0, 1}, port: 4002], server: false` from
+# config/test.exs untouched.
+unless config_env() == :test do
+  if ui_mode == :desktop do
+    # elixir-desktop convention: no `mix phx.server` wrapper starts this
+    # manually in desktop mode, so the endpoint must self-start; bind to
+    # loopback only with an OS-assigned port (nothing exposed on the
+    # network — `Desktop.Window`'s `url:` callback resolves the actual
+    # port via `EquuleusWeb.Endpoint.url/0`, see `Desktop.Endpoint`).
+    config :equuleus, EquuleusWeb.Endpoint,
+      server: true,
+      http: [ip: {127, 0, 0, 1}, port: 0]
+  else
+    # `:web` mode keeps the existing fast dev loop: `mix phx.server` sets
+    # PHX_SERVER itself, and a fixed port is expected for browsing to
+    # `localhost:4000`.
+    if System.get_env("PHX_SERVER") do
+      config :equuleus, EquuleusWeb.Endpoint, server: true
+    end
 
-config :equuleus, EquuleusWeb.Endpoint,
-  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+    config :equuleus, EquuleusWeb.Endpoint,
+      http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+  end
+end
 
 # SEC's fair-access policy requires a descriptive User-Agent with a real
 # contact so they can reach you if this app's traffic ever needs throttling.
@@ -101,7 +150,7 @@ unless config_env() == :test do
   config :equuleus, EquuleusWeb.Endpoint, secret_key_base: bootstrap.secret_key_base
 end
 
-if config_env() == :prod do
+if config_env() == :prod and ui_mode != :desktop do
   host = System.get_env("PHX_HOST") || "example.com"
 
   config :equuleus, EquuleusWeb.Endpoint,

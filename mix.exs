@@ -76,6 +76,13 @@ defmodule Equuleus.MixProject do
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
       {:bandit, "~> 1.5"},
+      # Hex's last published release (1.5.3, March 2024) imports
+      # `Phoenix.HTML.sigil_e/2`/`sigil_E/2` in `Desktop.Menu`, which no
+      # longer exist in current `phoenix_html`/`phoenix_live_view` — breaks
+      # `mix compile --warnings-as-errors`. The package's own
+      # "Your first Desktop App" guide recommends tracking `master` directly
+      # for this reason; master has already dropped that import.
+      {:desktop, github: "elixir-desktop/desktop"},
       {:git_hooks, "~> 0.9.0", only: [:dev], runtime: false}
     ]
   end

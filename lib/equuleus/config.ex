@@ -35,6 +35,27 @@ defmodule Equuleus.Config do
   end
 
   @doc """
+  The desktop shell's UI mode: `:desktop` (a native `Desktop.Window` is
+  started, see `Equuleus.Application`) or `:web` (plain Bandit-served
+  Phoenix endpoint, no window — the `mix phx.server` + browser dev loop,
+  and always the case in `:test`).
+
+  Resolved in `config/runtime.exs`: forced to `:web` in `:test` with no
+  override; in `:dev`/`:prod` defaults to `:desktop`, overridable via
+  `EQUULEUS_UI_MODE=web` or the `desktop` package's own `NO_WX` env var.
+  """
+  @spec ui_mode() :: :desktop | :web
+  def ui_mode do
+    Application.fetch_env!(:equuleus, :ui_mode)
+  end
+
+  @doc "`true` when running with a native `Desktop.Window` (see `ui_mode/0`)."
+  @spec desktop?() :: boolean()
+  def desktop? do
+    ui_mode() == :desktop
+  end
+
+  @doc """
   Resolves the `Req` options a caller should use for a request made on
   behalf of `module`: an explicit `:req_options` in `opts` wins, otherwise
   falls back to `module`'s configured `:req_options` (used in tests to

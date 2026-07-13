@@ -1,5 +1,10 @@
 defmodule EquuleusWeb.Endpoint do
-  use Phoenix.Endpoint, otp_app: :equuleus
+  # `Desktop.Endpoint` wraps `Phoenix.Endpoint` and only overrides `url/0` to
+  # substitute the actual OS-assigned port when the `http:` port is
+  # configured as `0` (desktop ui_mode, see config/runtime.exs) — with a
+  # fixed port (:web ui_mode / test) it behaves exactly like a plain
+  # `Phoenix.Endpoint`, so this is safe to use unconditionally.
+  use Desktop.Endpoint, otp_app: :equuleus
 
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
@@ -51,5 +56,21 @@ defmodule EquuleusWeb.Endpoint do
   plug Plug.MethodOverride
   plug Plug.Head
   plug Plug.Session, @session_options
+
+  # Restricts requests to the app's own native WebView in desktop ui_mode
+  # (see `Desktop.Auth`'s moduledoc). A plain runtime check (not a
+  # compile-time `if`) so `EQUULEUS_UI_MODE`/`NO_WX` can still switch this
+  # off without recompiling — required for :web mode (browser dev loop,
+  # tests, headless CI) to keep working unauthenticated as it does today.
+  plug :maybe_desktop_auth
+
   plug EquuleusWeb.Router
+
+  defp maybe_desktop_auth(conn, _opts) do
+    if Equuleus.Config.desktop?() do
+      Desktop.Auth.call(conn, [])
+    else
+      conn
+    end
+  end
 end

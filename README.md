@@ -11,6 +11,15 @@ filings and materials it drew from.
 ## Prerequisites
 
 * Elixir 1.17+ and a compatible Erlang/OTP
+* `wxWidgets` support in that Erlang/OTP build (the `:wx` application) —
+  needed by [`elixir-desktop`](https://github.com/elixir-desktop/desktop) to
+  open the native window (Phase 2 of `docs/improvement-plan.md`). Already
+  satisfied by a Homebrew-installed Erlang on macOS; elsewhere, install
+  `wxWidgets` first (e.g. `brew install wxwidgets` or `apt install
+  libwxgtk3.2-dev` before building Erlang) or use an Erlang build configured
+  `--with-wx`. No display or wx at all? Set `EQUULEUS_UI_MODE=web` to run as
+  a plain browser-served app instead (this is forced automatically in
+  `mix test`/CI — see `Equuleus.Config.ui_mode/0`).
 * [`pdftotext`](https://poppler.freedesktop.org/) (part of `poppler-utils` /
   `poppler`) — required for ingesting PDF materials
   (`lib/equuleus/materials/text_extractor.ex`). Without it, PDF ingestion
@@ -55,6 +64,7 @@ Copy `.env.example` to `.env` and fill in the values below, then
 
 | Variable | Purpose | Default |
 |---|---|---|
+| `EQUULEUS_UI_MODE` | Set to `web` to force the plain browser-served endpoint instead of the native desktop window (`:dev`/`:prod` only — `:test` is always `web`, no override) | `desktop` |
 | `ANTHROPIC_API_KEY` | Enables the Anthropic chat backend | unset (Anthropic calls fail without it) |
 | `EDGAR_USER_AGENT` | User-Agent sent to SEC EDGAR, per its [fair-access policy](https://www.sec.gov/os/webmaster-faq#developers) — should identify your app and a real contact | placeholder, set this before syncing companies |
 | `SCRAPER_USER_AGENT` | User-Agent sent when fetching reading-material URLs | placeholder |
