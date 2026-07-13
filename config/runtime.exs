@@ -77,30 +77,31 @@ if config_env() == :dev do
     ]
 end
 
-if config_env() == :prod do
-  database_path =
-    System.get_env("DATABASE_PATH") ||
-      raise """
-      environment variable DATABASE_PATH is missing.
-      For example: /etc/equuleus/equuleus.db
-      """
+# The database path and the secret_key_base used to sign/encrypt local
+# session cookies are resolved via a bootstrap file in the OS-standard
+# per-user data directory (see Equuleus.Paths / Equuleus.Bootstrap) instead
+# of required env vars, in both :dev and :prod — this is what lets the app
+# run as a self-contained desktop install with no env/terminal setup. The
+# :test environment is exempt: it keeps its fixed equuleus_test.db +
+# Ecto.Adapters.SQL.Sandbox setup from config/test.exs untouched.
+#
+# DATABASE_PATH remains a supported override for the existing dev workflow
+# of a repo-local database file — e.g. a dev README can set
+# DATABASE_PATH=./equuleus_dev.db to keep the repo checkout self-contained
+# instead of using the OS user-data directory.
+unless config_env() == :test do
+  bootstrap = Equuleus.Bootstrap.load_or_create()
+
+  database_path = System.get_env("DATABASE_PATH") || bootstrap.database_path
 
   config :equuleus, Equuleus.Repo,
     database: database_path,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
-  # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs and config/test.exs but you
-  # want to use a different value for prod and you most likely don't want
-  # to check this value into version control, so we use an environment
-  # variable instead.
-  secret_key_base =
-    System.get_env("SECRET_KEY_BASE") ||
-      raise """
-      environment variable SECRET_KEY_BASE is missing.
-      You can generate one by calling: mix phx.gen.secret
-      """
+  config :equuleus, EquuleusWeb.Endpoint, secret_key_base: bootstrap.secret_key_base
+end
 
+if config_env() == :prod do
   host = System.get_env("PHX_HOST") || "example.com"
 
   config :equuleus, EquuleusWeb.Endpoint,
@@ -111,6 +112,5 @@ if config_env() == :prod do
       # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
       # for details about using IPv6 vs IPv4 and loopback vs public addresses.
       ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
-    secret_key_base: secret_key_base
+    ]
 end
