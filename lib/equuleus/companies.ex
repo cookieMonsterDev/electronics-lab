@@ -9,6 +9,7 @@ defmodule Equuleus.Companies do
   alias Equuleus.Companies.Company
   alias Equuleus.Companies.Filing
   alias Equuleus.Companies.TickerCache
+  alias Equuleus.EctoHelpers
   alias Equuleus.Repo
 
   @pubsub Equuleus.PubSub
@@ -128,8 +129,8 @@ defmodule Equuleus.Companies do
           company_id: company_id,
           accession_number: accession_number,
           form: Enum.at(recent["form"] || [], i),
-          filing_date: to_date(Enum.at(recent["filingDate"] || [], i)),
-          report_date: to_date(Enum.at(recent["reportDate"] || [], i)),
+          filing_date: EctoHelpers.to_date(Enum.at(recent["filingDate"] || [], i)),
+          report_date: EctoHelpers.to_date(Enum.at(recent["reportDate"] || [], i)),
           primary_document: primary_document,
           primary_doc_url: primary_doc_url(cik, accession_number, primary_document),
           size: Enum.at(recent["size"] || [], i),
@@ -140,28 +141,18 @@ defmodule Equuleus.Companies do
     insert_filing_rows(rows)
   end
 
-  # SQLite caps bound variables per statement at 32766; batching keeps every
-  # insert_all comfortably under that even for issuers with huge filing
-  # histories (see the same guard in Equuleus.Financials).
-  @insert_batch_size 500
-
-  defp insert_filing_rows([]), do: 0
-
   defp insert_filing_rows(rows) do
-    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
-    rows = Enum.map(rows, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
-
-    rows
-    |> Enum.chunk_every(@insert_batch_size)
-    |> Enum.reduce(0, fn batch, total ->
-      {count, _} =
+    EctoHelpers.insert_in_batches(
+      rows,
+      fn batch ->
         Repo.insert_all(Filing, batch,
           on_conflict: :nothing,
           conflict_target: [:accession_number]
         )
-
-      total + count
-    end)
+      end,
+      fn {count, _}, total -> total + count end,
+      0
+    )
   end
 
   defp primary_doc_url(_cik, _accession_number, primary_document)
@@ -178,15 +169,6 @@ defmodule Equuleus.Companies do
   defp truthy?(1), do: true
   defp truthy?(true), do: true
   defp truthy?(_other), do: false
-
-  defp to_date(nil), do: nil
-
-  defp to_date(str) do
-    case Date.from_iso8601(str) do
-      {:ok, date} -> date
-      {:error, _} -> nil
-    end
-  end
 
   @doc "Lists filings for a company, most recent first."
   def list_filings(company_id) do

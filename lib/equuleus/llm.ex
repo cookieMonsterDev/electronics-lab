@@ -20,24 +20,55 @@ defmodule Equuleus.LLM do
   @doc "The backend a new conversation defaults to when none is chosen."
   def default_backend, do: "anthropic"
 
-  @doc "Resolves a conversation's `:backend` field (a string or atom name) to its backend module."
-  def backend_module(name) when is_binary(name), do: Map.fetch!(@backends, name)
-  def backend_module(name) when is_atom(name), do: Map.fetch!(@backends, Atom.to_string(name))
+  @doc """
+  Resolves a conversation's `:backend` field (a string or atom name) to its
+  backend module, or `{:error, :unknown_backend}` if `name` isn't a
+  registered backend (e.g. a stale/tampered value, or a conversation from a
+  database that configured a backend this build doesn't have).
+  """
+  def backend_module(name) when is_binary(name) do
+    case Map.fetch(@backends, name) do
+      {:ok, module} -> {:ok, module}
+      :error -> {:error, :unknown_backend}
+    end
+  end
 
-  @doc "The backend's configured default chat model, e.g. to seed a new conversation."
+  def backend_module(name) when is_atom(name), do: backend_module(Atom.to_string(name))
+
+  @doc """
+  The backend's configured default chat model, e.g. to seed a new
+  conversation, or `nil` for an unknown backend.
+  """
   def default_model(backend) do
-    module = backend_module(backend)
-    Equuleus.Config.get(module, :default_model) || Equuleus.Config.get(module, :chat_model)
+    case backend_module(backend) do
+      {:ok, module} ->
+        Equuleus.Config.get(module, :default_model) || Equuleus.Config.get(module, :chat_model)
+
+      {:error, :unknown_backend} ->
+        nil
+    end
   end
 
-  @doc "Sends a non-streaming chat completion request through `backend`."
+  @doc """
+  Sends a non-streaming chat completion request through `backend`. Returns
+  `{:error, :unknown_backend}` (without hitting the network) if `backend`
+  isn't a registered backend name.
+  """
   def chat(backend, messages, opts \\ []) do
-    backend_module(backend).chat(messages, opts)
+    with {:ok, module} <- backend_module(backend) do
+      module.chat(messages, opts)
+    end
   end
 
-  @doc "Streams a chat completion through `backend`, sending deltas to `pid`."
+  @doc """
+  Streams a chat completion through `backend`, sending deltas to `pid`.
+  Returns `{:error, :unknown_backend}` (without hitting the network) if
+  `backend` isn't a registered backend name.
+  """
   def stream_chat(backend, messages, tools, opts, pid) do
-    backend_module(backend).stream_chat(messages, tools, opts, pid)
+    with {:ok, module} <- backend_module(backend) do
+      module.stream_chat(messages, tools, opts, pid)
+    end
   end
 
   @doc "Embeds a batch of texts via the configured embedding backend."

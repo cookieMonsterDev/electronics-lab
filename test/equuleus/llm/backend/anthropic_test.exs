@@ -143,7 +143,8 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
       Plug.Conn.send_resp(conn, 200, body)
     end)
 
-    assert {:ok, ref} = Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+    assert {:ok, ref, _task_pid} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_delta, ^ref, "Hello"}
     assert_receive {:llm_stream_delta, ^ref, " world"}
@@ -199,7 +200,7 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
 
     Req.Test.stub(Anthropic, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
 
-    assert {:ok, ref} =
+    assert {:ok, ref, _task_pid} =
              Anthropic.stream_chat([%{role: "user", content: "NVDA revenue?"}], [], [], self())
 
     assert_receive {:llm_stream_delta, ^ref, "Let me check."}
@@ -236,7 +237,7 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
       Plug.Conn.send_resp(conn, 200, body)
     end)
 
-    assert {:ok, ref} =
+    assert {:ok, ref, _task_pid} =
              Anthropic.stream_chat(
                [%{role: "user", content: "hi"}],
                [],
@@ -254,7 +255,8 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
       |> Req.Test.json(%{"error" => %{"message" => "invalid x-api-key"}})
     end)
 
-    assert {:ok, ref} = Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+    assert {:ok, ref, _task_pid} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_error, ^ref,
                     {:http_error, 401, %{"error" => %{"message" => "invalid x-api-key"}}}}
@@ -263,5 +265,46 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
   test "stream_chat/4 errors without hitting the network when the API key is missing" do
     assert {:error, :missing_api_key} =
              Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [api_key: nil], self())
+  end
+
+  test "stream_chat/4 reports a decode error instead of crashing on a malformed SSE event" do
+    body = "event: content_block_delta\ndata: {not valid json\n\n"
+
+    Req.Test.stub(Anthropic, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref, {:decode_error, _reason}}
+    refute_received {:llm_stream_end, ^ref, _response}
+  end
+
+  test "stream_chat/4 reports a decode error instead of crashing on a malformed streamed tool call" do
+    body =
+      sse([
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 0,
+           content_block: %{type: "tool_use", id: "toolu_1", name: "get_financials"}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "input_json_delta", partial_json: "{not valid json"}
+         }},
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "tool_use"}, usage: %{output_tokens: 1}}},
+        {"message_stop", %{type: "message_stop"}}
+      ])
+
+    Req.Test.stub(Anthropic, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref, {:decode_error, _reason}}
+    refute_received {:llm_stream_end, ^ref, _response}
   end
 end

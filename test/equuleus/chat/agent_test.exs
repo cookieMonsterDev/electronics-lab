@@ -151,4 +151,78 @@ defmodule Equuleus.Chat.AgentTest do
 
     assert_receive {:agent_error, ^ref, {:http_error, 500, %{"error" => "boom"}}}
   end
+
+  test "run/2 reports {:agent_error, ref, :unknown_backend} instead of crashing on a stale backend name" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    # Simulate a conversation whose backend was valid when created but has
+    # since been removed from the registry (bypassing the changeset's
+    # `validate_inclusion`, which a normal `Chat.update_conversation/2` call
+    # never would) — `Equuleus.LLM.backend_module/1` reports this as
+    # `{:error, :unknown_backend}` and the loop must forward it, not crash
+    # on `backend_tool_defs/1`'s missing function clause.
+    conversation = %{conversation | backend: "made-up"}
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:agent_error, ^ref, :unknown_backend}
+  end
+
+  test "run/2 tolerates a tool message with no content blocks instead of crashing" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    # A `:tool` message is only ever persisted with exactly one content
+    # block (see `Agent.run_tools/2`), but this builds one with none to
+    # exercise the defensive fallback in `to_backend_message/2` instead of
+    # a `[block] = message.content_blocks` crash.
+    {:ok, _tool_message} =
+      Chat.create_message(conversation.id, %{role: :tool, content_blocks: []})
+
+    body =
+      ndjson([
+        %{
+          message: %{role: "assistant", content: "ok"},
+          done: true,
+          done_reason: "stop"
+        }
+      ])
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:agent_turn_result, ^ref, 0, message, []}
+    assert_receive {:agent_done, ^ref}
+    assert message.content == "ok"
+  end
+
+  test "run/2 cancels the hung backend task and reports a timeout instead of hanging forever" do
+    Application.put_env(:equuleus, Agent, stream_timeout: 50)
+    on_exit(fn -> Application.delete_env(:equuleus, Agent) end)
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    test_pid = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      # This plug body runs inside the backend's own supervised streaming
+      # task — reporting its pid lets the test verify that pid actually
+      # gets killed once the loop's stream_timeout elapses, instead of
+      # merely that a timeout error was reported.
+      send(test_pid, {:stream_task_pid, self()})
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+
+    assert_receive {:stream_task_pid, task_pid}, 1000
+    task_monitor = Process.monitor(task_pid)
+
+    assert_receive {:agent_error, ^ref, :timeout}, 1000
+    assert_receive {:DOWN, ^task_monitor, :process, ^task_pid, _reason}, 1000
+  end
 end

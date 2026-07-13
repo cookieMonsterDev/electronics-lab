@@ -1,0 +1,29 @@
+defmodule Equuleus.LLM.StreamParserTest do
+  use ExUnit.Case, async: true
+
+  alias Equuleus.LLM.StreamParser
+
+  describe "split_buffer/2" do
+    test "splits complete units off the front, keeping the remainder unparsed" do
+      assert StreamParser.split_buffer("a\n\nb\n\nc", "\n\n") == {["a", "b"], "c"}
+    end
+
+    test "returns the whole buffer as the remainder when the separator never appears" do
+      assert StreamParser.split_buffer("still buffering", "\n\n") == {[], "still buffering"}
+    end
+
+    test "returns an empty remainder when the buffer ends exactly on a separator" do
+      assert StreamParser.split_buffer("a\n\nb\n\n", "\n\n") == {["a", "b"], ""}
+    end
+  end
+
+  describe "drain/1" do
+    test "decodes a JSON async body" do
+      assert StreamParser.drain(["{\"error\":", "\"boom\"}"]) == %{"error" => "boom"}
+    end
+
+    test "falls back to the raw concatenated string for a non-JSON body" do
+      assert StreamParser.drain(["not", " json"]) == "not json"
+    end
+  end
+end

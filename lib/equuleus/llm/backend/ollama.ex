@@ -9,6 +9,8 @@ defmodule Equuleus.LLM.Backend.Ollama do
 
   @behaviour Equuleus.LLM.Backend
 
+  alias Equuleus.LLM.StreamParser
+
   @impl true
   def chat(messages, opts \\ []) do
     body = %{model: model(opts), messages: messages, stream: false}
@@ -27,31 +29,25 @@ defmodule Equuleus.LLM.Backend.Ollama do
     req = request(opts)
     ref = make_ref()
 
-    Task.start(fn -> run_stream(req, body, pid, ref) end)
+    {:ok, task_pid} =
+      Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
+        run_stream(req, body, pid, ref)
+      end)
 
-    {:ok, ref}
+    {:ok, ref, task_pid}
   end
 
   defp run_stream(req, body, pid, ref) do
-    case Req.post(req, url: "/api/chat", json: body, into: :self) do
-      {:ok, %Req.Response{status: 200} = response} ->
-        final_state =
-          response.body
-          |> Enum.reduce(stream_state(), fn chunk, state ->
-            process_ndjson_chunk(chunk, state, pid, ref)
-          end)
-          |> flush_trailing_line(pid, ref)
-
-        send(pid, {:llm_stream_end, ref, finalize_stream(final_state)})
-
-      {:ok, %Req.Response{status: status} = response} ->
-        send(pid, {:llm_stream_error, ref, {:http_error, status, drain(response.body)}})
-
-      {:error, reason} ->
-        send(pid, {:llm_stream_error, ref, reason})
-    end
-  rescue
-    exception -> send(pid, {:llm_stream_error, ref, {:exception, exception}})
+    StreamParser.run(
+      req,
+      [url: "/api/chat", json: body],
+      pid,
+      ref,
+      stream_state(),
+      fn chunk, state -> process_ndjson_chunk(chunk, state, pid, ref) end,
+      fn state -> flush_trailing_line(state, pid, ref) end,
+      &finalize_stream/1
+    )
   end
 
   defp stream_state,
@@ -65,14 +61,8 @@ defmodule Equuleus.LLM.Backend.Ollama do
     }
 
   defp process_ndjson_chunk(chunk, state, pid, ref) do
-    {lines, rest} = split_lines(state.buffer <> chunk)
+    {lines, rest} = StreamParser.split_buffer(state.buffer <> chunk, "\n")
     Enum.reduce(lines, %{state | buffer: rest}, &apply_ndjson_line(&1, &2, pid, ref))
-  end
-
-  defp split_lines(buffer) do
-    parts = String.split(buffer, "\n")
-    {complete, [rest]} = Enum.split(parts, -1)
-    {complete, rest}
   end
 
   # The last line of a stream isn't always newline-terminated (a single
@@ -128,15 +118,6 @@ defmodule Equuleus.LLM.Backend.Ollama do
       input_tokens: state.input_tokens,
       output_tokens: state.output_tokens
     }
-  end
-
-  defp drain(async) do
-    body = Enum.reduce(async, "", fn chunk, acc -> acc <> chunk end)
-
-    case Jason.decode(body) do
-      {:ok, decoded} -> decoded
-      {:error, _} -> body
-    end
   end
 
   @impl true

@@ -237,6 +237,32 @@ defmodule EquuleusWeb.ChatLiveTest do
     refute render(view) =~ "[source:1]"
   end
 
+  test "visiting a non-numeric conversation id redirects home with a flash instead of crashing",
+       %{
+         conn: conn
+       } do
+    assert {:error, {:live_redirect, %{to: "/"}}} =
+             result = live(conn, ~p"/conversations/not-a-number")
+
+    assert {:ok, _view, html} = follow_redirect(result, conn)
+    assert html =~ "could not be found"
+  end
+
+  test "the backend picker rejects an unrecognized backend value instead of crashing", %{
+    conn: conn
+  } do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "anthropic"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("#backend-form")
+    |> render_change(%{"backend" => "made-up"})
+
+    assert render(view) =~ "Unknown backend"
+    assert Chat.get_conversation!(conversation.id).backend == "anthropic"
+  end
+
   test "loading an existing conversation renders its message history", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{title: "NVDA chat"})
     {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hi there"})

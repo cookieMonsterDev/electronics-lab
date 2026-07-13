@@ -23,13 +23,19 @@ defmodule Equuleus.LLM.Backend do
   @callback chat(messages :: [message()], opts :: keyword()) ::
               {:ok, chat_response()} | {:error, term()}
 
-  @doc "Stream a chat completion, sending deltas to `pid`."
+  @doc """
+  Stream a chat completion, sending deltas to `pid`. Returns `{:ok, ref,
+  task_pid}` — `ref` tags every `:llm_stream_*` message sent to `pid`
+  during this stream, `task_pid` is the supervised task actually running
+  the request, so a caller that gives up on the stream (e.g. a timeout)
+  can cancel it via `Task.Supervisor.terminate_child/2`.
+  """
   @callback stream_chat(
               messages :: [message()],
               tools :: [map()],
               opts :: keyword(),
               pid :: pid()
-            ) :: {:ok, reference()} | {:error, term()}
+            ) :: {:ok, reference(), pid()} | {:error, term()}
 
   @doc "Embed a batch of texts, returning one vector per input in the same order."
   @callback embed(texts :: [String.t()], opts :: keyword()) ::

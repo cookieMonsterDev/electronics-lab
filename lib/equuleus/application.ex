@@ -11,6 +11,7 @@ defmodule Equuleus.Application do
       EquuleusWeb.Telemetry,
       {Phoenix.PubSub, name: Equuleus.PubSub},
       Equuleus.Persistence,
+      {Task.Supervisor, name: Equuleus.TaskSupervisor},
       Equuleus.Edgar.RateLimiter,
       # Start a worker by calling: Equuleus.Worker.start_link(arg)
       # {Equuleus.Worker, arg},

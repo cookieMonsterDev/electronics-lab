@@ -84,7 +84,8 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
       Plug.Conn.send_resp(conn, 200, ndjson)
     end)
 
-    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+    assert {:ok, ref, _task_pid} =
+             Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_delta, ^ref, "Hello"}
     assert_receive {:llm_stream_delta, ^ref, " world"}
@@ -122,7 +123,8 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
 
     Req.Test.stub(Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, ndjson) end)
 
-    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+    assert {:ok, ref, _task_pid} =
+             Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_end, ^ref, response}
     assert response.stop_reason == :tool_use
@@ -138,8 +140,32 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
       conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "model not found"})
     end)
 
-    assert {:ok, ref} = Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+    assert {:ok, ref, _task_pid} =
+             Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_error, ^ref, {:http_error, 500, %{"error" => "model not found"}}}
+  end
+
+  test "stream_chat/4 skips a malformed NDJSON line instead of crashing the stream" do
+    ndjson =
+      Enum.join(
+        [
+          "{not valid json",
+          Jason.encode!(%{
+            message: %{role: "assistant", content: "still works"},
+            done: true,
+            done_reason: "stop"
+          })
+        ],
+        "\n"
+      )
+
+    Req.Test.stub(Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, ndjson) end)
+
+    assert {:ok, ref, _task_pid} =
+             Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.content == "still works"
   end
 end

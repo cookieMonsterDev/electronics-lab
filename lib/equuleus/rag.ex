@@ -11,6 +11,7 @@ defmodule Equuleus.RAG do
 
   import Ecto.Query, warn: false
 
+  alias Equuleus.EctoHelpers
   alias Equuleus.LLM
   alias Equuleus.RAG.Chunk
   alias Equuleus.RAG.Chunker
@@ -18,10 +19,6 @@ defmodule Equuleus.RAG do
   alias Equuleus.RAG.FilingExtractor
   alias Equuleus.Repo
 
-  # SQLite caps bound variables per statement at 32766 (see the same guard
-  # in Equuleus.Financials/Equuleus.Companies); a single filing can produce
-  # thousands of chunks, so batch the bulk insert.
-  @insert_batch_size 500
   # Keeps a single embedding request payload reasonably sized.
   @embed_batch_size 32
 
@@ -140,8 +137,6 @@ defmodule Equuleus.RAG do
   end
 
   defp insert_chunks(document_id, chunks) do
-    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
-
     rows =
       Enum.map(chunks, fn chunk ->
         %{
@@ -149,20 +144,21 @@ defmodule Equuleus.RAG do
           position: chunk.position,
           text: chunk.text,
           token_count: chunk.token_count,
-          metadata: chunk.metadata,
-          inserted_at: now,
-          updated_at: now
+          metadata: chunk.metadata
         }
       end)
 
-    rows
-    |> Enum.chunk_every(@insert_batch_size)
-    |> Enum.each(fn batch ->
-      Repo.insert_all(Chunk, batch,
-        on_conflict: :nothing,
-        conflict_target: [:document_id, :position]
-      )
-    end)
+    EctoHelpers.insert_in_batches(
+      rows,
+      fn batch ->
+        Repo.insert_all(Chunk, batch,
+          on_conflict: :nothing,
+          conflict_target: [:document_id, :position]
+        )
+      end,
+      fn _result, acc -> acc end,
+      :ok
+    )
 
     Chunk
     |> where([c], c.document_id == ^document_id)

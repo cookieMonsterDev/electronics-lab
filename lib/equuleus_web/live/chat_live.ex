@@ -26,31 +26,9 @@ defmodule EquuleusWeb.ChatLive do
 
   @impl true
   def handle_params(%{"id" => id}, _uri, socket) do
-    id = String.to_integer(id)
-
-    case socket.assigns.conversation do
-      %{id: ^id} ->
-        # Already loaded (e.g. we just created this conversation and patched
-        # to its URL) — avoid resetting the stream and losing in-flight state.
-        {:noreply, assign(socket, conversations: Chat.list_conversations())}
-
-      _ ->
-        conversation = Chat.get_conversation!(id)
-        messages = Chat.list_messages(conversation.id)
-
-        {:noreply,
-         socket
-         |> assign(
-           conversation: conversation,
-           conversations: Chat.list_conversations(),
-           streaming: false,
-           agent_ref: nil,
-           turn_texts: %{},
-           token_usage: token_usage(messages),
-           citations: collect_citations(messages),
-           page_title: conversation.title || "Chat"
-         )
-         |> stream(:messages, messages, reset: true)}
+    case Integer.parse(id) do
+      {id, ""} -> load_conversation(socket, id)
+      _ -> conversation_not_found(socket)
     end
   end
 
@@ -68,6 +46,38 @@ defmodule EquuleusWeb.ChatLive do
        page_title: "Chat"
      )
      |> stream(:messages, [], reset: true)}
+  end
+
+  defp load_conversation(%{assigns: %{conversation: %{id: id}}} = socket, id) do
+    # Already loaded (e.g. we just created this conversation and patched to
+    # its URL) — avoid resetting the stream and losing in-flight state.
+    {:noreply, assign(socket, conversations: Chat.list_conversations())}
+  end
+
+  defp load_conversation(socket, id) do
+    conversation = Chat.get_conversation!(id)
+    messages = Chat.list_messages(conversation.id)
+
+    {:noreply,
+     socket
+     |> assign(
+       conversation: conversation,
+       conversations: Chat.list_conversations(),
+       streaming: false,
+       agent_ref: nil,
+       turn_texts: %{},
+       token_usage: token_usage(messages),
+       citations: collect_citations(messages),
+       page_title: conversation.title || "Chat"
+     )
+     |> stream(:messages, messages, reset: true)}
+  end
+
+  defp conversation_not_found(socket) do
+    {:noreply,
+     socket
+     |> put_flash(:error, "That conversation could not be found.")
+     |> push_navigate(to: ~p"/")}
   end
 
   @impl true
@@ -109,15 +119,23 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   def handle_event("change_backend", %{"backend" => backend}, socket) do
-    conversation = socket.assigns.conversation
+    # The picker only ever renders `LLM.backend_names()` as options, but
+    # `phx-value`s are attacker-controlled input as far as the server is
+    # concerned — an unrecognized name would otherwise make
+    # `LLM.default_model/1` return `nil` and blow up the changeset match.
+    if backend in LLM.backend_names() do
+      conversation = socket.assigns.conversation
 
-    {:ok, conversation} =
-      Chat.update_conversation(conversation, %{
-        backend: backend,
-        model: LLM.default_model(backend)
-      })
+      {:ok, conversation} =
+        Chat.update_conversation(conversation, %{
+          backend: backend,
+          model: LLM.default_model(backend)
+        })
 
-    {:noreply, assign(socket, conversation: conversation)}
+      {:noreply, assign(socket, conversation: conversation)}
+    else
+      {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
+    end
   end
 
   def handle_event("delete_conversation", %{"id" => id}, socket) do
@@ -297,7 +315,7 @@ defmodule EquuleusWeb.ChatLive do
   # names what it's pointing at instead of showing the raw marker).
   defp linkify_citations(text, citations) do
     Regex.replace(@citation_pattern, text, fn full, n_str ->
-      case Map.get(citations, String.to_integer(n_str)) do
+      case citation_lookup(citations, n_str) do
         %{url: url, title: title} when is_binary(url) and url != "" ->
           "[#{n_str}](#{url} \"#{markdown_safe(title)}\")"
 
@@ -308,6 +326,16 @@ defmodule EquuleusWeb.ChatLive do
           full
       end
     end)
+  end
+
+  # The regex only ever captures digits, so this can't actually fail today,
+  # but parsing defensively rather than with `String.to_integer/1` keeps it
+  # that way even if the pattern above changes later.
+  defp citation_lookup(citations, n_str) do
+    case Integer.parse(n_str) do
+      {n, ""} -> Map.get(citations, n)
+      _ -> nil
+    end
   end
 
   defp markdown_safe(text), do: String.replace(text || "", ["\"", "[", "]", "(", ")"], "")

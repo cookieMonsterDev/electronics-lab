@@ -39,29 +39,54 @@ defmodule Equuleus.Chat.Agent do
   buy or sell — say so if asked to make one.
   """
 
-  @doc "Starts the agent loop for `conversation` in a detached task, returning `{:ok, ref}` immediately."
+  @doc "Starts the agent loop for `conversation` in a supervised task, returning `{:ok, ref}` immediately."
   def run(conversation, pid) do
     ref = make_ref()
 
-    Task.start(fn -> loop(conversation, ref, pid, 0) end)
+    {:ok, _task_pid} =
+      Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
+        run_loop(conversation, ref, pid)
+      end)
 
     {:ok, ref}
   end
 
+  # `Task.Supervisor.start_child/2` is deliberately unlinked from the
+  # caller (a LiveView crashing every time the agent does would be worse
+  # than the bug it's supervising against), so without this rescue an
+  # unhandled exception here would vanish silently and leave the UI stuck
+  # on "thinking" forever instead of surfacing an error.
+  defp run_loop(conversation, ref, pid) do
+    loop(conversation, ref, pid, 0)
+  rescue
+    exception ->
+      send(pid, {:agent_error, ref, {:exception, exception}})
+      reraise exception, __STACKTRACE__
+  end
+
   defp loop(conversation, ref, pid, iteration) when iteration < @max_iterations do
-    messages = build_messages(conversation)
-    tools = backend_tool_defs(conversation.backend)
-    opts = [model: conversation.model, system: system_prompt(conversation)]
+    # `backend_tool_defs/1` and `to_backend_message/2` below only match the
+    # known backend names — a conversation created against a backend this
+    # build no longer registers (a stale row after a backend is removed,
+    # say) would otherwise blow up on a FunctionClauseError instead of the
+    # `{:error, :unknown_backend}` `LLM.backend_module/1` already reports.
+    with {:ok, _module} <- LLM.backend_module(conversation.backend) do
+      messages = build_messages(conversation)
+      tools = backend_tool_defs(conversation.backend)
+      opts = [model: conversation.model, system: system_prompt(conversation)]
 
-    case LLM.stream_chat(conversation.backend, messages, tools, opts, self()) do
-      {:ok, stream_ref} ->
-        case await_stream(stream_ref, ref, iteration, pid) do
-          {:ok, response} -> handle_turn(conversation, response, ref, pid, iteration)
-          {:error, reason} -> send(pid, {:agent_error, ref, reason})
-        end
+      case LLM.stream_chat(conversation.backend, messages, tools, opts, self()) do
+        {:ok, stream_ref, task_pid} ->
+          case await_stream(stream_ref, task_pid, ref, iteration, pid) do
+            {:ok, response} -> handle_turn(conversation, response, ref, pid, iteration)
+            {:error, reason} -> send(pid, {:agent_error, ref, reason})
+          end
 
-      {:error, reason} ->
-        send(pid, {:agent_error, ref, reason})
+        {:error, reason} ->
+          send(pid, {:agent_error, ref, reason})
+      end
+    else
+      {:error, reason} -> send(pid, {:agent_error, ref, reason})
     end
   end
 
@@ -69,11 +94,11 @@ defmodule Equuleus.Chat.Agent do
     send(pid, {:agent_error, ref, :max_iterations_reached})
   end
 
-  defp await_stream(stream_ref, ref, iteration, pid) do
+  defp await_stream(stream_ref, task_pid, ref, iteration, pid) do
     receive do
       {:llm_stream_delta, ^stream_ref, text} ->
         send(pid, {:agent_turn_delta, ref, iteration, text})
-        await_stream(stream_ref, ref, iteration, pid)
+        await_stream(stream_ref, task_pid, ref, iteration, pid)
 
       {:llm_stream_end, ^stream_ref, response} ->
         {:ok, response}
@@ -81,9 +106,18 @@ defmodule Equuleus.Chat.Agent do
       {:llm_stream_error, ^stream_ref, reason} ->
         {:error, reason}
     after
-      @stream_timeout -> {:error, :timeout}
+      stream_timeout() ->
+        # The backend's own task is still running the HTTP request (or
+        # stuck waiting on one) — abandoning it here without cancelling
+        # would leak it and let it keep sending stream messages nobody's
+        # listening for anymore.
+        Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, task_pid)
+        {:error, :timeout}
     end
   end
+
+  defp stream_timeout,
+    do: Application.get_env(:equuleus, __MODULE__, [])[:stream_timeout] || @stream_timeout
 
   defp handle_turn(conversation, %{stop_reason: :tool_use} = response, ref, pid, iteration) do
     {:ok, message} = persist_assistant_turn(conversation, response)
@@ -162,7 +196,7 @@ defmodule Equuleus.Chat.Agent do
   end
 
   defp to_backend_message(%{role: :tool} = message, "anthropic") do
-    [block] = message.content_blocks
+    block = tool_result_block(message)
 
     %{
       role: "user",
@@ -173,9 +207,15 @@ defmodule Equuleus.Chat.Agent do
   end
 
   defp to_backend_message(%{role: :tool} = message, "ollama") do
-    [block] = message.content_blocks
-    %{role: "tool", content: block["content"]}
+    %{role: "tool", content: tool_result_block(message)["content"]}
   end
+
+  # A tool-result message is only ever persisted with exactly one block
+  # (see `run_tools/2`), but a `[block] = message.content_blocks` match
+  # would crash the whole turn on a message that somehow has zero or
+  # several — fall back to the first block, or an empty one, instead.
+  defp tool_result_block(%{content_blocks: [block | _]}), do: block
+  defp tool_result_block(_message), do: %{}
 
   defp text_block(nil), do: nil
   defp text_block(""), do: nil

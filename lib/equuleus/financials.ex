@@ -8,6 +8,7 @@ defmodule Equuleus.Financials do
 
   import Ecto.Query, warn: false
 
+  alias Equuleus.EctoHelpers
   alias Equuleus.Financials.Fact
   alias Equuleus.Repo
 
@@ -48,22 +49,11 @@ defmodule Equuleus.Financials do
 
   def sync_facts(_company_id, _payload), do: {:ok, 0}
 
-  # SQLite caps bound variables per statement at 32766. Each fact row binds
-  # 15 columns, so batching keeps every insert_all comfortably under that
-  # even for issuers with hundreds of periods across the curated tags.
-  @insert_batch_size 500
-
-  defp insert_facts([]), do: {:ok, 0}
-
   defp insert_facts(rows) do
-    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
-    rows = Enum.map(rows, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
-
     count =
-      rows
-      |> Enum.chunk_every(@insert_batch_size)
-      |> Enum.reduce(0, fn batch, total ->
-        {count, _} =
+      EctoHelpers.insert_in_batches(
+        rows,
+        fn batch ->
           Repo.insert_all(Fact, batch,
             on_conflict: :nothing,
             conflict_target: [
@@ -76,9 +66,10 @@ defmodule Equuleus.Financials do
               :accession_number
             ]
           )
-
-        total + count
-      end)
+        end,
+        fn {count, _}, total -> total + count end,
+        0
+      )
 
     {:ok, count}
   end
@@ -90,12 +81,12 @@ defmodule Equuleus.Financials do
       tag: tag,
       unit: unit,
       value: to_decimal(obs["val"]),
-      start_date: to_date(obs["start"]),
-      end_date: to_date(obs["end"]),
+      start_date: EctoHelpers.to_date(obs["start"]),
+      end_date: EctoHelpers.to_date(obs["end"]),
       fiscal_year: obs["fy"],
       fiscal_period: obs["fp"],
       form: obs["form"],
-      filed_date: to_date(obs["filed"]),
+      filed_date: EctoHelpers.to_date(obs["filed"]),
       accession_number: obs["accn"],
       frame: obs["frame"]
     }
@@ -104,15 +95,6 @@ defmodule Equuleus.Financials do
   defp to_decimal(val) when is_integer(val), do: Decimal.new(val)
   defp to_decimal(val) when is_float(val), do: Decimal.from_float(val)
   defp to_decimal(_val), do: nil
-
-  defp to_date(nil), do: nil
-
-  defp to_date(str) do
-    case Date.from_iso8601(str) do
-      {:ok, date} -> date
-      {:error, _} -> nil
-    end
-  end
 
   @doc "Lists facts for a company, most recent period first, optionally filtered by `:tag`."
   def list_facts(company_id, opts \\ []) do

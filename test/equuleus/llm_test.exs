@@ -31,9 +31,25 @@ defmodule Equuleus.LLMTest do
   end
 
   test "backend_module/1 resolves both string and atom conversation backend names" do
-    assert LLM.backend_module("anthropic") == Equuleus.LLM.Backend.Anthropic
-    assert LLM.backend_module("ollama") == Equuleus.LLM.Backend.Ollama
-    assert LLM.backend_module(:anthropic) == Equuleus.LLM.Backend.Anthropic
+    assert LLM.backend_module("anthropic") == {:ok, Equuleus.LLM.Backend.Anthropic}
+    assert LLM.backend_module("ollama") == {:ok, Equuleus.LLM.Backend.Ollama}
+    assert LLM.backend_module(:anthropic) == {:ok, Equuleus.LLM.Backend.Anthropic}
+  end
+
+  test "backend_module/1 returns an error tuple for an unregistered backend name instead of raising" do
+    assert LLM.backend_module("made-up") == {:error, :unknown_backend}
+    assert LLM.backend_module(:made_up) == {:error, :unknown_backend}
+  end
+
+  test "default_model/1 returns nil for an unknown backend instead of raising" do
+    assert LLM.default_model("made-up") == nil
+  end
+
+  test "chat/3 and stream_chat/5 return an error tuple for an unknown backend without hitting the network" do
+    assert {:error, :unknown_backend} = LLM.chat("made-up", [%{role: "user", content: "hi"}])
+
+    assert {:error, :unknown_backend} =
+             LLM.stream_chat("made-up", [%{role: "user", content: "hi"}], [], [], self())
   end
 
   test "backend_names/0 lists the supported conversation backends" do
@@ -65,7 +81,7 @@ defmodule Equuleus.LLMTest do
       )
     end)
 
-    assert {:ok, ref} =
+    assert {:ok, ref, _task_pid} =
              LLM.stream_chat("ollama", [%{role: "user", content: "hi"}], [], [], self())
 
     assert_receive {:llm_stream_end, ^ref, %{content: "hi"}}
