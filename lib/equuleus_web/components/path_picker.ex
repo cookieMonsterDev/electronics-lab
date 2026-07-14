@@ -97,7 +97,13 @@ defmodule EquuleusWeb.Components.PathPicker do
     ~H"""
     <div id={@id} class="flex flex-col gap-1">
       <label :if={@label} for={@id <> "-input"} class="label">{@label}</label>
-      <form phx-change="change" phx-submit="choose" phx-target={@myself} class="flex gap-2">
+      <form
+        id={@id <> "-form"}
+        phx-change="change"
+        phx-submit="choose"
+        phx-target={@myself}
+        class="flex gap-2"
+      >
         <input
           type="text"
           id={@id <> "-input"}

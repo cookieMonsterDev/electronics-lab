@@ -3,12 +3,19 @@ defmodule EquuleusWeb.SettingsLive do
 
   alias Equuleus.Chat
   alias Equuleus.Config
+  alias Equuleus.Database
+  alias Equuleus.Desktop.Dialog
   alias Equuleus.LLM
   alias Equuleus.RAG
   alias Equuleus.Settings
+  alias EquuleusWeb.Components.PathPicker
 
   @impl true
   def mount(_params, _session, socket) do
+    # The Data & Storage section reacts to database switches (its own and
+    # any future ones) via the `Equuleus.Database` PubSub contract.
+    if connected?(socket), do: Database.subscribe()
+
     {:ok,
      socket
      |> assign(page_title: "Settings")
@@ -17,7 +24,17 @@ defmodule EquuleusWeb.SettingsLive do
      |> assign_providers()
      |> assign_backend_pickers()
      |> assign_edgar_settings()
-     |> assign_prompt_presets()}
+     |> assign_prompt_presets()
+     |> assign_data_storage()}
+  end
+
+  defp assign_data_storage(socket) do
+    assign(socket,
+      desktop?: Config.desktop?(),
+      current_database_path: Database.current_path(),
+      pending_db_migration: nil,
+      pending_db_reembed: nil
+    )
   end
 
   defp assign_providers(socket) do
@@ -195,6 +212,91 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign_prompt_presets(socket)}
   end
 
+  # --- Data & Storage: database file --------------------------------------
+
+  # Desktop mode: native dialogs. Web mode uses the `PathPicker`
+  # LiveComponents below, which arrive as `{:path_selected, id, path}`
+  # messages in `handle_info/2`.
+  def handle_event("create_database", _params, socket) do
+    case Dialog.save_file(
+           title: "Create new database",
+           extensions: [{"SQLite database", "*.db"}],
+           default_path: socket.assigns.current_database_path
+         ) do
+      {:ok, path} -> do_create_database(path, socket)
+      :cancelled -> {:noreply, socket}
+      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
+    end
+  end
+
+  def handle_event("open_database", _params, socket) do
+    case Dialog.open_file(
+           title: "Open existing database",
+           extensions: [{"SQLite database", "*.db"}],
+           default_path: socket.assigns.current_database_path
+         ) do
+      {:ok, path} -> do_open_database(path, socket)
+      :cancelled -> {:noreply, socket}
+      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
+    end
+  end
+
+  def handle_event("reveal_database", _params, socket) do
+    case Database.reveal_in_file_manager(socket.assigns.current_database_path) do
+      :ok ->
+        {:noreply, socket}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't reveal the database file.")}
+    end
+  end
+
+  def handle_event("confirm_db_migration", _params, socket) do
+    case socket.assigns.pending_db_migration do
+      nil ->
+        {:noreply, socket}
+
+      %{path: path} ->
+        socket = assign(socket, pending_db_migration: nil)
+
+        case Database.backup_for_migration(path) do
+          {:ok, _backup} ->
+            {:noreply, commit_database_switch(socket, path)}
+
+          {:error, reason} ->
+            {:noreply,
+             put_flash(
+               socket,
+               :error,
+               "Couldn't back up the database before upgrading: #{inspect(reason)}"
+             )}
+        end
+    end
+  end
+
+  def handle_event("cancel_db_migration", _params, socket) do
+    {:noreply, assign(socket, pending_db_migration: nil)}
+  end
+
+  def handle_event("confirm_db_reembed", _params, socket) do
+    case socket.assigns.pending_db_reembed do
+      nil ->
+        {:noreply, socket}
+
+      %{backend: backend, model: model, dimension: dimension} ->
+        RAG.switch_embedding_dimension(backend, model, dimension)
+
+        {:noreply,
+         socket
+         |> assign(pending_db_reembed: nil)
+         |> put_flash(:info, "Re-embedding queued to match the current embedding backend.")}
+    end
+  end
+
+  def handle_event("cancel_db_reembed", _params, socket) do
+    {:noreply, assign(socket, pending_db_reembed: nil)}
+  end
+
   # Switching the embedding backend can silently corrupt vector search if
   # the new backend's embed model has a different vector dimension than
   # what `chunk_embeddings` is currently sized for (e.g. Ollama's
@@ -235,6 +337,131 @@ defmodule EquuleusWeb.SettingsLive do
     |> assign(embed_backend: backend, pending_embed_switch: nil)
     |> put_flash(:info, "Switched the active embedding backend to #{backend}.")
   end
+
+  # --- Data & Storage: helpers --------------------------------------------
+
+  @impl true
+  def handle_info({:path_selected, "create-database-picker", path}, socket) do
+    do_create_database(path, socket)
+  end
+
+  def handle_info({:path_selected, "open-database-picker", path}, socket) do
+    do_open_database(path, socket)
+  end
+
+  # The `Equuleus.Database` broadcast contract: fired after any successful
+  # switch (this LiveView's own, or a future onboarding/menu switch). We
+  # re-read the active path and, since we may now be sitting on a foreign
+  # database, check whether its committed embedding dimension conflicts with
+  # the active embedding backend and offer a re-embed if so.
+  def handle_info({:database_switched, path}, socket) do
+    {:noreply,
+     socket
+     |> assign(current_database_path: path)
+     |> check_embedding_conflict()}
+  end
+
+  defp do_create_database(path, socket) do
+    case Database.create_new(path) do
+      :ok ->
+        # The `:database_switched` broadcast updates `current_database_path`.
+        {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
+
+      {:error, {:restart_failed, _reason}} ->
+        {:noreply, put_flash(socket, :error, restart_failed_message(path))}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't create the database: #{inspect(reason)}.")}
+    end
+  end
+
+  defp do_open_database(path, socket) do
+    case Database.validate_candidate(path) do
+      {:ok, %{pending_migrations: []}} ->
+        {:noreply, commit_database_switch(socket, path)}
+
+      {:ok, %{pending_migrations: pending}} ->
+        {:noreply, assign(socket, pending_db_migration: %{path: path, count: length(pending)})}
+
+      {:error, reason} ->
+        {:noreply,
+         put_flash(socket, :error, "Can't open that database: #{describe_db_error(reason)}.")}
+    end
+  end
+
+  defp commit_database_switch(socket, path) do
+    case Database.switch_to(path) do
+      :ok ->
+        # `current_database_path` + the embedding-conflict check happen when
+        # the `:database_switched` broadcast comes back to `handle_info/2`.
+        put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
+
+      {:error, {:restart_failed, _reason}} ->
+        put_flash(socket, :error, restart_failed_message(path))
+    end
+  end
+
+  # After landing on a (possibly foreign) database, reuse the same
+  # probe-and-compare logic the embedding-backend picker uses
+  # (`Equuleus.RAG.probe_embedding_dimension/2` +
+  # `compare_embedding_dimension/1`) to detect a dimension conflict between
+  # the database's committed embeddings and the active embedding backend,
+  # and offer the existing re-embed flow. Skipped entirely when the database
+  # has no embedded chunks to conflict (e.g. a freshly created one).
+  defp check_embedding_conflict(socket) do
+    if RAG.chunk_count() > 0 and not is_nil(RAG.committed_embedding()) do
+      backend = LLM.embed_backend_name()
+
+      case RAG.probe_embedding_dimension(backend) do
+        {:ok, dimension} ->
+          case RAG.compare_embedding_dimension(dimension) do
+            :ok ->
+              socket
+
+            {:needs_reembed, info} ->
+              {:ok, module} = LLM.backend_module(backend)
+              model = Config.get(module, :embed_model)
+
+              assign(socket,
+                pending_db_reembed: %{
+                  backend: backend,
+                  model: model,
+                  dimension: dimension,
+                  info: info
+                }
+              )
+          end
+
+        {:error, reason} ->
+          put_flash(
+            socket,
+            :error,
+            "Switched database, but couldn't verify its embedding dimension (#{inspect(reason)}). " <>
+              "Vector search may be inconsistent until you re-embed."
+          )
+      end
+    else
+      socket
+    end
+  end
+
+  defp dialog_error(socket, reason) do
+    put_flash(socket, :error, "Couldn't open the file dialog: #{inspect(reason)}.")
+  end
+
+  defp restart_failed_message(path) do
+    "Couldn't finish switching automatically. Please restart the app to load #{Path.basename(path)}."
+  end
+
+  defp describe_db_error(:not_sqlite), do: "it isn't a SQLite database file"
+  defp describe_db_error(:unreadable), do: "the file couldn't be read"
+  defp describe_db_error(:integrity_check_failed), do: "it failed SQLite's integrity check"
+  defp describe_db_error({:cannot_open, _reason}), do: "SQLite couldn't open it"
+
+  defp describe_db_error({:missing_tables, tables}),
+    do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
+
+  defp describe_db_error(other), do: inspect(other)
 
   defp save_provider_field(_module, _field, nil), do: :ok
   defp save_provider_field(_module, _field, ""), do: :ok
@@ -468,6 +695,64 @@ defmodule EquuleusWeb.SettingsLive do
       </section>
 
       <section class="mb-8">
+        <h2 class="text-base font-semibold mb-1">Data & Storage</h2>
+        <p class="text-sm text-base-content/70 mb-4">
+          Your data lives in a SQLite database file on this machine. Create a new one, or open an
+          existing database to switch to it.
+        </p>
+
+        <div id="database-settings" class="rounded-box border border-base-200 bg-base-100 p-4">
+          <h3 class="font-semibold mb-2">Database</h3>
+
+          <div class="mb-3 text-sm">
+            <span class="text-base-content/70">Current database file:</span>
+            <code id="current-database-path" class="ml-1 break-all">{@current_database_path}</code>
+          </div>
+
+          <div :if={@desktop?} class="flex flex-wrap gap-2">
+            <.button id="create-database-button" phx-click="create_database">
+              Create new database…
+            </.button>
+            <button
+              id="open-database-button"
+              type="button"
+              class="btn btn-sm"
+              phx-click="open_database"
+            >
+              Open existing database…
+            </button>
+            <button
+              id="reveal-database-button"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              phx-click="reveal_database"
+            >
+              <.icon name="hero-folder-open" class="size-4" /> Reveal in file manager
+            </button>
+          </div>
+
+          <div :if={!@desktop?} class="space-y-3">
+            <.live_component
+              module={PathPicker}
+              id="create-database-picker"
+              label="Create new database (full path, .db)"
+              placeholder={@current_database_path}
+              button_label="Create & switch"
+            />
+            <.live_component
+              module={PathPicker}
+              id="open-database-picker"
+              label="Open existing database (full path)"
+              placeholder={@current_database_path}
+              button_label="Open & switch"
+            />
+          </div>
+        </div>
+        <!-- A later Materials subsection (Phase 4.3) slots in here as its own
+             sibling block, without touching the Database block above. -->
+      </section>
+
+      <section class="mb-8">
         <h2 class="text-base font-semibold mb-1">SEC EDGAR</h2>
         <p class="text-sm text-base-content/70 mb-4">
           SEC's fair-access policy requires a descriptive user agent (app name + a real contact)
@@ -652,6 +937,61 @@ defmodule EquuleusWeb.SettingsLive do
           phx-click="cancel_embed_backend_switch"
           aria-label="Close"
         ></button>
+      </dialog>
+
+      <dialog id="db-migration-modal" class="modal" open={!!@pending_db_migration}>
+        <div class="modal-box">
+          <h3 class="text-lg font-semibold">Upgrade required</h3>
+          <p :if={@pending_db_migration} class="py-2 text-sm">
+            This database has <span class="font-semibold">{@pending_db_migration.count}</span>
+            pending migration(s) and will be upgraded to the current schema. A backup copy will be
+            made next to it first, so nothing is lost if the upgrade goes wrong.
+          </p>
+
+          <div class="modal-action">
+            <button
+              id="cancel-db-migration"
+              type="button"
+              class="btn btn-sm"
+              phx-click="cancel_db_migration"
+            >
+              Cancel
+            </button>
+            <.button id="confirm-db-migration" variant="primary" phx-click="confirm_db_migration">
+              Back up and upgrade
+            </.button>
+          </div>
+        </div>
+        <button class="modal-backdrop" phx-click="cancel_db_migration" aria-label="Close"></button>
+      </dialog>
+
+      <dialog id="db-reembed-modal" class="modal" open={!!@pending_db_reembed}>
+        <div class="modal-box">
+          <h3 class="text-lg font-semibold">Re-embedding required</h3>
+          <p :if={@pending_db_reembed} class="py-2 text-sm">
+            This database's embeddings were created at
+            <span class="font-semibold">{@pending_db_reembed.info.old_dimension}</span>
+            dimensions, but the active embedding backend
+            (<span class="font-semibold capitalize">{@pending_db_reembed.backend}</span>) produces <span class="font-semibold">{@pending_db_reembed.info.new_dimension}</span>-dimension
+            vectors. <span class="font-semibold">{@pending_db_reembed.info.chunk_count}</span>
+            existing chunk(s) must be re-embedded before vector search works again.
+          </p>
+
+          <div class="modal-action">
+            <button
+              id="cancel-db-reembed"
+              type="button"
+              class="btn btn-sm"
+              phx-click="cancel_db_reembed"
+            >
+              Not now
+            </button>
+            <.button id="confirm-db-reembed" variant="primary" phx-click="confirm_db_reembed">
+              Re-embed now
+            </.button>
+          </div>
+        </div>
+        <button class="modal-backdrop" phx-click="cancel_db_reembed" aria-label="Close"></button>
       </dialog>
     </Layouts.app>
     """

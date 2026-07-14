@@ -41,6 +41,22 @@ defmodule Equuleus.Bootstrap do
     end
   end
 
+  @doc """
+  Updates the persisted `database_path` while preserving the existing
+  `secret_key_base` (generating one if the file didn't exist yet), then
+  writes the file back. Returns the updated bootstrap map.
+
+  Used by the "switch database file" flow (`docs/improvement-plan.md`,
+  Phase 4.2) so the next boot opens the chosen database. Same `:dev`/`:prod`
+  only constraint as the rest of this module — never called under `:test`.
+  """
+  @spec put_database_path(Path.t()) :: t()
+  def put_database_path(database_path) when is_binary(database_path) do
+    bootstrap = %{load_or_create() | database_path: database_path}
+    write(Paths.bootstrap_path(), bootstrap)
+    bootstrap
+  end
+
   defp read(path) do
     with {:ok, contents} <- File.read(path),
          {:ok, %{"database_path" => database_path, "secret_key_base" => secret_key_base}}
@@ -57,6 +73,10 @@ defmodule Equuleus.Bootstrap do
       secret_key_base: :crypto.strong_rand_bytes(64) |> Base.encode64()
     }
 
+    write(path, bootstrap)
+  end
+
+  defp write(path, bootstrap) do
     json =
       %{
         "database_path" => bootstrap.database_path,

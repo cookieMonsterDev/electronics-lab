@@ -12,6 +12,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
   alias Equuleus.Chat
   alias Equuleus.Config
+  alias Equuleus.Database
   alias Equuleus.LLM
   alias Equuleus.Materials
   alias Equuleus.RAG
@@ -501,6 +502,141 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       refute has_element?(view, "#prompt-preset-#{preset.id}")
       assert_raise Ecto.NoResultsError, fn -> Chat.get_prompt_preset!(preset.id) end
+    end
+  end
+
+  describe "Data & Storage section" do
+    # Builds a real SQLite file with the schema fingerprint tables and the
+    # given migration versions recorded — independent of the sandboxed Repo.
+    defp build_db(versions) do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "equuleus_settings_db_#{System.unique_integer([:positive])}.db"
+        )
+
+      on_exit(fn -> File.rm(path) end)
+
+      {:ok, conn} = Exqlite.Sqlite3.open(path)
+
+      for table <- ~w(schema_migrations settings companies conversations chunks) do
+        col =
+          if table == "schema_migrations",
+            do: "version INTEGER PRIMARY KEY",
+            else: "id INTEGER PRIMARY KEY"
+
+        :ok = Exqlite.Sqlite3.execute(conn, "CREATE TABLE #{table} (#{col})")
+      end
+
+      for version <- versions do
+        :ok =
+          Exqlite.Sqlite3.execute(
+            conn,
+            "INSERT INTO schema_migrations (version) VALUES (#{version})"
+          )
+      end
+
+      :ok = Exqlite.Sqlite3.close(conn)
+      path
+    end
+
+    test "renders the current database path", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/settings")
+
+      assert html =~ "Data &amp; Storage"
+      assert html =~ "Current database file:"
+      # The test database path (see config/test.exs).
+      assert html =~ "equuleus_test.db"
+    end
+
+    test "in :web mode it renders the PathPicker fallbacks, not native-dialog buttons", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(view, "#create-database-picker")
+      assert has_element?(view, "#open-database-picker")
+      refute has_element?(view, "#open-database-button")
+      refute has_element?(view, "#reveal-database-button")
+    end
+
+    test "opening an invalid candidate file shows a clear validation-failure message", %{
+      conn: conn
+    } do
+      bad = Path.join(System.tmp_dir!(), "not_a_db_#{System.unique_integer([:positive])}.txt")
+      File.write!(bad, "this is not a sqlite database")
+      on_exit(fn -> File.rm(bad) end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> form("#open-database-picker form", %{"path" => bad})
+      |> render_submit()
+
+      assert render(view) =~ "isn&#39;t a SQLite database file"
+      # No switch happened — still on the test database.
+      assert has_element?(view, "#current-database-path", "equuleus_test.db")
+    end
+
+    test "opening a database with pending migrations prompts before upgrading", %{conn: conn} do
+      known = Database.known_migration_versions()
+      behind = Enum.take(known, length(known) - 1)
+      db = build_db(behind)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> form("#open-database-picker form", %{"path" => db})
+      |> render_submit()
+
+      assert has_element?(view, "#db-migration-modal[open]")
+      assert render(view) =~ "pending migration"
+
+      # Cancelling backs out without switching.
+      view |> element("#cancel-db-migration") |> render_click()
+      refute has_element?(view, "#db-migration-modal[open]")
+      assert has_element?(view, "#current-database-path", "equuleus_test.db")
+    end
+
+    test "a database-switched broadcast with a conflicting embedding dimension offers re-embed",
+         %{
+           conn: conn
+         } do
+      restore_committed_embedding()
+      original = LLM.embed_backend_name()
+      on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
+
+      # Existing chunk committed at 768 via the active (Ollama) backend...
+      stub_ollama_embed_768()
+      {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+      {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
+      assert RAG.chunk_count() > 0
+
+      # ...but the "opened" database's committed embedding is 1536-dim, which
+      # conflicts with what the active Ollama backend now probes (768).
+      RAG.put_committed_embedding("openai", "text-embedding-3-small", 1536)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      # Drive the Equuleus.Database broadcast contract directly (no real,
+      # sandbox-destroying supervisor restart needed to exercise this path).
+      Phoenix.PubSub.broadcast(
+        Equuleus.PubSub,
+        "database",
+        {:database_switched, "/tmp/opened.db"}
+      )
+
+      html = render(view)
+      assert html =~ "Re-embedding required"
+      assert has_element?(view, "#db-reembed-modal[open]")
+      assert html =~ "1536"
+      assert html =~ "768"
+
+      view |> element("#confirm-db-reembed") |> render_click()
+
+      refute has_element?(view, "#db-reembed-modal[open]")
+      assert RAG.committed_embedding_dimension() == 768
+      assert_enqueued(worker: EmbedChunk)
     end
   end
 

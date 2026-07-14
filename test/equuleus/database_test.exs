@@ -1,0 +1,191 @@
+defmodule Equuleus.DatabaseTest do
+  # `async: false`: the `restart_persistence/0` test genuinely restarts the
+  # application's `Equuleus.Persistence` subtree (and rebinds
+  # `Equuleus.Repo`'s configured database), so nothing else may touch the
+  # database concurrently. It restores the original repo config + subtree on
+  # exit. The validation tests are pure (temp files only) but stay in the
+  # same serialized file.
+  use ExUnit.Case, async: false
+
+  alias Equuleus.Database
+
+  # Core tables `validate_candidate/1`'s schema fingerprint checks for.
+  @expected_tables ~w(schema_migrations settings companies conversations chunks)
+
+  defp tmp_path(suffix \\ ".db") do
+    Path.join(
+      System.tmp_dir!(),
+      "equuleus_db_test_#{System.unique_integer([:positive])}#{suffix}"
+    )
+  end
+
+  # Builds a real SQLite file with the expected schema-fingerprint tables and
+  # the given migration versions recorded in `schema_migrations`.
+  defp build_valid_db(path, versions) do
+    {:ok, conn} = Exqlite.Sqlite3.open(path)
+
+    :ok =
+      Exqlite.Sqlite3.execute(
+        conn,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, inserted_at TEXT)"
+      )
+
+    for table <- @expected_tables -- ["schema_migrations"] do
+      :ok = Exqlite.Sqlite3.execute(conn, "CREATE TABLE #{table} (id INTEGER PRIMARY KEY)")
+    end
+
+    for version <- versions do
+      :ok =
+        Exqlite.Sqlite3.execute(
+          conn,
+          "INSERT INTO schema_migrations (version) VALUES (#{version})"
+        )
+    end
+
+    :ok = Exqlite.Sqlite3.close(conn)
+    path
+  end
+
+  describe "validate_candidate/1 — magic header" do
+    test "rejects a file that isn't a SQLite database" do
+      path = tmp_path(".txt")
+      File.write!(path, "this is definitely not a sqlite database file at all")
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:error, :not_sqlite} = Database.validate_candidate(path)
+    end
+
+    test "rejects an unreadable / nonexistent file" do
+      assert {:error, :unreadable} = Database.validate_candidate(tmp_path())
+    end
+  end
+
+  describe "validate_candidate/1 — integrity" do
+    test "rejects a file with the SQLite magic header but corrupt page data" do
+      path = build_valid_db(tmp_path(), [])
+      on_exit(fn -> File.rm(path) end)
+
+      # Keep the 100-byte SQLite header (so the magic-header check passes and
+      # we exercise the integrity path) but zero out every page after it.
+      <<header::binary-size(100), rest::binary>> = File.read!(path)
+      File.write!(path, header <> :binary.copy(<<0>>, byte_size(rest)))
+
+      assert {:error, reason} = Database.validate_candidate(path)
+      assert reason in [:integrity_check_failed] or match?({:cannot_open, _}, reason)
+    end
+  end
+
+  describe "validate_candidate/1 — schema fingerprint" do
+    test "rejects an intact SQLite file missing our core tables" do
+      path = tmp_path()
+      {:ok, conn} = Exqlite.Sqlite3.open(path)
+      :ok = Exqlite.Sqlite3.execute(conn, "CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+      :ok = Exqlite.Sqlite3.close(conn)
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:error, {:missing_tables, missing}} = Database.validate_candidate(path)
+      assert "schema_migrations" in missing
+      assert "settings" in missing
+    end
+  end
+
+  describe "validate_candidate/1 — pending migrations" do
+    test "accepts an up-to-date database with no pending migrations" do
+      path = build_valid_db(tmp_path(), Database.known_migration_versions())
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:ok, %{pending_migrations: []}} = Database.validate_candidate(path)
+    end
+
+    test "reports pending migrations for a database behind the current schema" do
+      all = Database.known_migration_versions()
+      {applied, pending} = Enum.split(all, length(all) - 2)
+
+      path = build_valid_db(tmp_path(), applied)
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:ok, %{pending_migrations: reported}} = Database.validate_candidate(path)
+      assert reported == Enum.sort(pending)
+      assert length(reported) == 2
+    end
+  end
+
+  describe "known_migration_versions/0" do
+    test "reads the integer versions of every migration file" do
+      versions = Database.known_migration_versions()
+
+      assert versions == Enum.sort(versions)
+      assert Enum.all?(versions, &is_integer/1)
+      # The settings-table migration (see priv/repo/migrations).
+      assert 20_260_713_120_000 in versions
+    end
+  end
+
+  describe "backup_for_migration/1" do
+    test "copies the file aside to a timestamped pre-migration backup" do
+      path = build_valid_db(tmp_path(), [])
+      on_exit(fn -> File.rm(path) end)
+
+      assert {:ok, backup} = Database.backup_for_migration(path)
+      on_exit(fn -> File.rm(backup) end)
+
+      assert backup =~ "pre-migration-backup-"
+      assert File.exists?(backup)
+      assert File.read!(backup) == File.read!(path)
+    end
+  end
+
+  describe "reveal_in_file_manager/1" do
+    test "is unsupported outside desktop mode" do
+      assert {:error, :unsupported} = Database.reveal_in_file_manager("/tmp/whatever.db")
+    end
+  end
+
+  describe "restart_persistence/0" do
+    setup do
+      original = Application.get_env(:equuleus, Equuleus.Repo)
+
+      on_exit(fn ->
+        # Restore the test database + Sandbox pool and bring the subtree back
+        # up so subsequent tests get a healthy Repo again.
+        Application.put_env(:equuleus, Equuleus.Repo, original)
+        {:ok, _pid} = Database.restart_persistence()
+      end)
+
+      {:ok, original_repo_config: original}
+    end
+
+    test "restarts the subtree bound to the new database file and serves queries", %{
+      original_repo_config: original
+    } do
+      new_db = tmp_path()
+
+      # Start from a copy of the already-migrated test database (so Oban's
+      # table exists and the subtree can boot), then add a marker table via a
+      # raw connection — querying it back through the restarted Repo proves
+      # it's genuinely bound to this new file.
+      File.cp!(Keyword.fetch!(original, :database), new_db)
+
+      {:ok, conn} = Exqlite.Sqlite3.open(new_db)
+      :ok = Exqlite.Sqlite3.execute(conn, "CREATE TABLE marker (note TEXT)")
+      :ok = Exqlite.Sqlite3.execute(conn, "INSERT INTO marker (note) VALUES ('bound-to-new-db')")
+      :ok = Exqlite.Sqlite3.close(conn)
+
+      # Point Repo at the new file with a plain pool (not the Sandbox) so the
+      # test process can query it directly without a checked-out connection.
+      Application.put_env(
+        :equuleus,
+        Equuleus.Repo,
+        original |> Keyword.put(:database, new_db) |> Keyword.delete(:pool)
+      )
+
+      assert {:ok, pid} = Database.restart_persistence()
+      assert is_pid(pid)
+
+      assert %{rows: [["bound-to-new-db"]]} = Equuleus.Repo.query!("SELECT note FROM marker")
+      assert Database.current_path() == new_db
+
+      File.rm(new_db)
+    end
+  end
+end
