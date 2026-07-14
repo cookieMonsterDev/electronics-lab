@@ -5,10 +5,13 @@ defmodule Equuleus.RAGTest do
 
   alias Equuleus.Chat
   alias Equuleus.Companies
+  alias Equuleus.Config
   alias Equuleus.Materials
   alias Equuleus.RAG
   alias Equuleus.RAG.Chunk
   alias Equuleus.RAG.Document
+  alias Equuleus.Settings
+  alias Equuleus.Workers.EmbedChunk
 
   setup do
     {:ok, company} =
@@ -42,6 +45,253 @@ defmodule Equuleus.RAGTest do
       %{"input" => input} = Jason.decode!(body)
       Req.Test.json(conn, %{"embeddings" => vectors_fun.(length(input))})
     end)
+  end
+
+  # `Equuleus.Settings`' cache is genuinely global to the BEAM (see its
+  # moduledoc), so any test that overwrites the committed-embedding
+  # setting restores whatever was there before it ran, exactly like
+  # `EquuleusWeb.SettingsLiveTest`'s `restore_setting/2` does for other
+  # settings — otherwise a test here could leak a bogus committed
+  # dimension into every test that runs after it, in this file or any
+  # other.
+  defp restore_committed_embedding do
+    original = RAG.committed_embedding()
+    on_exit(fn -> Settings.put(Config.settings_key(RAG, :committed_embedding), original) end)
+  end
+
+  defp put_committed_embedding(dimension) do
+    Settings.put(Config.settings_key(RAG, :committed_embedding), %{
+      "provider" => "ollama",
+      "model" => "nomic-embed-text",
+      "dimension" => dimension
+    })
+  end
+
+  describe "probe_embedding_dimension/2" do
+    test "measures the actual vector length the backend returns, not a hardcoded model table" do
+      stub_embed(fn _count -> [List.duplicate(0.1, 5)] end)
+      assert {:ok, 5} = RAG.probe_embedding_dimension("ollama")
+    end
+
+    test "accepts a bare backend module directly, e.g. for a test double" do
+      stub_embed(fn _count -> [List.duplicate(0.1, 5)] end)
+      assert {:ok, 5} = RAG.probe_embedding_dimension(Equuleus.LLM.Backend.Ollama)
+    end
+
+    test "returns an error tuple for an unregistered backend name instead of raising" do
+      assert {:error, :unknown_backend} = RAG.probe_embedding_dimension("made-up")
+    end
+
+    test "propagates a backend HTTP error instead of crashing" do
+      Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+        conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
+      end)
+
+      assert {:error, {:http_error, 500, _body}} = RAG.probe_embedding_dimension("ollama")
+    end
+  end
+
+  describe "committed_embedding/0 and put_committed_embedding/3" do
+    test "round-trips provider/model/dimension through Equuleus.Settings" do
+      restore_committed_embedding()
+
+      assert :ok = RAG.put_committed_embedding("openai", "text-embedding-3-small", 1536)
+
+      assert RAG.committed_embedding() == %{
+               "provider" => "openai",
+               "model" => "text-embedding-3-small",
+               "dimension" => 1536
+             }
+
+      assert RAG.committed_embedding_dimension() == 1536
+    end
+
+    test "committed_embedding_dimension/0 is nil when nothing has been committed" do
+      restore_committed_embedding()
+      Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
+
+      assert RAG.committed_embedding() == nil
+      assert RAG.committed_embedding_dimension() == nil
+    end
+  end
+
+  describe "compare_embedding_dimension/1" do
+    test "is :ok when nothing has been committed yet — nothing to lose" do
+      restore_committed_embedding()
+      Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
+
+      assert RAG.compare_embedding_dimension(1536) == :ok
+    end
+
+    test "is :ok when the new dimension matches the committed one" do
+      restore_committed_embedding()
+      put_committed_embedding(768)
+
+      assert RAG.compare_embedding_dimension(768) == :ok
+    end
+
+    test "is :ok when dimensions differ but there are no existing chunks to lose" do
+      restore_committed_embedding()
+      put_committed_embedding(768)
+
+      assert RAG.chunk_count() == 0
+      assert RAG.compare_embedding_dimension(1536) == :ok
+    end
+
+    test "requires confirmation when dimensions differ and chunks would be orphaned", %{
+      filing: filing
+    } do
+      restore_committed_embedding()
+
+      html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+      {:ok, {_document, :inserted}} = RAG.ingest_filing(filing, html)
+
+      assert RAG.committed_embedding_dimension() == 768
+      chunk_count = RAG.chunk_count()
+      assert chunk_count > 0
+
+      assert RAG.compare_embedding_dimension(1536) ==
+               {:needs_reembed,
+                %{old_dimension: 768, new_dimension: 1536, chunk_count: chunk_count}}
+    end
+  end
+
+  describe "insert_embeddings/2" do
+    test "commits the dimension on the first embedding this database has ever stored" do
+      restore_committed_embedding()
+      Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
+
+      assert :ok = RAG.insert_embeddings([9001], [List.duplicate(0.1, 768)])
+      assert RAG.committed_embedding_dimension() == 768
+      assert %{"provider" => "ollama"} = RAG.committed_embedding()
+    end
+
+    test "rejects a mismatched vector instead of inserting it" do
+      restore_committed_embedding()
+      put_committed_embedding(768)
+
+      assert {:error, {:dimension_mismatch, 768, 3}} =
+               RAG.insert_embeddings([9002], [[0.1, 0.2, 0.3]])
+
+      assert {:ok, %{rows: []}} =
+               Ecto.Adapters.SQL.query(
+                 Repo,
+                 "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+                 [9002]
+               )
+    end
+
+    test "a chunk-mismatched dimension inside a real ingest rolls back the whole insert", %{
+      filing: filing
+    } do
+      restore_committed_embedding()
+      put_committed_embedding(1536)
+
+      html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+
+      assert {:error, {:dimension_mismatch, 1536, 768}} = RAG.ingest_filing(filing, html)
+      assert Repo.aggregate(Document, :count) == 0
+    end
+  end
+
+  describe "switch_embedding_dimension/3" do
+    test "recreates chunk_embeddings at the new width and re-enqueues every existing chunk" do
+      restore_committed_embedding()
+
+      {:ok, material_one} = Materials.create_material(%{kind: :note, title: "Note one"})
+      {:ok, {document_one, :inserted}} = RAG.ingest_material(material_one, "First note text.")
+
+      {:ok, material_two} = Materials.create_material(%{kind: :note, title: "Note two"})
+      {:ok, {document_two, :inserted}} = RAG.ingest_material(material_two, "Second note text.")
+
+      [chunk_one] = Repo.preload(document_one, :chunks).chunks
+      [chunk_two] = Repo.preload(document_two, :chunks).chunks
+
+      assert RAG.committed_embedding_dimension() == 768
+
+      assert {:ok, %{rows: old_rows}} =
+               Ecto.Adapters.SQL.query(Repo, "SELECT chunk_id FROM chunk_embeddings", [])
+
+      assert length(old_rows) == 2
+
+      assert :ok = RAG.switch_embedding_dimension("openai", "text-embedding-3-small", 1536)
+
+      # Recreating the vec0 table at a new width drops every existing row.
+      assert {:ok, %{rows: []}} =
+               Ecto.Adapters.SQL.query(Repo, "SELECT chunk_id FROM chunk_embeddings", [])
+
+      # A vector at the new width can now be inserted without a
+      # dimension-mismatch rejection — proof the table itself was resized,
+      # not just the committed-dimension bookkeeping.
+      assert :ok = RAG.insert_embeddings([9003], [List.duplicate(0.1, 1536)])
+
+      assert RAG.committed_embedding() == %{
+               "provider" => "openai",
+               "model" => "text-embedding-3-small",
+               "dimension" => 1536
+             }
+
+      assert_enqueued(worker: EmbedChunk, args: %{chunk_id: chunk_one.id})
+      assert_enqueued(worker: EmbedChunk, args: %{chunk_id: chunk_two.id})
+    end
+
+    test "is a no-op recreation when the dimension doesn't actually change" do
+      restore_committed_embedding()
+      put_committed_embedding(768)
+
+      assert :ok = RAG.insert_embeddings([9004], [List.duplicate(0.1, 768)])
+
+      assert :ok = RAG.switch_embedding_dimension("ollama", "nomic-embed-text", 768)
+
+      # If the table had been dropped and recreated, this row would be gone.
+      assert {:ok, %{rows: [[9004]]}} =
+               Ecto.Adapters.SQL.query(
+                 Repo,
+                 "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+                 [9004]
+               )
+
+      refute_enqueued(worker: EmbedChunk)
+    end
+  end
+
+  describe "chunk_count/0" do
+    test "counts chunks across every document, not scoped to one company", %{filing: filing} do
+      assert RAG.chunk_count() == 0
+
+      {:ok, _} = RAG.ingest_filing(filing, "<html><body><p>Some filing text.</p></body></html>")
+
+      assert RAG.chunk_count() == 1
+    end
+  end
+
+  describe "reembed_chunk/1" do
+    test "is a no-op success for a chunk id that no longer exists" do
+      assert :ok = RAG.reembed_chunk(-1)
+    end
+
+    test "re-embeds and idempotently replaces an existing chunk's stored vector", %{
+      filing: filing
+    } do
+      {:ok, {document, :inserted}} =
+        RAG.ingest_filing(filing, "<html><body><p>Some filing text.</p></body></html>")
+
+      [chunk] = Repo.preload(document, :chunks).chunks
+
+      stub_embed(fn count -> List.duplicate(List.duplicate(0.9, 768), count) end)
+
+      assert :ok = RAG.reembed_chunk(chunk.id)
+      assert :ok = RAG.reembed_chunk(chunk.id)
+
+      assert {:ok, %{rows: rows}} =
+               Ecto.Adapters.SQL.query(
+                 Repo,
+                 "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+                 [chunk.id]
+               )
+
+      assert length(rows) == 1
+    end
   end
 
   test "ingest_filing/2 stores a document, chunks, and embeddings", %{filing: filing} do

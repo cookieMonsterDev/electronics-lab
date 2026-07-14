@@ -11,6 +11,7 @@ defmodule Equuleus.RAG do
 
   import Ecto.Query, warn: false
 
+  alias Equuleus.Config
   alias Equuleus.EctoHelpers
   alias Equuleus.LLM
   alias Equuleus.RAG.Chunk
@@ -18,9 +19,15 @@ defmodule Equuleus.RAG do
   alias Equuleus.RAG.Document
   alias Equuleus.RAG.FilingExtractor
   alias Equuleus.Repo
+  alias Equuleus.Settings
+  alias Equuleus.Workers.EmbedChunk
 
   # Keeps a single embedding request payload reasonably sized.
   @embed_batch_size 32
+
+  # Trivial input for `probe_embedding_dimension/2` — its content doesn't
+  # matter, only the length of the vector the backend hands back for it.
+  @probe_text "equuleus embedding dimension probe"
 
   @doc """
   Ingests one filing's raw HTML: dedupes by content hash, splits it into
@@ -79,8 +86,11 @@ defmodule Equuleus.RAG do
         case %Document{} |> Document.changeset(attrs) |> Repo.insert() do
           {:ok, document} ->
             chunk_ids = insert_chunks(document.id, chunks)
-            insert_embeddings(chunk_ids, embeddings)
-            {document, :inserted}
+
+            case insert_embeddings(chunk_ids, embeddings) do
+              :ok -> {document, :inserted}
+              {:error, reason} -> Repo.rollback(reason)
+            end
 
           {:error, changeset} ->
             Repo.rollback(changeset)
@@ -167,7 +177,64 @@ defmodule Equuleus.RAG do
     |> Repo.all()
   end
 
-  defp insert_embeddings(chunk_ids, embeddings) do
+  @doc """
+  Inserts one `chunk_embeddings` row per `{chunk_id, vector}` pair.
+
+  The embedding-dimension invariant is enforced here, at the write
+  boundary, rather than merely documented: every vector's length is
+  checked against `committed_embedding_dimension/0` *before* anything is
+  inserted, so a dimension-mismatched vector (e.g. from switching the
+  embedding backend without going through the guarded
+  `switch_embedding_dimension/3` path) is rejected with
+  `{:error, {:dimension_mismatch, expected, got}}` instead of either
+  silently corrupting vector search or crashing on a raw SQL error from
+  the vec0 virtual table. If nothing has been committed yet (fresh
+  install, or the very first embedding this database has ever stored),
+  the first vector's length becomes the committed dimension, recorded
+  under the currently configured embedding backend/model — see
+  `put_committed_embedding/3`.
+  """
+  @spec insert_embeddings([integer()], [[float()]]) ::
+          :ok | {:error, {:dimension_mismatch, pos_integer(), pos_integer()}}
+  def insert_embeddings(chunk_ids, embeddings) do
+    with {:ok, expected_dimension} <- expected_dimension(embeddings),
+         :ok <- check_dimensions(embeddings, expected_dimension) do
+      do_insert_embeddings(chunk_ids, embeddings)
+      :ok
+    end
+  end
+
+  defp expected_dimension([]), do: {:ok, nil}
+
+  defp expected_dimension(embeddings) do
+    case committed_embedding_dimension() do
+      nil ->
+        [first | _] = embeddings
+        dimension = length(first)
+        record_configured_backend_as_committed(dimension)
+        {:ok, dimension}
+
+      dimension ->
+        {:ok, dimension}
+    end
+  end
+
+  defp check_dimensions(_embeddings, nil), do: :ok
+
+  defp check_dimensions(embeddings, expected_dimension) do
+    case Enum.find(embeddings, &(length(&1) != expected_dimension)) do
+      nil -> :ok
+      mismatched -> {:error, {:dimension_mismatch, expected_dimension, length(mismatched)}}
+    end
+  end
+
+  defp record_configured_backend_as_committed(dimension) do
+    provider = LLM.embed_backend_name()
+    {:ok, module} = LLM.backend_module(provider)
+    put_committed_embedding(provider, Config.get(module, :embed_model), dimension)
+  end
+
+  defp do_insert_embeddings(chunk_ids, embeddings) do
     Enum.zip(chunk_ids, embeddings)
     |> Enum.each(fn {chunk_id, vector} ->
       Ecto.Adapters.SQL.query!(
@@ -176,6 +243,212 @@ defmodule Equuleus.RAG do
         [chunk_id, Jason.encode!(vector)]
       )
     end)
+  end
+
+  @doc """
+  Re-embeds one existing chunk (by id) and replaces its `chunk_embeddings`
+  row — used by `Equuleus.Workers.EmbedChunk` to rebuild vectors after
+  `switch_embedding_dimension/3` drops and recreates the vec0 table at a
+  new width. Deletes any existing row for the chunk first so retries are
+  idempotent (the vec0 table's `chunk_id` is a primary key — a bare
+  `INSERT` would fail on a second attempt). A missing chunk (e.g. deleted
+  since the job was enqueued) is treated as success — nothing to do.
+  """
+  @spec reembed_chunk(integer()) :: :ok | {:error, term()}
+  def reembed_chunk(chunk_id) do
+    case Repo.get(Chunk, chunk_id) do
+      nil ->
+        :ok
+
+      chunk ->
+        with {:ok, [vector]} <- LLM.embed([chunk.text]) do
+          Ecto.Adapters.SQL.query!(Repo, "DELETE FROM chunk_embeddings WHERE chunk_id = ?1", [
+            chunk_id
+          ])
+
+          insert_embeddings([chunk_id], [vector])
+        end
+    end
+  end
+
+  @doc "Total number of chunks stored across the whole knowledge base."
+  @spec chunk_count() :: non_neg_integer()
+  def chunk_count, do: Repo.aggregate(Chunk, :count)
+
+  @doc """
+  Determines the vector dimension of `backend`'s *currently configured*
+  embed model by making one real embedding call and measuring the
+  returned vector's length, rather than looking anything up in a
+  hardcoded model→dimension table — embed models are free-text config
+  (see each backend's `config_spec/0`), so such a table would go stale.
+
+  `backend` is a `Equuleus.LLM.backend_names/0` string (e.g. `"openai"`)
+  or, for tests that inject a backend module directly, the bare module.
+  `opts` is forwarded to `Equuleus.LLM.embed/2` (e.g. `:req_options` for
+  tests). Returns `{:ok, dimension} | {:error, reason}`.
+
+  Exposed as its own public function — rather than inlined in
+  `EquuleusWeb.SettingsLive` — so it can be called independently by that
+  LiveView's embedding-backend picker today, and later by the
+  foreign-database-open validation (`docs/improvement-plan.md`, Phase
+  4.2) without duplicating the probe.
+  """
+  @spec probe_embedding_dimension(String.t() | module(), keyword()) ::
+          {:ok, pos_integer()} | {:error, term()}
+  def probe_embedding_dimension(backend, opts \\ [])
+
+  def probe_embedding_dimension(backend, opts) when is_binary(backend) do
+    case LLM.backend_module(backend) do
+      {:ok, module} -> probe_embedding_dimension(module, opts)
+      {:error, :unknown_backend} = error -> error
+    end
+  end
+
+  def probe_embedding_dimension(backend_module, opts) when is_atom(backend_module) do
+    case LLM.embed([@probe_text], Keyword.put(opts, :backend, backend_module)) do
+      {:ok, [vector | _]} -> {:ok, length(vector)}
+      {:ok, []} -> {:error, :empty_embedding_response}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  The embedding backend/model/dimension the `chunk_embeddings` table is
+  currently committed to — `%{"provider" => ..., "model" => ..., "dimension" => ...}`,
+  or `nil` if nothing's been embedded or switched yet (a brand-new
+  database, or one from before this guard existed).
+  """
+  @spec committed_embedding() :: map() | nil
+  def committed_embedding, do: Settings.get(committed_embedding_key(), nil)
+
+  @doc "Just the dimension from `committed_embedding/0`, or `nil`."
+  @spec committed_embedding_dimension() :: pos_integer() | nil
+  def committed_embedding_dimension do
+    case committed_embedding() do
+      %{"dimension" => dimension} -> dimension
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Records `provider`/`model`/`dimension` as the embedding config the
+  `chunk_embeddings` table is committed to. Called automatically the
+  first time an embedding is ever inserted (see `insert_embeddings/2`)
+  and by `switch_embedding_dimension/3`; exposed publicly since the
+  foreign-database-open validation (Phase 4.2) will want to read/write
+  this same key against whichever database is currently open.
+  """
+  @spec put_committed_embedding(String.t(), String.t() | nil, pos_integer()) :: :ok
+  def put_committed_embedding(provider, model, dimension) do
+    Settings.put(committed_embedding_key(), %{
+      "provider" => to_string(provider),
+      "model" => model,
+      "dimension" => dimension
+    })
+  end
+
+  defp committed_embedding_key, do: Config.settings_key(__MODULE__, :committed_embedding)
+
+  @doc """
+  Compares `new_dimension` (from `probe_embedding_dimension/2`) against
+  the currently committed dimension (`committed_embedding_dimension/0`)
+  and reports whether switching to it can happen immediately or needs
+  confirmation first:
+
+    * `:ok` — nothing committed yet, the dimensions already match, or
+      there are no existing chunks to lose — safe to switch immediately.
+    * `{:needs_reembed, %{old_dimension:, new_dimension:, chunk_count:}}` —
+      dimensions differ and existing chunks would be orphaned by
+      recreating the vec0 table; the caller should confirm with the user
+      before calling `switch_embedding_dimension/3`.
+
+  Exposed as its own function (rather than inlined in
+  `EquuleusWeb.SettingsLive`) so the foreign-database-open validation
+  (`docs/improvement-plan.md`, Phase 4.2) can reuse the exact same
+  comparison against an opened database's committed dimension.
+  """
+  @spec compare_embedding_dimension(pos_integer()) ::
+          :ok
+          | {:needs_reembed,
+             %{
+               old_dimension: pos_integer(),
+               new_dimension: pos_integer(),
+               chunk_count: pos_integer()
+             }}
+  def compare_embedding_dimension(new_dimension) do
+    case committed_embedding_dimension() do
+      nil ->
+        :ok
+
+      ^new_dimension ->
+        :ok
+
+      old_dimension ->
+        case chunk_count() do
+          0 ->
+            :ok
+
+          count ->
+            {:needs_reembed,
+             %{old_dimension: old_dimension, new_dimension: new_dimension, chunk_count: count}}
+        end
+    end
+  end
+
+  @doc """
+  Applies a new embedding backend/model/dimension: if `dimension` differs
+  from what's currently committed, drops and recreates the
+  `chunk_embeddings` vec0 table at the new width (raw DDL — the width is
+  only known at runtime, unlike the migration's fixed `FLOAT[768]`) and
+  re-enqueues an `Equuleus.Workers.EmbedChunk` job for every existing
+  chunk (a no-op when there are none, e.g. right after a fresh install or
+  when `compare_embedding_dimension/1` returned `:ok` because nothing was
+  at risk). Always records the new committed embedding afterward.
+
+  Safe to call directly for the no-confirmation-needed paths
+  (`compare_embedding_dimension/1` returning `:ok`) as well as, after the
+  user explicitly confirms, the `{:needs_reembed, _}` path — the
+  recreate-table step is skipped automatically when it isn't needed.
+  """
+  @spec switch_embedding_dimension(String.t(), String.t() | nil, pos_integer()) :: :ok
+  def switch_embedding_dimension(provider, model, dimension) do
+    if committed_embedding_dimension() != dimension do
+      recreate_chunk_embeddings_table(dimension)
+      reembed_all_chunks()
+    end
+
+    put_committed_embedding(provider, model, dimension)
+    :ok
+  end
+
+  defp recreate_chunk_embeddings_table(dimension) when is_integer(dimension) and dimension > 0 do
+    Ecto.Adapters.SQL.query!(Repo, "DROP TABLE IF EXISTS chunk_embeddings")
+
+    Ecto.Adapters.SQL.query!(
+      Repo,
+      "CREATE VIRTUAL TABLE chunk_embeddings USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[#{dimension}])"
+    )
+  end
+
+  @doc """
+  Enqueues an `Equuleus.Workers.EmbedChunk` job for every chunk currently
+  in the knowledge base — used by `switch_embedding_dimension/3` after
+  recreating `chunk_embeddings` at a new width, since that drops every
+  existing vector. A no-op (inserts nothing) when there are no chunks.
+  """
+  @spec reembed_all_chunks() :: :ok
+  def reembed_all_chunks do
+    case Chunk |> select([c], c.id) |> Repo.all() do
+      [] ->
+        :ok
+
+      chunk_ids ->
+        chunk_ids
+        |> Enum.map(&EmbedChunk.new(%{"chunk_id" => &1}))
+        |> Oban.insert_all()
+
+        :ok
+    end
   end
 
   defp hash(text), do: :crypto.hash(:sha256, text) |> Base.encode16(case: :lower)
