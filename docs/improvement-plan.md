@@ -1,6 +1,6 @@
 # Equuleus — Desktop App Plan
 
-_Last updated: 2026-07-13. Supersedes the previous web-oriented improvement plan. New direction: Equuleus becomes a fully local **desktop application** built with [elixir-desktop](https://github.com/elixir-desktop/desktop)._
+_Last updated: 2026-07-14. Supersedes the previous web-oriented improvement plan. New direction: Equuleus becomes a fully local **desktop application** built with [elixir-desktop](https://github.com/elixir-desktop/desktop)._
 
 Equuleus is a Phoenix 1.8 / LiveView financial-research assistant: it tracks companies via SEC EDGAR, ingests filings and reading materials into a local RAG knowledge base (SQLite + `sqlite-vec`), and answers questions through a tool-using chat agent (Anthropic or local Ollama).
 
@@ -186,19 +186,19 @@ All user files stay on the user's PC at a path they choose:
 
 ---
 
-## Phase 5 — First-run splash / onboarding wizard
+## Phase 5 — First-run splash / onboarding wizard — ✅ Complete
 
-`OnboardingLive` at `/welcome`, shown when `onboarding_completed` is false (the `Desktop.Window` `url:` callback picks the start path — 2.1). Re-runnable from Help menu and Settings.
+`OnboardingLive` at `/welcome`, shown when `onboarding_completed` is false (the `Desktop.Window` `url:` callback picks the start path via `Equuleus.Config.welcome_path/0`). Re-runnable from Help → Setup guide and Settings → General.
 
 Steps (each skippable; everything editable later in Settings):
 
-1. **Welcome** — what Equuleus does, one screenshot/diagram, "local-first: your data never leaves this machine except calls to the AI provider you configure".
-2. **Data location** — prefilled defaults for DB path + materials dir; "Open an existing database…" for returning users (full 4.2 validation flow) — this is how a user points a fresh install at their old data.
-3. **SEC EDGAR contact** — email input → builds the user agent; explain SEC's fair-access requirement in one sentence. Required for company sync.
-4. **AI provider** — the same provider cards as Settings (3.3, reused component): pick at least one chat provider + an embedding provider; Ollama auto-detect with install/pull guidance; Test connection inline. Also surfaces the `pdftotext` check (2.4) with per-OS instructions.
-5. **Finish** — summary of what's configured / what's skipped, ☑ "Show this screen on startup" (default off after completion), sets `onboarding_completed`.
+1. **Welcome** — what Equuleus does, local-first note.
+2. **Data location** — prefilled defaults for DB path + materials dir; create/open DB (full 4.2 validation flow, immediate switch) via Dialog / PathPicker; materials dir draft until Finish.
+3. **SEC EDGAR contact** — email → builds `"Equuleus (email)"` user agent for Edgar + Scraper; fair-access one-liner.
+4. **AI provider** — shared `ProviderCard` component (extracted from Settings); chat + embed pickers; Ollama auto-detect; `pdftotext` check with install hint.
+5. **Finish** — summary; ☑ "Show this screen on startup"; commits drafts + `onboarding_completed` atomically; navigates home.
 
-Implementation notes: wizard state in the LiveView (not DB) until Finish commits atomically; step 2 must work *before* a user DB exists — it runs against the default DB created at boot, and "open existing" triggers the 4.2 switch. Depends on: 3.1, 3.3 (cards), 4.1, 4.2.
+Also: Settings **General** section (startup toggle + re-run link); MenuBar File → Settings… / Help → Setup guide; `Layouts.onboarding/1` nav-free shell. Wizard state lives in the LiveView until Finish, except step 2 DB create/open which switches immediately so settings land in the opened database.
 
 ---
 
@@ -364,3 +364,13 @@ One workstream (worktree agent), but this is the first Phase-4 merge that needed
 **Lesson for future waves**: a clean `git merge`/fast-forward is not sufficient evidence a worktree branch is safe to land — diff it against its actual merge-base first when a branch might have been created before other same-phase work landed, especially for any branch whose prompt described dependencies ("depends on 4.1/4.2") that a plain merge wouldn't surface as conflicting if the agent re-created equivalent-but-different code instead of importing the real thing.
 
 **Phase 4 complete.** All of 4.1 (native dialogs), the 3.2 embedding-dimension gap, 4.2 (DB choose/create/switch), and 4.3 (materials directory) are on `master`. **Next up**: Phase 5 (first-run splash/onboarding wizard), which depends on 3.1, 3.3, 4.1, and 4.2 — all now satisfied.
+
+### 2026-07-14 — Phase 5 (first-run onboarding wizard) complete
+
+One workstream on `master` (no parallel worktrees — everything converges on one LiveView + a shared provider-card extract). Verified with `mix compile --warnings-as-errors`, `mix format`, and a full `mix test` pass (**376 tests**). Pre-existing streaming/`assert_receive` 100ms flakes under parallel load still appear occasionally mid-suite (same note as Phase 4); re-runs come back clean and are unrelated to onboarding.
+
+| Item | Commit | Notes |
+|---|---|---|
+| 5 Onboarding wizard | `d44f1c4` | `EquuleusWeb.OnboardingLive` at `/welcome`; extracted `EquuleusWeb.Components.ProviderCard`; `Config.welcome_path/0` / `onboarding_completed?` / `show_welcome_on_startup?`; desktop `url:` + MenuBar Setup guide / Settings; Settings General section; `TextExtractor.pdftotext_install_hint/0`; `Layouts.onboarding/1`. |
+
+**Phase 5 complete.** **Next up**: Phase 6 (packaging & distribution) for a shippable install, or Phase 7.1 ("Update data" button) as an independent smaller feature anytime.
