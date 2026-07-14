@@ -6,9 +6,12 @@ defmodule EquuleusWeb.SettingsLive do
   alias Equuleus.Database
   alias Equuleus.Desktop.Dialog
   alias Equuleus.LLM
+  alias Equuleus.Materials
   alias Equuleus.RAG
   alias Equuleus.Settings
   alias EquuleusWeb.Components.PathPicker
+
+  @materials_dir_picker_id "materials-dir-picker"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -33,7 +36,9 @@ defmodule EquuleusWeb.SettingsLive do
       desktop?: Config.desktop?(),
       current_database_path: Database.current_path(),
       pending_db_migration: nil,
-      pending_db_reembed: nil
+      pending_db_reembed: nil,
+      materials_dir: Materials.materials_dir(),
+      pending_materials_dir: nil
     )
   end
 
@@ -297,6 +302,52 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign(socket, pending_db_reembed: nil)}
   end
 
+  # --- Data & Storage: materials directory --------------------------------
+
+  # Desktop mode: open the native directory chooser.
+  def handle_event("choose_materials_dir", _params, socket) do
+    case Dialog.open_directory(title: "Choose materials directory") do
+      {:ok, path} ->
+        {:noreply, set_pending_materials_dir(socket, path)}
+
+      :cancelled ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        {:noreply, dialog_error(socket, reason)}
+    end
+  end
+
+  def handle_event("cancel_materials_dir", _params, socket) do
+    {:noreply, assign(socket, pending_materials_dir: nil)}
+  end
+
+  def handle_event("apply_materials_dir", %{"mode" => mode}, socket) do
+    mode = if mode == "move", do: :move, else: :leave
+
+    case socket.assigns.pending_materials_dir do
+      nil ->
+        {:noreply, socket}
+
+      new_dir ->
+        case Materials.change_materials_dir(new_dir, mode) do
+          :ok ->
+            {:noreply,
+             socket
+             |> assign(materials_dir: Materials.materials_dir(), pending_materials_dir: nil)
+             |> put_flash(:info, materials_dir_flash(mode))}
+
+          {:error, _reason} ->
+            {:noreply,
+             put_flash(
+               socket,
+               :error,
+               "Couldn't move the existing files — the materials directory was left unchanged."
+             )}
+        end
+    end
+  end
+
   # Switching the embedding backend can silently corrupt vector search if
   # the new backend's embed model has a different vector dimension than
   # what `chunk_embeddings` is currently sized for (e.g. Ollama's
@@ -347,6 +398,10 @@ defmodule EquuleusWeb.SettingsLive do
 
   def handle_info({:path_selected, "open-database-picker", path}, socket) do
     do_open_database(path, socket)
+  end
+
+  def handle_info({:path_selected, @materials_dir_picker_id, path}, socket) do
+    {:noreply, set_pending_materials_dir(socket, path)}
   end
 
   # The `Equuleus.Database` broadcast contract: fired after any successful
@@ -462,6 +517,21 @@ defmodule EquuleusWeb.SettingsLive do
     do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
 
   defp describe_db_error(other), do: inspect(other)
+
+  defp set_pending_materials_dir(socket, path) do
+    new_dir = Path.expand(String.trim(path))
+
+    if new_dir == socket.assigns.materials_dir do
+      put_flash(socket, :info, "That's already the current materials directory.")
+    else
+      assign(socket, pending_materials_dir: new_dir)
+    end
+  end
+
+  defp materials_dir_flash(:move), do: "Moved materials and updated the directory."
+
+  defp materials_dir_flash(:leave),
+    do: "Updated the materials directory (existing files left in place)."
 
   defp save_provider_field(_module, _field, nil), do: :ok
   defp save_provider_field(_module, _field, ""), do: :ok
@@ -748,8 +818,83 @@ defmodule EquuleusWeb.SettingsLive do
             />
           </div>
         </div>
-        <!-- A later Materials subsection (Phase 4.3) slots in here as its own
-             sibling block, without touching the Database block above. -->
+        <div
+          id="materials-settings"
+          class="mt-4 rounded-box border border-base-200 bg-base-100 p-4 max-w-xl"
+        >
+          <h3 class="font-semibold mb-1">Materials</h3>
+          <p class="text-sm text-base-content/70 mb-3">
+            Uploaded books, articles, and notes are stored here.
+          </p>
+
+          <div class="mb-3 text-sm">
+            <span class="text-base-content/60">Current directory:</span>
+            <code id="materials-dir-current" class="ml-1 break-all">{@materials_dir}</code>
+          </div>
+
+          <button
+            :if={@desktop?}
+            id="choose-materials-dir"
+            type="button"
+            class="btn btn-sm"
+            phx-click="choose_materials_dir"
+          >
+            <.icon name="hero-folder-open" class="size-4" /> Choose directory…
+          </button>
+
+          <.live_component
+            :if={!@desktop?}
+            module={PathPicker}
+            id="materials-dir-picker"
+            label="New materials directory"
+            value={@materials_dir}
+            placeholder="/path/to/materials"
+            button_label="Choose"
+          />
+
+          <div
+            :if={@pending_materials_dir}
+            id="materials-dir-pending"
+            class="mt-4 rounded-box border border-warning/40 bg-warning/10 p-3"
+          >
+            <p class="text-sm mb-2">
+              Move materials to <code class="break-all">{@pending_materials_dir}</code>?
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <button
+                id="apply-materials-dir-move"
+                type="button"
+                class="btn btn-sm btn-primary"
+                phx-click="apply_materials_dir"
+                phx-value-mode="move"
+              >
+                Move existing files
+              </button>
+              <button
+                id="apply-materials-dir-leave"
+                type="button"
+                class="btn btn-sm"
+                phx-click="apply_materials_dir"
+                phx-value-mode="leave"
+              >
+                Leave files in place
+              </button>
+              <button
+                id="cancel-materials-dir"
+                type="button"
+                class="btn btn-sm btn-ghost"
+                phx-click="cancel_materials_dir"
+              >
+                Cancel
+              </button>
+            </div>
+            <p class="mt-2 text-xs text-base-content/60">
+              "Move" copies each file to the new directory and verifies it before deleting the
+              original. "Leave in place" keeps existing files where they are; new uploads go to the
+              new directory.
+            </p>
+          </div>
+        </div>
       </section>
 
       <section class="mb-8">

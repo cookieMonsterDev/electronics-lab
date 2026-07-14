@@ -36,7 +36,9 @@ defmodule Equuleus.Workers.MaterialIngest do
     do: Scraper.fetch_article(url)
 
   defp extract_text(%{file_path: file_path}) when is_binary(file_path),
-    do: TextExtractor.extract(file_path)
+    # `file_path` is stored relative to the configured materials directory
+    # (Phase 4.3) — resolve it to an absolute path before extraction.
+    do: TextExtractor.extract(Materials.absolute_path(file_path))
 
   defp extract_text(_material), do: {:error, :no_source}
 end

@@ -95,11 +95,15 @@ defmodule EquuleusWeb.MaterialsLive do
       ) do
     file_paths =
       consume_uploaded_entries(socket, :material_file, fn %{path: tmp_path}, entry ->
-        dest =
-          Path.join(uploads_dir(), "#{System.unique_integer([:positive])}-#{entry.client_name}")
+        # Store `file_path` relative to `Materials.materials_dir/0` (a
+        # user-configurable, per-database directory — Phase 4.3) so the whole
+        # materials directory can later be relocated. The absolute location is
+        # resolved on demand via `Materials.absolute_path/1`.
+        relative = "#{System.unique_integer([:positive])}-#{entry.client_name}"
+        dest = Path.join(Materials.materials_dir(), relative)
 
         File.cp!(tmp_path, dest)
-        {:ok, dest}
+        {:ok, relative}
       end)
 
     case file_paths do
@@ -159,12 +163,6 @@ defmodule EquuleusWeb.MaterialsLive do
   defp presence(nil), do: nil
   defp presence(""), do: nil
   defp presence(value), do: String.trim(value)
-
-  defp uploads_dir do
-    dir = Path.join(:code.priv_dir(:equuleus), "uploads")
-    File.mkdir_p!(dir)
-    dir
-  end
 
   defp build_path(socket, overrides) do
     params =

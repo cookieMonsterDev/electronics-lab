@@ -3,8 +3,28 @@ defmodule Equuleus.MaterialsTest do
   # Postgres does (see Equuleus.DataCase's moduledoc), so this runs serialized.
   use Equuleus.DataCase, async: false
 
+  alias Equuleus.Config
   alias Equuleus.Materials
   alias Equuleus.RAG
+
+  # `materials_dir`/`legacy_dirs` are stored under fixed keys, so the global
+  # `:persistent_term` settings cache (see `Equuleus.SettingsTest`) leaks
+  # across tests unless we erase it. DB writes are rolled back by the
+  # sandbox; the cache is not.
+  setup do
+    clear_materials_settings_cache()
+    on_exit(&clear_materials_settings_cache/0)
+    :ok
+  end
+
+  defp clear_materials_settings_cache do
+    for key <- [
+          Config.settings_key(Materials, :materials_dir),
+          Config.settings_key(Materials, :legacy_dirs)
+        ] do
+      :persistent_term.erase({Equuleus.Settings, Equuleus.Settings.Setting, key})
+    end
+  end
 
   defp material_attrs(attrs) do
     Enum.into(attrs, %{kind: :book, title: "The Intelligent Investor"})
@@ -82,5 +102,121 @@ defmodule Equuleus.MaterialsTest do
     assert_raise Ecto.NoResultsError, fn -> Materials.get_material!(material.id) end
     refute File.exists?(tmp_path)
     refute RAG.material_document(material.id)
+  end
+
+  describe "materials_dir/0" do
+    test "defaults to the configured (test) directory and creates it" do
+      dir = Materials.materials_dir()
+      assert dir == Path.expand(Config.get(Materials, :materials_dir))
+      assert File.dir?(dir)
+    end
+
+    @tag :tmp_dir
+    test "reflects an override written to settings", %{tmp_dir: tmp_dir} do
+      custom = Path.join(tmp_dir, "custom-materials")
+      Materials.put_materials_dir(custom)
+
+      assert Materials.materials_dir() == Path.expand(custom)
+      assert File.dir?(Path.expand(custom))
+    end
+  end
+
+  describe "absolute_path/1" do
+    test "returns nil for nil" do
+      assert Materials.absolute_path(nil) == nil
+    end
+
+    test "passes an already-absolute path through unchanged" do
+      abs = Path.join(System.tmp_dir!(), "already-absolute.txt")
+      assert Materials.absolute_path(abs) == abs
+    end
+
+    @tag :tmp_dir
+    test "joins a relative path onto the current materials_dir", %{tmp_dir: tmp_dir} do
+      Materials.put_materials_dir(tmp_dir)
+      assert Materials.absolute_path("book.pdf") == Path.join(Path.expand(tmp_dir), "book.pdf")
+    end
+
+    @tag :tmp_dir
+    test "falls back to a legacy directory when the file isn't under the current one",
+         %{tmp_dir: tmp_dir} do
+      old_dir = Path.join(tmp_dir, "old")
+      new_dir = Path.join(tmp_dir, "new")
+      File.mkdir_p!(old_dir)
+      File.mkdir_p!(new_dir)
+
+      # Simulate a file left in the old directory after a "leave in place"
+      # directory change.
+      File.write!(Path.join(old_dir, "left.txt"), "still here")
+
+      Materials.put_materials_dir(old_dir)
+      # Change to new_dir, leaving files where they are — records old_dir as legacy.
+      :ok = Materials.change_materials_dir(new_dir, :leave)
+
+      assert Materials.materials_dir() == Path.expand(new_dir)
+      assert Path.expand(old_dir) in Materials.legacy_dirs()
+
+      # Resolves the left-behind file via the legacy directory…
+      assert Materials.absolute_path("left.txt") == Path.join(Path.expand(old_dir), "left.txt")
+      # …but a non-existent file resolves to the current directory.
+      assert Materials.absolute_path("missing.txt") ==
+               Path.join(Path.expand(new_dir), "missing.txt")
+    end
+  end
+
+  describe "change_materials_dir/2" do
+    @tag :tmp_dir
+    test "is a no-op when the directory doesn't change", %{tmp_dir: tmp_dir} do
+      Materials.put_materials_dir(tmp_dir)
+      assert :ok = Materials.change_materials_dir(tmp_dir, :move)
+      assert Materials.materials_dir() == Path.expand(tmp_dir)
+    end
+
+    @tag :tmp_dir
+    test "move mode copies referenced files, verifies them, and deletes originals",
+         %{tmp_dir: tmp_dir} do
+      old_dir = Path.join(tmp_dir, "old")
+      new_dir = Path.join(tmp_dir, "new")
+      File.mkdir_p!(old_dir)
+      Materials.put_materials_dir(old_dir)
+
+      # A material whose relative file lives under the old directory.
+      rel = "42-report.txt"
+      File.write!(Path.join(old_dir, rel), "annual report")
+
+      {:ok, material} =
+        Materials.create_material(material_attrs(%{title: "Report", file_path: rel}))
+
+      assert :ok = Materials.change_materials_dir(new_dir, :move)
+
+      assert Materials.materials_dir() == Path.expand(new_dir)
+      # File physically moved: gone from old, present in new, contents intact.
+      refute File.exists?(Path.join(old_dir, rel))
+      assert File.read!(Path.join(Path.expand(new_dir), rel)) == "annual report"
+      # The stored relative path is unchanged and still resolves.
+      material = Materials.get_material!(material.id)
+      assert material.file_path == rel
+      assert Materials.absolute_path(rel) == Path.join(Path.expand(new_dir), rel)
+      # Legacy dirs cleared after a successful move.
+      assert Materials.legacy_dirs() == []
+    end
+
+    @tag :tmp_dir
+    test "leave mode keeps files in place and records the old directory", %{tmp_dir: tmp_dir} do
+      old_dir = Path.join(tmp_dir, "old")
+      new_dir = Path.join(tmp_dir, "new")
+      File.mkdir_p!(old_dir)
+      Materials.put_materials_dir(old_dir)
+
+      rel = "note.txt"
+      File.write!(Path.join(old_dir, rel), "keep me")
+
+      assert :ok = Materials.change_materials_dir(new_dir, :leave)
+
+      assert Materials.materials_dir() == Path.expand(new_dir)
+      assert File.exists?(Path.join(old_dir, rel))
+      assert Path.expand(old_dir) in Materials.legacy_dirs()
+      assert Materials.absolute_path(rel) == Path.join(Path.expand(old_dir), rel)
+    end
   end
 end

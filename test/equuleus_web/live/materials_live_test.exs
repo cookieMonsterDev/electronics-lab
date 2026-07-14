@@ -120,6 +120,44 @@ defmodule EquuleusWeb.MaterialsLiveTest do
     assert_enqueued(worker: Equuleus.Workers.MaterialIngest)
   end
 
+  test "uploaded files are stored relative to the configured materials_dir, not priv/uploads", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/materials")
+
+    view |> element("#add-material-button") |> render_click()
+
+    upload =
+      file_input(view, "#add-material-upload-form", :material_file, [
+        %{
+          last_modified: 1_594_171_879_000,
+          name: "report.txt",
+          content: "Report contents.",
+          size: 16,
+          type: "text/plain"
+        }
+      ])
+
+    render_upload(upload, "report.txt")
+
+    view
+    |> form("#add-material-upload-form", %{"title" => "Report", "kind" => "note"})
+    |> render_submit()
+
+    material = Materials.list_materials() |> Enum.find(&(&1.title == "Report"))
+    assert material
+
+    # Stored path is relative (a bare filename), not an absolute priv/uploads path.
+    assert Path.type(material.file_path) == :relative
+    refute material.file_path =~ "priv/uploads"
+
+    # The file physically lands under the configured materials directory and
+    # resolves via absolute_path/1.
+    resolved = Materials.absolute_path(material.file_path)
+    assert resolved == Path.join(Materials.materials_dir(), material.file_path)
+    assert File.read!(resolved) == "Report contents."
+  end
+
   test "deleting a material removes its row and shows the empty state", %{conn: conn} do
     material = create_material!(%{})
 

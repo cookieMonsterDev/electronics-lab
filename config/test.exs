@@ -28,6 +28,16 @@ config :equuleus, Equuleus.Vault,
 # Don't run Oban jobs automatically in test; trigger them explicitly.
 config :equuleus, Oban, testing: :manual
 
+# Materials storage directory (Phase 4.3). Outside :test this is unset and
+# `Equuleus.Materials.materials_dir/0` falls back to
+# `Equuleus.Paths.default_materials_dir/0` (the OS user-data dir); in :test we
+# pin it to a throwaway tmp directory so the suite never writes uploaded files
+# into the real "~/Library/Application Support/Equuleus" (or platform
+# equivalent). Individual tests that exercise relocation override this per-test
+# with their own `@tag :tmp_dir` directory.
+config :equuleus, Equuleus.Materials,
+  materials_dir: Path.join(System.tmp_dir!(), "equuleus-test-materials")
+
 config :equuleus, Equuleus.Edgar,
   user_agent: "Equuleus/test (test@example.com)",
   req_options: [plug: {Req.Test, Equuleus.Edgar}, retry: false]

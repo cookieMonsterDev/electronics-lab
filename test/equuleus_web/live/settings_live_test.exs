@@ -428,6 +428,105 @@ defmodule EquuleusWeb.SettingsLiveTest do
     end
   end
 
+  describe "Data & Storage section (Materials)" do
+    setup do
+      clear_materials_cache()
+      on_exit(&clear_materials_cache/0)
+      :ok
+    end
+
+    test "renders the current materials directory and the web-mode path picker", %{conn: conn} do
+      {:ok, view, html} = live(conn, ~p"/settings")
+
+      assert html =~ "Materials"
+      assert has_element?(view, "#materials-dir-current")
+      # `:test` ui-mode is :web, so the PathPicker fallback (not the native
+      # dialog button) is rendered.
+      assert has_element?(view, "#materials-dir-picker-form")
+      refute has_element?(view, "#choose-materials-dir")
+    end
+
+    @tag :tmp_dir
+    test "picking a new directory prompts a move-vs-leave choice", %{conn: conn, tmp_dir: tmp_dir} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      new_dir = Path.join(tmp_dir, "picked")
+
+      view
+      |> form("#materials-dir-picker-form", %{"path" => new_dir})
+      |> render_submit()
+
+      html = render(view)
+      assert has_element?(view, "#materials-dir-pending")
+      assert has_element?(view, "#apply-materials-dir-move")
+      assert has_element?(view, "#apply-materials-dir-leave")
+      assert html =~ Path.expand(new_dir)
+    end
+
+    @tag :tmp_dir
+    test "choosing 'move' relocates files and updates the setting", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      old_dir = Path.join(tmp_dir, "old")
+      new_dir = Path.join(tmp_dir, "new")
+      File.mkdir_p!(old_dir)
+      Materials.put_materials_dir(old_dir)
+
+      File.write!(Path.join(old_dir, "doc.txt"), "contents")
+
+      {:ok, material} =
+        Materials.create_material(%{kind: :book, title: "Doc", file_path: "doc.txt"})
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> form("#materials-dir-picker-form", %{"path" => new_dir})
+      |> render_submit()
+
+      view |> element("#apply-materials-dir-move") |> render_click()
+
+      assert Materials.materials_dir() == Path.expand(new_dir)
+      refute File.exists?(Path.join(old_dir, "doc.txt"))
+      assert File.read!(Path.join(Path.expand(new_dir), "doc.txt")) == "contents"
+      # The relative path still resolves after the move.
+      assert Materials.absolute_path(Materials.get_material!(material.id).file_path) ==
+               Path.join(Path.expand(new_dir), "doc.txt")
+    end
+
+    @tag :tmp_dir
+    test "choosing 'leave in place' switches the setting but keeps files resolvable",
+         %{conn: conn, tmp_dir: tmp_dir} do
+      old_dir = Path.join(tmp_dir, "old")
+      new_dir = Path.join(tmp_dir, "new")
+      File.mkdir_p!(old_dir)
+      Materials.put_materials_dir(old_dir)
+      File.write!(Path.join(old_dir, "keep.txt"), "keep me")
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> form("#materials-dir-picker-form", %{"path" => new_dir})
+      |> render_submit()
+
+      view |> element("#apply-materials-dir-leave") |> render_click()
+
+      assert Materials.materials_dir() == Path.expand(new_dir)
+      assert File.exists?(Path.join(old_dir, "keep.txt"))
+      assert Path.expand(old_dir) in Materials.legacy_dirs()
+      assert Materials.absolute_path("keep.txt") == Path.join(Path.expand(old_dir), "keep.txt")
+    end
+  end
+
+  defp clear_materials_cache do
+    for key <- [
+          Config.settings_key(Materials, :materials_dir),
+          Config.settings_key(Materials, :legacy_dirs)
+        ] do
+      :persistent_term.erase({Equuleus.Settings, Equuleus.Settings.Setting, key})
+    end
+  end
+
   describe "Prompts section" do
     test "lists existing prompt presets, marking the default", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/settings")
