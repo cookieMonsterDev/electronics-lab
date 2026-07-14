@@ -41,14 +41,16 @@ defmodule Equuleus.Application do
         {
           Desktop.Window,
           # Also referenced by `EquuleusWeb.MenuBar` (e.g. to target
-          # `Desktop.Window.show_notification/3` for the About dialog).
-          # No onboarding/welcome route yet (future phase) — always the root.
+          # `Desktop.Window.show_notification/3` for the About dialog, and
+          # `Desktop.Window.load_url/2` for Settings / Setup guide).
+          # Startup path is `/welcome` until onboarding completes (or when
+          # "show welcome on startup" is on) — see `Equuleus.Config.welcome_path/0`.
           app: :equuleus,
           id: EquuleusWindow,
           title: "Equuleus",
           size: {1280, 840},
           menubar: EquuleusWeb.MenuBar,
-          url: fn -> EquuleusWeb.Endpoint.url() <> "/" end
+          url: fn -> EquuleusWeb.Endpoint.url() <> Equuleus.Config.welcome_path() end
         }
       ]
     else

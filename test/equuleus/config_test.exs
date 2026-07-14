@@ -44,4 +44,39 @@ defmodule Equuleus.ConfigTest do
 
     assert Config.get(FakeModule, key) == "from-secret-settings"
   end
+
+  describe "onboarding startup helpers" do
+    setup do
+      original_completed = Settings.get("onboarding_completed")
+      original_show = Settings.get("show_welcome_on_startup")
+
+      on_exit(fn ->
+        Settings.put("onboarding_completed", original_completed)
+        Settings.put("show_welcome_on_startup", original_show)
+      end)
+
+      :ok
+    end
+
+    test "welcome_path/0 is /welcome until onboarding is completed" do
+      Settings.put("onboarding_completed", false)
+      Settings.put("show_welcome_on_startup", false)
+
+      refute Config.onboarding_completed?()
+      assert Config.welcome_path() == "/welcome"
+    end
+
+    test "welcome_path/0 is / after onboarding unless show_welcome_on_startup is true" do
+      Settings.put("onboarding_completed", true)
+      Settings.put("show_welcome_on_startup", false)
+
+      assert Config.onboarding_completed?()
+      refute Config.show_welcome_on_startup?()
+      assert Config.welcome_path() == "/"
+
+      Settings.put("show_welcome_on_startup", true)
+      assert Config.show_welcome_on_startup?()
+      assert Config.welcome_path() == "/welcome"
+    end
+  end
 end

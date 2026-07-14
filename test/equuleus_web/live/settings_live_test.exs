@@ -18,7 +18,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
   alias Equuleus.RAG
   alias Equuleus.Settings
   alias Equuleus.Workers.EmbedChunk
-  alias EquuleusWeb.SettingsLive
+  alias EquuleusWeb.Components.ProviderCard
 
   defp restore_setting(module, key) do
     original = Config.get(module, key)
@@ -72,7 +72,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
     test "the generic provider_card component renders differently for two different backends' specs" do
       ollama_html =
-        render_component(&SettingsLive.provider_card/1, %{
+        render_component(&ProviderCard.provider_card/1, %{
           name: "ollama",
           module: Equuleus.LLM.Backend.Ollama,
           spec: Equuleus.LLM.Backend.Ollama.config_spec(),
@@ -81,7 +81,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
         })
 
       anthropic_html =
-        render_component(&SettingsLive.provider_card/1, %{
+        render_component(&ProviderCard.provider_card/1, %{
           name: "anthropic",
           module: Equuleus.LLM.Backend.Anthropic,
           spec: Equuleus.LLM.Backend.Anthropic.config_spec(),
@@ -115,7 +115,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       )
 
       html =
-        render_component(&SettingsLive.provider_card/1, %{
+        render_component(&ProviderCard.provider_card/1, %{
           name: "anthropic",
           module: Equuleus.LLM.Backend.Anthropic,
           spec: Equuleus.LLM.Backend.Anthropic.config_spec(),
@@ -133,7 +133,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       # anywhere — `Equuleus.Config.get/3` falls straight through to `nil`,
       # proving the placeholder is driven by actual presence, not always on.
       html =
-        render_component(&SettingsLive.provider_card/1, %{
+        render_component(&ProviderCard.provider_card/1, %{
           name: "fake",
           module: EquuleusWeb.SettingsLiveTest.NeverConfiguredBackend,
           spec: [%{key: :api_key, type: :secret, label: "API Key", required: true}],

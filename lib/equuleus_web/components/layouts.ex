@@ -89,6 +89,37 @@ defmodule EquuleusWeb.Layouts do
   end
 
   @doc """
+  Minimal shell for the first-run onboarding wizard — brand + flash only,
+  no primary nav (the wizard is one composition, not a dashboard).
+  """
+  attr :flash, :map, required: true
+  slot :inner_block, required: true
+
+  def onboarding(assigns) do
+    ~H"""
+    <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
+      <div class="navbar-start">
+        <span class="flex w-fit items-center gap-2 text-primary">
+          <.logo class="size-8" />
+          <span class="text-lg font-semibold tracking-tight">Equuleus</span>
+        </span>
+      </div>
+      <div class="navbar-end">
+        <.theme_toggle />
+      </div>
+    </header>
+
+    <main class="px-4 py-8 sm:px-6 lg:px-8">
+      <div class="mx-auto max-w-2xl space-y-4">
+        {render_slot(@inner_block)}
+      </div>
+    </main>
+
+    <.flash_group flash={@flash} />
+    """
+  end
+
+  @doc """
   Renders the app logo inline (rather than via `<img>`) so its `currentColor`
   fill follows the surrounding text color across the light/dark theme, the
   same way the `<.icon>` heroicons do. See `priv/static/images/logo.svg` for

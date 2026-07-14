@@ -25,11 +25,18 @@ defmodule Equuleus.Materials.TextExtractor do
 
   @doc """
   Returns `true` if `pdftotext` (poppler) is installed and resolvable on
-  `PATH`. Intended for a future onboarding/settings screen to check before
-  enabling PDF ingestion — see `extract_pdf/1` for what happens if a PDF is
-  extracted anyway without it installed.
+  `PATH`. Used by onboarding/settings to check before enabling PDF ingestion —
+  see `extract_pdf/1` for what happens if a PDF is extracted anyway without
+  it installed.
   """
   def pdftotext_available?, do: System.find_executable("pdftotext") != nil
+
+  @doc """
+  Human-readable, per-OS install guidance for `pdftotext` (poppler), for
+  onboarding and other UI surfaces.
+  """
+  @spec pdftotext_install_hint() :: String.t()
+  def pdftotext_install_hint, do: String.trim(@pdftotext_missing_message)
 
   defp do_extract(ext, file_path) when ext in [".txt", ".md"], do: File.read(file_path)
   defp do_extract(".epub", file_path), do: extract_epub(file_path)

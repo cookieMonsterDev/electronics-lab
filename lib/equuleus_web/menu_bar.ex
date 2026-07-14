@@ -1,16 +1,12 @@
 defmodule EquuleusWeb.MenuBar do
   @moduledoc """
-  Native menu bar for the desktop shell (Phase 2.3 of
-  docs/improvement-plan.md) — wired into `Desktop.Window`'s `:menubar`
-  option in `Equuleus.Application`.
+  Native menu bar for the desktop shell — wired into `Desktop.Window`'s
+  `:menubar` option in `Equuleus.Application`.
 
   Only mounted when running in `:desktop` ui_mode (see
   `Equuleus.Config.ui_mode/0`); `:web` mode (browser dev loop, tests,
   headless CI) never starts a `Desktop.Window`, so this module is never
   invoked there.
-
-  Deliberately thin for now — there's no Settings or onboarding to link to
-  yet (future phases), so this is just File → Quit and Help → About.
   """
 
   use Desktop.Menu
@@ -21,6 +17,16 @@ defmodule EquuleusWeb.MenuBar do
   @impl true
   def handle_event("quit", menu) do
     Desktop.Window.quit()
+    {:noreply, menu}
+  end
+
+  def handle_event("settings", menu) do
+    Desktop.Window.load_url(EquuleusWindow, EquuleusWeb.Endpoint.url() <> "/settings")
+    {:noreply, menu}
+  end
+
+  def handle_event("setup_guide", menu) do
+    Desktop.Window.load_url(EquuleusWindow, EquuleusWeb.Endpoint.url() <> "/welcome")
     {:noreply, menu}
   end
 
@@ -44,9 +50,12 @@ defmodule EquuleusWeb.MenuBar do
     ~H"""
     <menubar>
       <menu label="File">
+        <item onclick="settings">Settings…</item>
+        <hr />
         <item onclick="quit">Quit</item>
       </menu>
       <menu label="Help">
+        <item onclick="setup_guide">Setup guide</item>
         <item onclick="about">About</item>
       </menu>
     </menubar>

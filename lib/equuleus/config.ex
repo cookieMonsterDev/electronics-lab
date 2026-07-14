@@ -74,6 +74,37 @@ defmodule Equuleus.Config do
   end
 
   @doc """
+  Whether the first-run onboarding wizard has been finished at least once
+  for the current database (`\"onboarding_completed\"` setting).
+  """
+  @spec onboarding_completed?() :: boolean()
+  def onboarding_completed? do
+    Equuleus.Settings.get("onboarding_completed", false) == true
+  end
+
+  @doc """
+  Whether the desktop window / browser should open `/welcome` on startup
+  even after onboarding has been completed (`\"show_welcome_on_startup\"`).
+  """
+  @spec show_welcome_on_startup?() :: boolean()
+  def show_welcome_on_startup? do
+    Equuleus.Settings.get("show_welcome_on_startup", false) == true
+  end
+
+  @doc """
+  Path the desktop window should load on launch: `/welcome` until onboarding
+  is complete, or whenever `show_welcome_on_startup?/0` is true; otherwise `/`.
+  """
+  @spec welcome_path() :: String.t()
+  def welcome_path do
+    if not onboarding_completed?() or show_welcome_on_startup?() do
+      "/welcome"
+    else
+      "/"
+    end
+  end
+
+  @doc """
   Resolves the `Req` options a caller should use for a request made on
   behalf of `module`: an explicit `:req_options` in `opts` wins, otherwise
   falls back to `module`'s configured `:req_options` (used in tests to

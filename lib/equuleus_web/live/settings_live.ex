@@ -11,6 +11,8 @@ defmodule EquuleusWeb.SettingsLive do
   alias Equuleus.Settings
   alias EquuleusWeb.Components.PathPicker
 
+  import EquuleusWeb.Components.ProviderCard, only: [provider_card: 1]
+
   @materials_dir_picker_id "materials-dir-picker"
 
   @impl true
@@ -28,7 +30,12 @@ defmodule EquuleusWeb.SettingsLive do
      |> assign_backend_pickers()
      |> assign_edgar_settings()
      |> assign_prompt_presets()
-     |> assign_data_storage()}
+     |> assign_data_storage()
+     |> assign_general_settings()}
+  end
+
+  defp assign_general_settings(socket) do
+    assign(socket, show_welcome_on_startup: Config.show_welcome_on_startup?())
   end
 
   defp assign_data_storage(socket) do
@@ -160,6 +167,20 @@ defmodule EquuleusWeb.SettingsLive do
      socket
      |> assign(edgar_user_agent: edgar_user_agent, scraper_user_agent: scraper_user_agent)
      |> put_flash(:info, "Saved SEC EDGAR settings.")}
+  end
+
+  # --- General ---------------------------------------------------------------
+
+  def handle_event("toggle_show_welcome_on_startup", %{"show" => show}, socket) do
+    enabled? = show in ["true", "on", "1"]
+    Settings.put("show_welcome_on_startup", enabled?)
+    {:noreply, assign(socket, show_welcome_on_startup: enabled?)}
+  end
+
+  def handle_event("toggle_show_welcome_on_startup", _params, socket) do
+    # Unchecked checkbox omits the "show" key from the form params.
+    Settings.put("show_welcome_on_startup", false)
+    {:noreply, assign(socket, show_welcome_on_startup: false)}
   end
 
   # --- Prompt presets --------------------------------------------------------
@@ -558,151 +579,6 @@ defmodule EquuleusWeb.SettingsLive do
     |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
   end
 
-  # --- AI Providers: the generic config_spec-driven card ------------------
-
-  attr :name, :string, required: true
-  attr :module, :atom, required: true
-  attr :spec, :list, required: true
-  attr :capabilities, :list, required: true
-  attr :test_result, :any, default: nil
-
-  def provider_card(assigns) do
-    ~H"""
-    <div id={"provider-card-#{@name}"} class="rounded-box border border-base-200 bg-base-100 p-4">
-      <div class="flex items-center justify-between gap-3">
-        <h3 class="font-semibold capitalize">{@name}</h3>
-        <div class="flex gap-1">
-          <span :for={cap <- @capabilities} class="badge badge-sm badge-ghost">{cap}</span>
-        </div>
-      </div>
-
-      <form
-        id={"provider-form-#{@name}"}
-        phx-submit="save_provider"
-        class="mt-3 space-y-1"
-      >
-        <input type="hidden" name="backend" value={@name} />
-        <.provider_field :for={field <- @spec} field={field} module={@module} name={@name} />
-
-        <div class="mt-2 flex items-center gap-3">
-          <.button id={"save-provider-#{@name}"}>Save</.button>
-          <button
-            type="button"
-            id={"test-connection-#{@name}"}
-            class="btn btn-sm"
-            phx-click="test_connection"
-            phx-value-backend={@name}
-          >
-            Test connection
-          </button>
-          <.test_result_badge name={@name} result={@test_result} />
-        </div>
-      </form>
-    </div>
-    """
-  end
-
-  attr :field, :map, required: true
-  attr :module, :atom, required: true
-  attr :name, :string, required: true
-
-  defp provider_field(assigns) do
-    ~H"""
-    <label class="fieldset mb-2 block">
-      <span class="label mb-1">
-        {@field.label}<span :if={@field.required} class="text-error">*</span>
-      </span>
-      <.provider_input field={@field} module={@module} name={@name} />
-    </label>
-    """
-  end
-
-  attr :field, :map, required: true
-  attr :module, :atom, required: true
-  attr :name, :string, required: true
-
-  defp provider_input(%{field: %{type: :secret}} = assigns) do
-    configured? = provider_field_configured?(assigns.module, assigns.field.key)
-    assigns = assign(assigns, :configured?, configured?)
-
-    ~H"""
-    <input
-      type="password"
-      id={"provider-#{@name}-#{@field.key}"}
-      name={"field[#{@field.key}]"}
-      value=""
-      placeholder={if @configured?, do: "•••• (set)", else: ""}
-      autocomplete="new-password"
-      class="w-full input"
-    />
-    """
-  end
-
-  defp provider_input(%{field: %{type: :select}} = assigns) do
-    assigns = assign(assigns, :current, provider_field_value(assigns.module, assigns.field.key))
-
-    ~H"""
-    <select id={"provider-#{@name}-#{@field.key}"} name={"field[#{@field.key}]"} class="w-full select">
-      <option :for={opt <- @field[:options] || []} value={opt} selected={opt == @current}>
-        {opt}
-      </option>
-    </select>
-    """
-  end
-
-  defp provider_input(assigns) do
-    assigns = assign(assigns, :current, provider_field_value(assigns.module, assigns.field.key))
-
-    ~H"""
-    <input
-      type="text"
-      id={"provider-#{@name}-#{@field.key}"}
-      name={"field[#{@field.key}]"}
-      value={@current}
-      class="w-full input"
-    />
-    """
-  end
-
-  defp provider_field_value(module, key) do
-    case Config.get(module, key) do
-      nil -> ""
-      value -> to_string(value)
-    end
-  end
-
-  defp provider_field_configured?(module, key), do: !is_nil(Config.get(module, key))
-
-  attr :name, :string, required: true
-  attr :result, :any, required: true
-
-  defp test_result_badge(%{result: nil} = assigns), do: ~H""
-
-  defp test_result_badge(%{result: {:ok, info}} = assigns) do
-    assigns = assign(assigns, :title, inspect(info))
-
-    ~H"""
-    <span
-      id={"test-result-#{@name}"}
-      class="badge badge-success gap-1"
-      title={@title}
-      data-result="ok"
-    >
-      <.icon name="hero-check-circle" class="size-3" /> Connected
-    </span>
-    """
-  end
-
-  defp test_result_badge(%{result: {:error, reason}} = assigns) do
-    assigns = assign(assigns, :reason, inspect(reason))
-
-    ~H"""
-    <span id={"test-result-#{@name}"} class="badge badge-error gap-1" data-result="error">
-      <.icon name="hero-x-circle" class="size-3" /> {@reason}
-    </span>
-    """
-  end
-
   @impl true
   def render(assigns) do
     ~H"""
@@ -711,6 +587,37 @@ defmodule EquuleusWeb.SettingsLive do
         Settings
         <:subtitle>Configure AI providers, SEC EDGAR access, and prompt presets.</:subtitle>
       </.header>
+
+      <section class="mb-8">
+        <h2 class="text-base font-semibold mb-1">General</h2>
+        <p class="text-sm text-base-content/70 mb-4">
+          First-run setup and startup preferences.
+        </p>
+
+        <div class="rounded-box border border-base-200 bg-base-100 p-4 max-w-xl space-y-3">
+          <form id="show-welcome-form" phx-change="toggle_show_welcome_on_startup">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                id="show-welcome-on-startup"
+                name="show"
+                value="true"
+                checked={@show_welcome_on_startup}
+                class="checkbox checkbox-sm"
+              />
+              <span class="text-sm">Show the setup guide on startup</span>
+            </label>
+          </form>
+
+          <.link
+            id="rerun-setup-guide"
+            navigate={~p"/welcome"}
+            class="btn btn-sm"
+          >
+            Re-run setup guide
+          </.link>
+        </div>
+      </section>
 
       <section class="mb-8">
         <h2 class="text-base font-semibold mb-1">AI Providers</h2>

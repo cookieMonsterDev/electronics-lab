@@ -24,6 +24,7 @@ defmodule EquuleusWeb.Router do
     live "/materials", MaterialsLive
     live "/materials/:id", MaterialLive
     live "/settings", SettingsLive
+    live "/welcome", OnboardingLive
   end
 
   # Other scopes may use custom stacks.
