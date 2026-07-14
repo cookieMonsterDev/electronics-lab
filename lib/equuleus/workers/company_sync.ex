@@ -28,7 +28,7 @@ defmodule Equuleus.Workers.CompanySync do
   def perform(%Oban.Job{args: %{"company_id" => company_id}}) do
     company = Companies.get_company!(company_id)
     {:ok, company} = Companies.update_sync_state(company, "running")
-    source = DataSources.fetch!(Map.get(company, :source) || DataSources.default_source())
+    source = DataSources.fetch!(company.source)
 
     with {:ok, profile} <-
            step(company_id, :profile, fn -> source.fetch_profile(company.cik) end),

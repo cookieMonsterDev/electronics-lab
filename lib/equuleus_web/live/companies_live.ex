@@ -110,7 +110,7 @@ defmodule EquuleusWeb.CompaniesLive do
         put_flash(
           socket,
           :error,
-          "SEC's ticker directory couldn't be loaded. Check server logs (likely a missing/invalid EDGAR_USER_AGENT) and try again."
+          "The ticker directory couldn't be loaded. Check your data-source contact settings (e.g. EDGAR user agent in Settings) and try again."
         )
       else
         socket
@@ -371,7 +371,7 @@ defmodule EquuleusWeb.CompaniesLive do
         <div class="modal-box">
           <h3 class="text-lg font-semibold">Add company</h3>
           <p class="text-sm text-base-content/70 mt-1">
-            Search SEC's ticker directory by ticker or company name.
+            Search the ticker directory by ticker or company name.
           </p>
 
           <input

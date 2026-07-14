@@ -56,6 +56,13 @@ defmodule Equuleus.Companies do
   end
 
   def create_company(attrs) do
+    attrs =
+      Map.put_new(
+        Enum.into(attrs, %{}),
+        :source,
+        Equuleus.DataSources.default_source()
+      )
+
     %Company{}
     |> Company.changeset(attrs)
     |> Repo.insert()

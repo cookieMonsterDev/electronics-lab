@@ -15,6 +15,7 @@ defmodule Equuleus.Companies.Company do
     field :fiscal_year_end, :string
     field :website, :string
     field :state_of_incorporation, :string
+    field :source, :string, default: "edgar"
     field :status, :string, default: "active"
     field :last_synced_at, :utc_datetime
     field :sync_state, :string, default: "idle"
@@ -36,6 +37,7 @@ defmodule Equuleus.Companies.Company do
       :fiscal_year_end,
       :website,
       :state_of_incorporation,
+      :source,
       :status,
       :sync_state,
       :sync_error,
@@ -45,6 +47,7 @@ defmodule Equuleus.Companies.Company do
     |> validate_required([:cik, :name])
     |> validate_inclusion(:status, @statuses)
     |> validate_inclusion(:sync_state, @sync_states)
+    |> validate_inclusion(:source, Equuleus.DataSources.source_names())
     |> unique_constraint(:cik)
   end
 end

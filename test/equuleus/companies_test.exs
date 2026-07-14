@@ -10,12 +10,13 @@ defmodule Equuleus.CompaniesTest do
     Enum.into(attrs, %{cik: "1045810", name: "NVIDIA CORP", ticker: "NVDA", exchange: "Nasdaq"})
   end
 
-  test "create_company/1 pads the CIK and defaults status/sync_state" do
+  test "create_company/1 pads the CIK and defaults status/sync_state/source" do
     assert {:ok, company} = Companies.create_company(company_attrs(%{}))
 
     assert company.cik == "0001045810"
     assert company.status == "active"
     assert company.sync_state == "idle"
+    assert company.source == "edgar"
   end
 
   test "create_company/1 requires cik and name" do
