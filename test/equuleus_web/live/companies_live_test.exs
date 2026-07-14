@@ -123,4 +123,43 @@ defmodule EquuleusWeb.CompaniesLiveTest do
     refute has_element?(view, "#companies-#{company.id}")
     assert has_element?(view, "#companies-empty")
   end
+
+  test "Update data enqueues a sync job per active company", %{conn: conn} do
+    nvidia = create_company!(%{})
+    apple = create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+
+    archived =
+      create_company!(%{cik: "789019", name: "Microsoft", ticker: "MSFT"})
+      |> then(fn c ->
+        {:ok, c} = Companies.archive_company(c)
+        c
+      end)
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    view |> element("#update-data-button") |> render_click()
+
+    assert_enqueued(worker: Equuleus.Workers.CompanySync, args: %{"company_id" => nvidia.id})
+    assert_enqueued(worker: Equuleus.Workers.CompanySync, args: %{"company_id" => apple.id})
+    refute_enqueued(worker: Equuleus.Workers.CompanySync, args: %{"company_id" => archived.id})
+
+    assert has_element?(view, "#company-#{nvidia.id}-sync", "queued")
+    assert has_element?(view, "#company-#{apple.id}-sync", "queued")
+  end
+
+  test "live-updates a row sync badge when the worker broadcasts progress", %{conn: conn} do
+    company = create_company!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    {:ok, company} = Companies.update_sync_state(company, "running")
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, {:running, :profile}})
+
+    assert has_element?(view, "#company-#{company.id}-sync", "syncing")
+
+    {:ok, _} = Companies.update_sync_state(company, "idle")
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+
+    assert has_element?(view, "#company-#{company.id}-sync", "idle")
+  end
 end

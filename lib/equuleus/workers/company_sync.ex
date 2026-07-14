@@ -10,7 +10,7 @@ defmodule Equuleus.Workers.CompanySync do
   use Oban.Worker,
     queue: :sync,
     max_attempts: 3,
-    unique: [period: 60, states: :incomplete]
+    unique: [period: 600, fields: [:args], keys: [:company_id], states: :incomplete]
 
   alias Equuleus.Companies
   alias Equuleus.Edgar

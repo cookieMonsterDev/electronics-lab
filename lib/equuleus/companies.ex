@@ -203,6 +203,42 @@ defmodule Equuleus.Companies do
     company |> Company.changeset(attrs) |> Repo.update()
   end
 
+  @doc """
+  Enqueues `Equuleus.Workers.CompanySync` for one company and sets its
+  sync_state to `"queued"`. Oban's unique constraint (per `company_id`,
+  ~10 min) dedupes double-clicks.
+  """
+  def enqueue_sync(%Company{} = company) do
+    {:ok, job} =
+      Oban.insert(Equuleus.Workers.CompanySync.new(%{"company_id" => company.id}))
+
+    {:ok, company} = update_sync_state(company, "queued")
+    {:ok, job, company}
+  end
+
+  @doc """
+  Enqueues one `CompanySync` job per company via `Oban.insert_all/1` and
+  marks each `"queued"`. Empty lists are a no-op. Callers typically pass
+  only active companies (e.g. the current list view without archived).
+  """
+  def enqueue_sync_all(companies) when is_list(companies) do
+    case companies do
+      [] ->
+        :ok
+
+      companies ->
+        companies
+        |> Enum.map(&Equuleus.Workers.CompanySync.new(%{"company_id" => &1.id}))
+        |> Oban.insert_all()
+
+        Enum.each(companies, fn company ->
+          {:ok, _} = update_sync_state(company, "queued")
+        end)
+
+        :ok
+    end
+  end
+
   @doc "PubSub topic for a company's sync progress; see `Equuleus.Workers.CompanySync`."
   def sync_topic(company_id), do: "company_sync:#{company_id}"
 

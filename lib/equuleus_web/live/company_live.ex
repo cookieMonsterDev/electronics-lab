@@ -4,7 +4,6 @@ defmodule EquuleusWeb.CompanyLive do
   alias Equuleus.Companies
   alias Equuleus.Financials
   alias Equuleus.RAG
-  alias Equuleus.Workers.CompanySync
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -18,9 +17,7 @@ defmodule EquuleusWeb.CompanyLive do
   @impl true
   def handle_event("sync", _params, socket) do
     company = socket.assigns.company
-
-    {:ok, _job} = Oban.insert(CompanySync.new(%{"company_id" => company.id}))
-    {:ok, company} = Companies.update_sync_state(company, "queued")
+    {:ok, _job, company} = Companies.enqueue_sync(company)
 
     {:noreply, assign(socket, company: company, syncing_step: :queued)}
   end

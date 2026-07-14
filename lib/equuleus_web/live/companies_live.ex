@@ -12,7 +12,8 @@ defmodule EquuleusWeb.CompaniesLive do
        page_title: "Companies",
        show_add_modal: false,
        ticker_query: "",
-       ticker_results: []
+       ticker_results: [],
+       subscribed_company_ids: MapSet.new()
      )}
   end
 
@@ -31,6 +32,8 @@ defmodule EquuleusWeb.CompaniesLive do
         status: status
       )
 
+    if connected?(socket), do: subscribe_to_companies(companies)
+
     {:noreply,
      socket
      |> assign(
@@ -38,9 +41,14 @@ defmodule EquuleusWeb.CompaniesLive do
        sort_by: sort_by,
        sort_dir: sort_dir,
        status: status,
-       companies_count: length(companies)
+       companies_count: length(companies),
+       subscribed_company_ids: MapSet.new(Enum.map(companies, & &1.id))
      )
      |> stream(:companies, companies, reset: true)}
+  end
+
+  defp subscribe_to_companies(companies) do
+    Enum.each(companies, &Companies.subscribe_to_sync(&1.id))
   end
 
   @impl true
@@ -61,6 +69,28 @@ defmodule EquuleusWeb.CompaniesLive do
 
   def handle_event("filter_status", %{"status" => status}, socket) do
     {:noreply, push_patch(socket, to: build_path(socket, status: status))}
+  end
+
+  def handle_event("update_all", _params, socket) do
+    # Always enqueue active companies only — archived rows stay frozen even
+    # when the current filter shows "All".
+    companies = Companies.list_companies(status: "active")
+    :ok = Companies.enqueue_sync_all(companies)
+
+    socket =
+      Enum.reduce(companies, socket, fn company, acc ->
+        updated = Companies.get_company!(company.id)
+        stream_insert(acc, :companies, updated)
+      end)
+
+    flash =
+      case length(companies) do
+        0 -> "No active companies to update."
+        1 -> "Queued 1 company for update."
+        n -> "Queued #{n} companies for update."
+      end
+
+    {:noreply, put_flash(socket, :info, flash)}
   end
 
   def handle_event("open_add_modal", _params, socket) do
@@ -92,9 +122,15 @@ defmodule EquuleusWeb.CompaniesLive do
   def handle_event("select_ticker", %{"cik" => cik, "ticker" => ticker, "name" => name}, socket) do
     case Companies.create_company(%{cik: cik, ticker: ticker, name: name}) do
       {:ok, company} ->
+        if connected?(socket), do: Companies.subscribe_to_sync(company.id)
+
         {:noreply,
          socket
-         |> assign(show_add_modal: false, companies_count: socket.assigns.companies_count + 1)
+         |> assign(
+           show_add_modal: false,
+           companies_count: socket.assigns.companies_count + 1,
+           subscribed_company_ids: MapSet.put(socket.assigns.subscribed_company_ids, company.id)
+         )
          |> stream_insert(:companies, company, at: 0)
          |> put_flash(:info, "Added #{company.name} (#{company.ticker}).")}
 
@@ -123,6 +159,16 @@ defmodule EquuleusWeb.CompaniesLive do
      socket
      |> assign(companies_count: socket.assigns.companies_count - 1)
      |> stream_delete(:companies, company)}
+  end
+
+  @impl true
+  def handle_info({:company_sync, company_id, _message}, socket) do
+    if MapSet.member?(socket.assigns.subscribed_company_ids, company_id) do
+      company = Companies.get_company!(company_id)
+      {:noreply, stream_insert(socket, :companies, company)}
+    else
+      {:noreply, socket}
+    end
   end
 
   defp build_path(socket, overrides) do
@@ -183,6 +229,13 @@ defmodule EquuleusWeb.CompaniesLive do
         Companies
         <:subtitle>Track companies and sync their filings into the knowledge base.</:subtitle>
         <:actions>
+          <.button
+            id="update-data-button"
+            phx-click="update_all"
+            disabled={@companies_count == 0}
+          >
+            <.icon name="hero-arrow-path" class="size-4" /> Update data
+          </.button>
           <.button id="add-company-button" variant="primary" phx-click="open_add_modal">
             <.icon name="hero-plus" class="size-4" /> Add company
           </.button>
@@ -274,7 +327,12 @@ defmodule EquuleusWeb.CompaniesLive do
             <td>{company.exchange}</td>
             <td>
               <span class={["badge", elem(status_badge(company), 0)]}>{elem(status_badge(company), 1)}</span>
-              <span class={["badge", elem(sync_badge(company), 0)]}>{elem(sync_badge(company), 1)}</span>
+              <span
+                id={"company-#{company.id}-sync"}
+                class={["badge", elem(sync_badge(company), 0)]}
+              >
+                {elem(sync_badge(company), 1)}
+              </span>
             </td>
             <td>
               {company.last_synced_at && Calendar.strftime(company.last_synced_at, "%Y-%m-%d %H:%M")}
