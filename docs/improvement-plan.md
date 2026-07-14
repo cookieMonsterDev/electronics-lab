@@ -217,19 +217,20 @@ Extend the existing CI: keep `mix precommit` on Linux for every PR (headless, `:
 
 ---
 
-## Phase 7 — Features & extensibility
+## Phase 7 — Features & extensibility — ✅ Complete
 
-### 7.1 "Update data" button (M)
+### 7.1 "Update data" button (M) — ✅ Done (`7265074`)
 
-`CompaniesLive`: an "Update data" button enqueuing one `Workers.CompanySync` per tracked company (`Oban.insert_all`), with a `unique` option (per `company_id`, ~10 min) so double-clicks don't stack; the `sync` queue concurrency (3) + EDGAR rate limiter handle load. Per-row live status via the existing sync PubSub; per-company refresh on `CompanyLive`. Independent of everything above — can ship anytime.
+`CompaniesLive`: an "Update data" button enqueues one `Workers.CompanySync` per **active** company via `Companies.enqueue_sync_all/1` (`Oban.insert_all`), with Oban `unique: [period: 600, keys: [:company_id], …]` so double-clicks don't stack; the `sync` queue concurrency (3) + EDGAR rate limiter handle load. Per-row live status via existing sync PubSub subscriptions on the list; `CompanyLive` uses `Companies.enqueue_sync/1`.
 
-### 7.2 Data-source adapter pattern (L)
+### 7.2 Data-source adapter pattern (L) — ✅ Done (`4a237ef`, `887c3a3`)
 
-EDGAR specifics currently leak across `edgar.ex`, `companies.ex` (archive URL template), `financials.ex` (companyfacts shape), and `workers/company_sync.ex` (form names). Define an `Equuleus.DataSource` behaviour (`lookup_identifier/1`, `fetch_profile/1`, `fetch_filings/1`, `fetch_financials/1`, `filing_document_url/1`, `source_name/0`, `capabilities/0`), move SEC specifics into `Equuleus.DataSource.Edgar`, normalize at the adapter boundary, add `companies.source` column + registry mirroring `LLM.@backends`. Pure refactor first (tests green), then schema/UI. Adapter picker in "Add company" stays hidden while only one source exists.
+- **7.2a**: `Equuleus.DataSource` behaviour + `Equuleus.DataSource.Edgar` + `Equuleus.DataSources` registry. SEC camelCase / Archive URLs / companyfacts nesting normalized at the adapter; `CompanySync` / `Companies.sync_profile` / `Financials.sync_facts` consume normalized shapes (legacy raw payloads still accepted for fixtures).
+- **7.2b**: `companies.source` column (default `"edgar"`); sync resolves `DataSources.fetch!(company.source)`. Add-company adapter picker stays hidden (single source); copy softened off hard-coded "SEC's ticker directory".
 
-### 7.3 Extension points doc (S)
+### 7.3 Extension points doc (S) — ✅ Done
 
-A `docs/extending.md` cementing the "generic app" contract — how to add: an **LLM provider** (Backend behaviour + `config_spec/0` + registry entry ⇒ settings card appears automatically), a **data source** (7.2 behaviour + registry), a **chat tool** (entry in `chat/tools.ex` — neutral JSON-Schema spec + `execute/2`), a **material kind** (extractor clause + `Material.kind` enum value), a **prompt preset** (pure data). Doubles as the review checklist for keeping new code behind these seams.
+[`docs/extending.md`](extending.md) — how to add an LLM provider, data source, chat tool, material kind, or prompt preset, plus a PR review checklist.
 
 ---
 
@@ -374,3 +375,16 @@ One workstream on `master` (no parallel worktrees — everything converges on on
 | 5 Onboarding wizard | `d44f1c4` | `EquuleusWeb.OnboardingLive` at `/welcome`; extracted `EquuleusWeb.Components.ProviderCard`; `Config.welcome_path/0` / `onboarding_completed?` / `show_welcome_on_startup?`; desktop `url:` + MenuBar Setup guide / Settings; Settings General section; `TextExtractor.pdftotext_install_hint/0`; `Layouts.onboarding/1`. |
 
 **Phase 5 complete.** **Next up**: Phase 6 (packaging & distribution) for a shippable install, or Phase 7.1 ("Update data" button) as an independent smaller feature anytime.
+
+### 2026-07-14 — Phase 7 (features & extensibility) complete
+
+Three feature commits on `master` (7.1 → 7.2a → 7.2b), then `docs/extending.md` + this progress update. Packaging (Phase 6) deferred; 7.1/7.2/7.3 are independent of installers.
+
+| Item | Commit | Notes |
+|---|---|---|
+| 7.1 Bulk Update data | `7265074` | `Companies.enqueue_sync/1` + `enqueue_sync_all/1`; CompaniesLive button + PubSub row badges; unique period 600s. |
+| 7.2a DataSource adapter | `4a237ef` | Behaviour + Edgar adapter + DataSources registry; normalize at boundary. |
+| 7.2b `companies.source` | `887c3a3` | Migration + schema; sync via `company.source`. |
+| 7.3 Extending doc | `a609142` | `docs/extending.md`. |
+
+**Phase 7 complete.** **Next up**: Phase 6 (packaging & distribution), or Phase 8 quality items as time allows.
