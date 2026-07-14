@@ -159,14 +159,18 @@ Bug caught during implementation: the original `set_default_prompt_preset/1` bui
 
 `Equuleus.Desktop.Dialog` — thin wrapper over `:wx` `wxFileDialog`/`wxDirDialog`, plus `EquuleusWeb.Components.PathPicker`, a plain path-text-input fallback LiveComponent for `:web` mode. `open_file/1`, `save_file/1`, `open_directory/1` all return `{:ok, path} | :cancelled | {:error, reason}`, and return `{:error, :unsupported}` outside `:desktop` ui_mode without touching `:wx` at all. Wx-env sharing: reuses `Desktop.Env.wx_env/0` (the `:desktop` OTP app's own singleton `:wx.new/1` environment, already running regardless of whether a `Desktop.Window` exists) via `:wx.set_env/1` in the calling process, rather than creating a second `:wx.new/1` environment — the elixir-desktop backend's own comments flag a second wx instance as unsafe on macOS. All `:wx` calls go through the same `apply/3`-based indirection the `desktop` dependency itself uses internally, so the module compiles clean under `--warnings-as-errors` even where `:wx` isn't available (headless CI). `PathPicker` sends `{:path_selected, id, path}` to the parent LiveView on submit. Real end-to-end desktop-mode dialog interaction wasn't manually clicked through (no safe way to script native GUI clicks) — verified instead by reading `deps/desktop` source and confirming exact function/arity against this machine's real `wx-2.5.3` via `module_info/1`, same verification bar as 2.4's `pdftotext`/Ollama detection. Used by 4.2, 4.3, and (later) onboarding.
 
-### 4.2 Choose / create / switch the database file (M–L)
+### 4.2 Choose / create / switch the database file (M–L) — ✅ Done (`f2eb31b`)
 
-In Settings → Data & Storage (and onboarding):
+New `Equuleus.Database` context + a "Data & Storage" section in `SettingsLive` (sits between "AI Providers" and "SEC EDGAR"), built exactly as planned:
 
-- **Create new database…** — save-dialog for a `.db` path; **Open existing database…** — open-dialog.
-- On open, validate before committing: file has the SQLite magic header; `PRAGMA integrity_check`; schema fingerprint (has our tables / `schema_migrations`); pending migrations → prompt ("This database will be upgraded — a backup copy will be made first"), copy the file aside, migrate. Reject with a clear message if the vec-table embedding dimension conflicts with the configured embed model (3.2) — offer re-embed.
-- **Switch mechanics**: write the new path to `bootstrap.json`, then restart the `Equuleus.Persistence` subtree (1.2) — Repo, Oban, TickerCache come back up on the new file; broadcast a PubSub `:database_switched` so LiveViews re-fetch. Fallback if subtree restart proves flaky in practice: prompt-to-relaunch (the bootstrap file already points at the new DB).
-- Show current path + "Reveal in Finder/Explorer" in Settings.
+- **Create new database…** / **Open existing database…** — `Dialog.save_file/1`/`open_file/1` on desktop, `PathPicker` live components in `:web` mode.
+- **Validation pipeline**, all against the candidate file directly via a standalone read-only `Exqlite.Sqlite3.open/2` connection (never disturbing the running `Repo`): SQLite magic-header check (first 16 bytes via `IO.binread/2`, cheaper than opening), `PRAGMA integrity_check`, schema fingerprint against `sqlite_master`, and pending-migrations detection (diffs the on-disk migration files under `Ecto.Migrator.migrations_path/1` against the candidate's `schema_migrations` rows — reflects what the code *would* migrate to, not the running repo's applied set). Pending migrations → backup-then-migrate prompt, not a hard rejection.
+- **Switch mechanics**: `Equuleus.Database.switch_to/1` writes the new path via a new `Equuleus.Bootstrap.put_database_path/1` (preserving `secret_key_base`) **and** `Application.put_env(:equuleus, Equuleus.Repo, database: new_path)` — the bootstrap-file write alone doesn't affect the already-booted app env (`runtime.exs` only runs at boot), so the `put_env` is what makes the restarted `Repo` actually rebind — then restarts the `Equuleus.Persistence` subtree via `Supervisor.terminate_child/2` + `restart_child/2` against the top-level `Equuleus.Supervisor`. Live restart worked cleanly in testing (proven against a real temp SQLite file, not a mock) — the plan's documented relaunch-prompt fallback exists only as the error path if `restart_child/2` ever returns `{:error, _}`, and wasn't needed.
+- Broadcasts `{:database_switched, path}` on PubSub topic `"database"` (`Equuleus.Database.subscribe/0`); `SettingsLive` itself subscribes today (updates shown path, runs the post-switch embedding-dimension check below) — other LiveViews (chat/materials/companies) aren't wired as subscribers yet, that's for whoever needs live-refresh-on-switch next.
+- **Embedding-dimension conflict on open**: runs on the `:database_switched` broadcast (after the new DB is live, so its own `committed_embedding` setting can be read), reusing `RAG.probe_embedding_dimension/2` + `compare_embedding_dimension/1` + `switch_embedding_dimension/3` from the 3.2-gap work — no reimplementation. Skipped when the opened DB has no chunks yet.
+- Shows current database path + a "Reveal in Finder/Explorer" button (desktop-only, branches on `:os.type()`: `open --reveal` / `explorer /select,` / `xdg-open`).
+
+**Note for later**: `Persistence.skip_migrations?/0` returns `true` unless `RELEASE_NAME` is set, so auto-migration on switch (via the `Ecto.Migrator` child already in `Persistence`) only actually runs in a packaged release — a bare `mix`/dev-desktop run won't auto-migrate a newly-created or older DB on switch today. One-line fix (explicit `Ecto.Migrator.run` call in `switch_to/1`) if dev-desktop auto-migrate-on-switch is ever wanted; not done here to avoid deviating from "let the normal migration path run it."
 
 ### 4.3 Materials storage directory (M)
 
@@ -334,3 +338,15 @@ Two genuinely independent pieces, parallel worktree agents: 4.1 (native dialogs)
 | 3.2 gap: embedding-dimension guard | `7e1aed4` | See corrected 3.2 section above. |
 
 **Next up**: 4.2 (DB choose/create/switch), which depends on both pieces landed here — the `Equuleus.Desktop.Dialog` open/save-file pickers for choosing a `.db` path, and `Equuleus.RAG.probe_embedding_dimension/2` + `compare_embedding_dimension/1` for rejecting/offering-re-embed on a foreign DB whose embedding dimension doesn't match the active backend. Then 4.3 (materials directory), which also depends on 4.1's dialogs and reuses the "Data & Storage" Settings section 4.2 will create.
+
+### 2026-07-14 — Phase 4.2 (DB choose/create/switch) complete
+
+One workstream (worktree agent), verified (`mix precommit`) before merging into `master`. Clean fast-forward, no conflicts. Final state: **348 tests passing, `mix precommit` clean.**
+
+| Item | Commit | Notes |
+|---|---|---|
+| 4.2 DB choose/create/switch | `f2eb31b` | See corrected 4.2 section above — new `Equuleus.Database` context, `Bootstrap.put_database_path/1`, live `Equuleus.Persistence` subtree restart (proved against a real temp SQLite file), validation pipeline, embedding-dimension conflict check reusing the 3.2-gap `RAG` functions. |
+
+The "Data & Storage" section in `SettingsLive` is structured as a `<div id="database-settings">` "Database" subsection inside the `<section>` — a future "Materials" subsection (4.3) is meant to be added as a sibling `<div>` inside the same `<section>`, reusing the same desktop-vs-`PathPicker` branching pattern, without restructuring what's there.
+
+**Next up**: 4.3 (materials storage directory) — stop writing to `priv/uploads/`, add the `materials_dir` setting, and slot a "Materials" subsection into the "Data & Storage" section just built.
