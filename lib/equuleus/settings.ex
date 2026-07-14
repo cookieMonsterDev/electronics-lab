@@ -1,47 +1,27 @@
 defmodule Equuleus.Settings do
   @moduledoc """
-  Generic, DB-backed key/value settings store — the "Phase 3" layer
-  `docs/improvement-plan.md` describes as sitting ahead of `Application`
-  config in `Equuleus.Config.get/3`.
+  Generic DB-backed key/value settings store, checked ahead of
+  `Application` config in `Equuleus.Config.get/3`.
 
   ## API
 
-  `get/2` / `put/2` read and write arbitrary JSON-encodable terms (string,
-  number, bool, map, list) under a `key` (atom or string; stored/cached as
-  a string). `get_secret/2` / `put_secret/2` are the same contract, but the
-  value is encrypted at rest via `Equuleus.Vault` — see
-  `Equuleus.Settings.SecretSetting` for why that's a second schema over the
-  same `settings` table rather than a per-row flag, and why a given `key`
-  must only ever be used with one pair (`get`/`put` *or*
-  `get_secret`/`put_secret`), never both.
+  `get/2` / `put/2` store JSON-encodable terms under a key. `get_secret/2`
+  / `put_secret/2` encrypt at rest via `Equuleus.Vault` — a second schema
+  over the same `settings` table (see `SecretSetting`). A given key must
+  only ever use one pair, never both.
 
   ## Cache
 
-  Reads are cached in `:persistent_term`, populated lazily per key on first
-  `get`/`get_secret` (no whole-table warm-up, no app-boot step). `put`/
-  `put_secret` write through to SQLite and then update the cache directly
-  with the new value — not merely invalidate-and-let-the-next-read-repopulate
-  — so a `put/2` followed immediately by a `get/2` in the same process (or
-  any other process) is guaranteed to observe the new value with no stale
-  window.
-
-  Cache entries distinguish "found value" from "not set", so a lookup that
-  misses doesn't get confused with a lookup that legitimately stored `nil`,
-  and callers passing different `default`s to repeated `get/2` calls for an
-  unset key each get their own default rather than whatever the first
-  caller happened to pass.
+  Reads are cached in `:persistent_term`, populated lazily. Puts write
+  through to SQLite and update the cache so the next get sees the new
+  value with no stale window. Cache entries distinguish "found" from
+  "not set" so a stored `nil` isn't confused with a miss.
 
   ## Resilience
 
-  Lookups treat the settings store as a best-effort override layer: any
-  error while reading from the database (table not yet migrated, no
-  sandbox connection checked out in a test process, `Equuleus.Persistence`
-  mid-restart during a future DB-switch — see `docs/improvement-plan.md`,
-  4.2) is caught and treated the same as "no override set", falling back to
-  `default`. This is what lets `Equuleus.Config.get/3` unconditionally check
-  `Equuleus.Settings` ahead of `Application` config without every existing
-  caller (including ones running in bare `ExUnit.Case` tests with no DB
-  sandbox checkout) suddenly needing database access.
+  Any read error (table not migrated, no sandbox checkout, Persistence
+  mid-restart) is treated as "no override" and falls back to `default`,
+  so `Config.get/3` can always check Settings without requiring a DB.
   """
 
   alias Equuleus.Repo

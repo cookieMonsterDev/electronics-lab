@@ -17,8 +17,6 @@ defmodule EquuleusWeb.SettingsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    # The Data & Storage section reacts to database switches (its own and
-    # any future ones) via the `Equuleus.Database` PubSub contract.
     if connected?(socket), do: Database.subscribe()
 
     {:ok,
@@ -89,8 +87,6 @@ defmodule EquuleusWeb.SettingsLive do
     assign(socket, prompt_presets: Chat.list_prompt_presets())
   end
 
-  # --- AI providers -------------------------------------------------------
-
   @impl true
   def handle_event("save_provider", %{"backend" => backend, "field" => field_params}, socket) do
     case LLM.backend_module(backend) do
@@ -149,8 +145,6 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign(socket, pending_embed_switch: nil)}
   end
 
-  # --- SEC EDGAR -----------------------------------------------------------
-
   def handle_event(
         "save_edgar_settings",
         %{"edgar_user_agent" => edgar_user_agent, "scraper_user_agent" => scraper_user_agent},
@@ -169,8 +163,6 @@ defmodule EquuleusWeb.SettingsLive do
      |> put_flash(:info, "Saved SEC EDGAR settings.")}
   end
 
-  # --- General ---------------------------------------------------------------
-
   def handle_event("toggle_show_welcome_on_startup", %{"show" => show}, socket) do
     enabled? = show in ["true", "on", "1"]
     Settings.put("show_welcome_on_startup", enabled?)
@@ -178,12 +170,9 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("toggle_show_welcome_on_startup", _params, socket) do
-    # Unchecked checkbox omits the "show" key from the form params.
     Settings.put("show_welcome_on_startup", false)
     {:noreply, assign(socket, show_welcome_on_startup: false)}
   end
-
-  # --- Prompt presets --------------------------------------------------------
 
   def handle_event("open_add_preset_modal", _params, socket) do
     {:noreply, assign(socket, show_preset_modal: true, editing_preset: nil)}
@@ -238,11 +227,6 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign_prompt_presets(socket)}
   end
 
-  # --- Data & Storage: database file --------------------------------------
-
-  # Desktop mode: native dialogs. Web mode uses the `PathPicker`
-  # LiveComponents below, which arrive as `{:path_selected, id, path}`
-  # messages in `handle_info/2`.
   def handle_event("create_database", _params, socket) do
     case Dialog.save_file(
            title: "Create new database",
@@ -323,9 +307,6 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign(socket, pending_db_reembed: nil)}
   end
 
-  # --- Data & Storage: materials directory --------------------------------
-
-  # Desktop mode: open the native directory chooser.
   def handle_event("choose_materials_dir", _params, socket) do
     case Dialog.open_directory(title: "Choose materials directory") do
       {:ok, path} ->
@@ -369,13 +350,8 @@ defmodule EquuleusWeb.SettingsLive do
     end
   end
 
-  # Switching the embedding backend can silently corrupt vector search if
-  # the new backend's embed model has a different vector dimension than
-  # what `chunk_embeddings` is currently sized for (e.g. Ollama's
-  # 768-dim nomic-embed-text vs. OpenAI's 1536-dim default). Probe the
-  # *new* backend's actual dimension before committing to the switch —
-  # see `Equuleus.RAG.probe_embedding_dimension/2` — rather than trusting
-  # a hardcoded model→dimension table (embed models are free-text config).
+  # Probe the new backend's embed dimension before switching — a mismatch
+  # with `chunk_embeddings` would corrupt vector search.
   defp attempt_embed_backend_switch(backend, socket) do
     case RAG.probe_embedding_dimension(backend) do
       {:ok, dimension} ->
@@ -410,8 +386,6 @@ defmodule EquuleusWeb.SettingsLive do
     |> put_flash(:info, "Switched the active embedding backend to #{backend}.")
   end
 
-  # --- Data & Storage: helpers --------------------------------------------
-
   @impl true
   def handle_info({:path_selected, "create-database-picker", path}, socket) do
     do_create_database(path, socket)
@@ -425,11 +399,6 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, set_pending_materials_dir(socket, path)}
   end
 
-  # The `Equuleus.Database` broadcast contract: fired after any successful
-  # switch (this LiveView's own, or a future onboarding/menu switch). We
-  # re-read the active path and, since we may now be sitting on a foreign
-  # database, check whether its committed embedding dimension conflicts with
-  # the active embedding backend and offer a re-embed if so.
   def handle_info({:database_switched, path}, socket) do
     {:noreply,
      socket
@@ -440,7 +409,6 @@ defmodule EquuleusWeb.SettingsLive do
   defp do_create_database(path, socket) do
     case Database.create_new(path) do
       :ok ->
-        # The `:database_switched` broadcast updates `current_database_path`.
         {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
 
       {:error, {:restart_failed, _reason}} ->
@@ -468,8 +436,6 @@ defmodule EquuleusWeb.SettingsLive do
   defp commit_database_switch(socket, path) do
     case Database.switch_to(path) do
       :ok ->
-        # `current_database_path` + the embedding-conflict check happen when
-        # the `:database_switched` broadcast comes back to `handle_info/2`.
         put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
 
       {:error, {:restart_failed, _reason}} ->
@@ -477,13 +443,8 @@ defmodule EquuleusWeb.SettingsLive do
     end
   end
 
-  # After landing on a (possibly foreign) database, reuse the same
-  # probe-and-compare logic the embedding-backend picker uses
-  # (`Equuleus.RAG.probe_embedding_dimension/2` +
-  # `compare_embedding_dimension/1`) to detect a dimension conflict between
-  # the database's committed embeddings and the active embedding backend,
-  # and offer the existing re-embed flow. Skipped entirely when the database
-  # has no embedded chunks to conflict (e.g. a freshly created one).
+  # After a DB switch, offer re-embed if committed dimension conflicts with
+  # the active embedding backend.
   defp check_embedding_conflict(socket) do
     if RAG.chunk_count() > 0 and not is_nil(RAG.committed_embedding()) do
       backend = LLM.embed_backend_name()

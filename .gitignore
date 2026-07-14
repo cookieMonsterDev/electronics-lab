@@ -52,3 +52,6 @@ npm-debug.log
 
 # Local environment variables (see .env.example)
 /.env
+
+/.claude
+/.agents

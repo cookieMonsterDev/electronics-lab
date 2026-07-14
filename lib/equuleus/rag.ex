@@ -287,11 +287,8 @@ defmodule Equuleus.RAG do
   `opts` is forwarded to `Equuleus.LLM.embed/2` (e.g. `:req_options` for
   tests). Returns `{:ok, dimension} | {:error, reason}`.
 
-  Exposed as its own public function — rather than inlined in
-  `EquuleusWeb.SettingsLive` — so it can be called independently by that
-  LiveView's embedding-backend picker today, and later by the
-  foreign-database-open validation (`docs/improvement-plan.md`, Phase
-  4.2) without duplicating the probe.
+  Exposed publicly so Settings and foreign-database-open validation can
+  share the same probe without duplicating it.
   """
   @spec probe_embedding_dimension(String.t() | module(), keyword()) ::
           {:ok, pos_integer()} | {:error, term()}
@@ -334,9 +331,8 @@ defmodule Equuleus.RAG do
   Records `provider`/`model`/`dimension` as the embedding config the
   `chunk_embeddings` table is committed to. Called automatically the
   first time an embedding is ever inserted (see `insert_embeddings/2`)
-  and by `switch_embedding_dimension/3`; exposed publicly since the
-  foreign-database-open validation (Phase 4.2) will want to read/write
-  this same key against whichever database is currently open.
+  and by `switch_embedding_dimension/3`; also used when validating a
+  foreign database on open.
   """
   @spec put_committed_embedding(String.t(), String.t() | nil, pos_integer()) :: :ok
   def put_committed_embedding(provider, model, dimension) do
@@ -362,10 +358,7 @@ defmodule Equuleus.RAG do
       recreating the vec0 table; the caller should confirm with the user
       before calling `switch_embedding_dimension/3`.
 
-  Exposed as its own function (rather than inlined in
-  `EquuleusWeb.SettingsLive`) so the foreign-database-open validation
-  (`docs/improvement-plan.md`, Phase 4.2) can reuse the exact same
-  comparison against an opened database's committed dimension.
+  Shared by Settings and foreign-database-open validation.
   """
   @spec compare_embedding_dimension(pos_integer()) ::
           :ok

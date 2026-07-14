@@ -1,22 +1,10 @@
 defmodule EquuleusWeb.Components.PathPicker do
   @moduledoc """
-  Web-mode fallback for `Equuleus.Desktop.Dialog` (Phase 4.1 of
-  `docs/improvement-plan.md`) — a plain text input plus a "Use this path"
-  button, for callers to render instead of invoking
-  `Equuleus.Desktop.Dialog` whenever `Equuleus.Config.desktop?/0` is
-  `false`. There's no way to recover a real OS filesystem path from an
-  HTML `<input type="file">` in a plain browser (the `File` API only
-  exposes a sandboxed filename, not the path an Elixir process could open),
-  so unlike the desktop path there's nothing for a literal "Browse…"
-  button to actually invoke here — the user types or pastes the path
-  directly.
-
-  Deliberately dumb: no directory listing, no autocomplete, no existence
-  check. This component only collects and hands back a string; validating
-  it (SQLite header check for 4.2's DB picker, creating the directory for
-  4.3's materials-dir setting, etc.) is the caller's job. Keeping it this
-  generic is what lets 4.2, 4.3, and eventually onboarding (Phase 5) all
-  reuse it as-is.
+  Web-mode fallback for `Equuleus.Desktop.Dialog` — a text input plus a
+  "Use this path" button when `Equuleus.Config.desktop?/0` is false.
+  Browsers can't expose a real filesystem path via `<input type="file">`,
+  so the user types or pastes the path. Collects a string only; validation
+  is the caller's job.
 
   ## Usage
 
@@ -30,29 +18,16 @@ defmodule EquuleusWeb.Components.PathPicker do
 
   ## Attrs
 
-    * `:id` (required) — standard LiveComponent id.
-    * `:label` — optional label text shown above the input.
-    * `:value` — the path to seed the input with. Only read once, on the
-      component's first render — after that the component owns the input
-      value as the user edits it, so later parent re-renders that pass a
-      different `:value` won't clobber in-progress typing.
-    * `:placeholder` — optional input placeholder (e.g. a suggested
-      default path).
-    * `:button_label` — text for the confirm button. Defaults to "Use this
-      path".
+    * `:id` (required) — LiveComponent id.
+    * `:label` — optional label above the input.
+    * `:value` — seed path; read once on first render, then owned by the
+      component so later parent re-renders don't clobber typing.
+    * `:placeholder` — optional placeholder.
+    * `:button_label` — defaults to "Use this path".
 
   ## Result
 
-  Clicking the confirm button (or submitting the form) sends
-
-      send(self(), {:path_selected, id, path})
-
-  to the parent LiveView (`self()` inside a `Phoenix.LiveComponent`
-  callback is the parent LiveView's process — this is the standard way for
-  a stateful component to hand a result back up without a shared
-  behaviour/callback module). `path` is trimmed; `id` is this component's
-  `:id` so one LiveView can host more than one picker. Handle it with a
-  matching `handle_info/2`:
+  Confirm sends `{:path_selected, id, path}` to the parent LiveView:
 
       def handle_info({:path_selected, "materials-dir-picker", path}, socket) do
         # ...validate/persist `path`...

@@ -9,7 +9,7 @@ defmodule Equuleus.DataSources do
     "edgar" => Equuleus.DataSource.Edgar
   }
 
-  @doc "Registered source names (e.g. for a future adapter picker)."
+  @doc "Registered source names."
   def source_names, do: Map.keys(@sources)
 
   @doc """

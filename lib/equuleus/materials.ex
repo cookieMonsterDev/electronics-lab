@@ -83,28 +83,19 @@ defmodule Equuleus.Materials do
     Repo.delete(material)
   end
 
-  # --- Materials storage directory (Phase 4.3) -----------------------------
-
-  # `module`/`key` under which `materials_dir` and its legacy-directory list
-  # are stored in `Equuleus.Settings`, via the same `Equuleus.Config`
-  # convention every other DB-backed override uses.
+  # Settings keys for the materials directory and its legacy-directory list.
   @materials_dir_key {__MODULE__, :materials_dir}
   @legacy_dirs_key {__MODULE__, :legacy_dirs}
 
   @doc """
-  The absolute directory under which uploaded material files are stored.
+  Absolute directory for uploaded material files.
 
-  Resolution: an explicit `materials_dir` override in `Equuleus.Settings`
-  (set from the Settings UI, see `EquuleusWeb.SettingsLive`) → `Application`
-  config (used in `:test`) → `Equuleus.Paths.default_materials_dir/0` (the
-  OS user-data dir). The directory is created on demand.
+  Resolution: `Equuleus.Settings` override → `Application` config →
+  `Equuleus.Paths.default_materials_dir/0`. Created on demand.
 
-  This is a **per-database** setting: it lives in the current SQLite
-  database's `settings` table, so switching databases (Phase 4.2) uses that
-  database's own configured directory, falling back to the OS default. That
-  pairing is deliberate — `Material.file_path` values are stored *relative*
-  to this directory (see `absolute_path/1`), so a relative path is only
-  meaningful alongside the database row that recorded it.
+  Per-database: lives in the current SQLite `settings` table, so a
+  database switch uses that database's directory. `Material.file_path`
+  values are relative to this directory (see `absolute_path/1`).
   """
   @spec materials_dir() :: Path.t()
   def materials_dir do

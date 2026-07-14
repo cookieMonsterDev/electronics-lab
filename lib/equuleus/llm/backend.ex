@@ -73,8 +73,7 @@ defmodule Equuleus.LLM.Backend do
 
   @doc """
   The fields this backend needs configured (API keys, base URL, model
-  names, ...), for a future generic settings UI to render a form from
-  without per-provider code.
+  names, …) so Settings can render a form from metadata.
   """
   @callback config_spec() :: [config_field()]
 

@@ -2,17 +2,13 @@ defmodule Equuleus.Paths do
   @moduledoc """
   Resolves OS-standard filesystem locations for Equuleus's persistent data.
 
-  Settings will eventually live in the SQLite database itself (see
-  `docs/improvement-plan.md`, Phase 3), but the database file's *own* path
-  can't — something has to know where to open the database before the
-  database exists. That "tier 0" bootstrapping lives here: a platform user
-  data directory (resolved via `:filename.basedir/2`), plus the default
-  locations for the database file and the materials directory that hang off
-  it.
+  Most settings live in SQLite, but the database file's own path cannot —
+  something must know where to open it first. This module provides that
+  bootstrap: a platform user-data directory via `:filename.basedir/2`, plus
+  default paths for the database file and materials directory.
 
-  This module only computes and creates directories; it does not know
-  anything about the bootstrap *file* (see `Equuleus.Bootstrap`) or about
-  Ecto/Repo configuration.
+  Computes and creates directories only; see `Equuleus.Bootstrap` for the
+  bootstrap file and Repo configuration elsewhere.
   """
 
   @app_name ~c"Equuleus"

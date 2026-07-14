@@ -1,44 +1,30 @@
 defmodule Equuleus.Database do
   @moduledoc """
-  Choosing, validating, and switching the active SQLite database file
-  (`docs/improvement-plan.md`, Phase 4.2).
+  Choosing, validating, and switching the active SQLite database file.
 
   Two halves:
 
-    * **Pure validation** (`validate_candidate/1`) — pre-flight checks run
-      against a candidate file *directly*, via a short-lived read-only
-      `Exqlite` connection, so the currently-running `Equuleus.Repo` is
-      never disturbed. This is pure logic and fully unit-testable without
-      any desktop/GUI involvement.
+    * **Pure validation** (`validate_candidate/1`) — pre-flight checks on a
+      candidate file via a short-lived read-only `Exqlite` connection,
+      leaving the running `Equuleus.Repo` alone.
 
     * **Switch mechanics** (`switch_to/1`, `create_new/1`,
       `restart_persistence/0`) — persist the new path to the bootstrap file,
-      rebind `Equuleus.Repo`'s configured `:database`, and restart the
-      `Equuleus.Persistence` subtree (`Repo` → migrator → `Oban` →
-      `TickerCache`) so everything comes back up bound to the new file
-      without relaunching the app or the endpoint. A `:database_switched`
-      PubSub broadcast (topic `"database"`) lets other LiveViews re-fetch.
+      rebind `Equuleus.Repo`'s `:database`, and restart `Equuleus.Persistence`
+      so everything comes back up on the new file without relaunching the
+      app. Broadcasts `{:database_switched, path}` on topic `"database"`.
 
   ## Validation pipeline
 
-  `validate_candidate/1` runs, in order (stopping at the first failure):
+  `validate_candidate/1` runs, stopping at the first failure:
 
-    1. **Magic header** — the first 16 bytes must equal
-       `"SQLite format 3\\0"`. Cheap, catches "this isn't a database at all"
-       before touching `Exqlite`.
-    2. **`PRAGMA integrity_check`** — must return the single row `"ok"`.
-    3. **Schema fingerprint** — every table in `expected_tables/0` must
-       exist in `sqlite_master` (so we don't switch onto some unrelated
-       SQLite file that happens to be intact).
-    4. **Pending migrations** — the file's `schema_migrations` rows are
-       compared against this build's known migration versions. Pending
-       migrations are *not* a rejection: they're returned so the caller can
-       warn, back the file up (`backup_for_migration/1`), and let the
-       normal `Ecto.Migrator` child migrate it after the switch.
+    1. **Magic header** — first 16 bytes must be `"SQLite format 3\\0"`.
+    2. **`PRAGMA integrity_check`** — must return `"ok"`.
+    3. **Schema fingerprint** — every table in `expected_tables/0` must exist.
+    4. **Pending migrations** — not a rejection; returned so the caller can
+       warn and backup before `Ecto.Migrator` runs after the switch.
 
-  Returns `{:ok, %{pending_migrations: [integer()]}}` on success (the list
-  is empty for an already-up-to-date file), or `{:error, reason}` for a
-  hard rejection.
+  Returns `{:ok, %{pending_migrations: [integer()]}}` or `{:error, reason}`.
   """
 
   require Logger
@@ -223,9 +209,8 @@ defmodule Equuleus.Database do
     4. broadcasts `{:database_switched, path}` on the `"database"` topic.
 
   Returns `:ok`, or `{:error, {:restart_failed, reason}}` if the subtree
-  didn't come back up (the plan's Plan B — prompt the user to relaunch — is
-  the caller's responsibility on that error, since the bootstrap file
-  already points at the new path).
+  didn't come back up. On that error the caller should prompt for a
+  relaunch — the bootstrap file already points at the new path.
   """
   @spec switch_to(Path.t()) :: :ok | {:error, {:restart_failed, term()}}
   def switch_to(path) do

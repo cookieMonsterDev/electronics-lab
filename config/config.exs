@@ -11,10 +11,8 @@ config :equuleus,
   ecto_repos: [Equuleus.Repo],
   generators: [timestamp_type: :utc_datetime]
 
-# `:desktop | :web` — whether to start a native `Desktop.Window` (Phase 2 of
-# docs/improvement-plan.md). This compile-time default is a safety net; the
-# real resolution (forced `:web` in test, env-var overridable in dev/prod)
-# happens in config/runtime.exs — see `Equuleus.Config.ui_mode/0`.
+# `:desktop | :web` — whether to start a native `Desktop.Window`. Compile-time
+# safety net; real resolution is in config/runtime.exs (`Equuleus.Config.ui_mode/0`).
 config :equuleus, :ui_mode, :web
 
 # Background jobs (sync/ingest/embed), backed by SQLite via the Lite engine.

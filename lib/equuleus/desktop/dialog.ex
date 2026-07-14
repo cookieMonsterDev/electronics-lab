@@ -1,98 +1,25 @@
 defmodule Equuleus.Desktop.Dialog do
   @moduledoc """
-  Native "Open file…" / "Save file…" / "Select directory…" pickers for
-  `:desktop` ui_mode (Phase 4.1 of `docs/improvement-plan.md`), backing
-  4.2's database-switch UI and 4.3's materials-directory setting.
+  Native open/save/directory pickers for `:desktop` ui_mode. In `:web`/
+  `:test` every function returns `{:error, :unsupported}` without touching
+  `:wx` — use `EquuleusWeb.Components.PathPicker` instead when
+  `Equuleus.Config.desktop?/0` is false.
 
-  In `:web`/`:test` ui_mode (see `Equuleus.Config.ui_mode/0` — always
-  `:web` under `mix test`, no display available) every function here
-  returns `{:error, :unsupported}` immediately, without touching `:wx` at
-  all. Callers should render `EquuleusWeb.Components.PathPicker` instead
-  whenever `Equuleus.Config.desktop?/0` is `false`.
+  Reuses the shared `:wx` environment from `Desktop.Env.wx_env/0` (set via
+  `:wx.set_env/1`) rather than calling `:wx.new/1` again — a second wx
+  main loop is unsafe on macOS. Parent is `:wx.null()` so this module stays
+  independent of the app window id.
 
-  ## Sharing the app's `:wx` environment
-
-  A `Desktop.Window` (started by `Equuleus.Application` in `:desktop`
-  mode) doesn't own its `:wx` environment exclusively — `:wx.new/1` and the
-  resulting environment are created once, by `Desktop.Env` (part of the
-  `:desktop` OTP application's own supervision tree, started automatically
-  whenever the `:desktop` dependency application starts — independent of
-  whether we ever start a `Desktop.Window` child). `Desktop.Env` exposes
-  that environment cross-process via `Desktop.Env.wx_env/0`
-  (`GenServer.call/2`, safe to invoke from any process, e.g. the LiveView
-  process handling a "Choose database file…" click).
-
-  Every dialog call here fetches that shared environment and adopts it in
-  the calling process with `:wx.set_env/1` before creating a
-  `wxFileDialog`/`wxDirDialog`, then creates+shows+destroys the dialog
-  synchronously (blocking the caller — typically a LiveView process — for
-  as long as the modal is open, which is expected for a "wait for the
-  user" native dialog). This deliberately **reuses** the app's one wx
-  environment rather than calling `:wx.new/1` a second time: a second
-  independent wx main loop/display connection alongside the window's is
-  unsafe on macOS (Cocoa's application object is a process-wide singleton),
-  so sharing `Desktop.Env`'s environment is the only correct approach here,
-  not just the most convenient one.
-
-  We deliberately pass `:wx.null()` as the dialog's parent window rather
-  than looking up `Desktop.Window.frame(EquuleusWindow)` — that would tie
-  this generic module to the app's specific window id for a purely
-  cosmetic benefit (dialog centering/parenting). A parent-less modal dialog
-  still blocks the whole application, which is all that matters here.
-
-  ## Why `Desktop.Backend.Null.wx_call/3` instead of calling `:wxFileDialog`
-  directly
-
-  Every actual `:wx` call below goes through
-  `Desktop.Backend.Null.wx_call/3` (the same indirection `deps/desktop`
-  itself uses throughout `Desktop.Backend.Wx`) instead of a literal
-  `:wxFileDialog.new(...)`-style remote call. `apply/3` with a runtime
-  module argument is invisible to the compiler's cross-reference checks;
-  a literal call to a module that may not be compiled into the current OTP
-  install (e.g. a headless Linux build without `wx`'s native
-  dependencies) would trip `mix compile --warnings-as-errors`'s "undefined
-  function" check even though the call is only ever reached behind the
-  `Equuleus.Config.desktop?/0` guard below. `Null.wx_call/3` also already
-  handles the `NO_WX` escape hatch and missing-module case uniformly,
-  returning `nil` instead of raising.
-
-  ## wx style/return-code constants
-
-  wxWidgets' `wxID_OK`, `wxFD_OPEN`, `wxFD_SAVE`, `wxFD_OVERWRITE_PROMPT`,
-  `wxFD_FILE_MUST_EXIST`, and `wxDD_DIR_MUST_EXIST` aren't exposed by
-  `Desktop.Wx` (it only defines the handful of constants the `desktop`
-  package itself needs). Their integer values are hardcoded below,
-  confirmed against this dev machine's `wx-2.5.3` headers
-  (`wx/include/wx.hrl`, Homebrew Erlang) — these specific values are part
-  of wxWidgets' stable public API and have been unchanged across 2.x/3.x
-  on every platform `desktop` targets, so hardcoding them here mirrors
-  `Desktop.Wx.Compile`'s own header-free fallback table for exactly the
-  same class of constant.
-
-  ## Manual verification status
-
-  `:wx` is confirmed available in this dev environment
-  (`wx-2.5.3`/Homebrew Erlang), and the functions/arities called below
-  (`wxFileDialog.new/2`, `showModal/1`, `getPath/1`, `destroy/1`, and the
-  `wxDirDialog` equivalents, plus `wx.null/0`) were confirmed to exist via
-  `module_info/1`. Actually driving a real native Open/Save/directory
-  dialog end-to-end wasn't performed — GUI click interaction can't be
-  scripted safely/reliably by this agent — so, as with
-  `Equuleus.Materials.TextExtractor.pdftotext_available?/0` and
-  `Equuleus.LLM.Backend.Ollama.available?/0` (Phase 2.4), desktop-mode
-  behavior here is verified by reading the dependency's source and
-  compiling cleanly, not by an automated desktop-mode test. CI only ever
-  runs in `:web` mode, so this module's tests cover the `:web`/unsupported
-  path completely; the desktop path needs a one-time manual smoke test
-  (run `mix phx.server` — or just launch the app — in `:desktop` ui_mode
-  and click through each of the three dialogs) before shipping 4.2/4.3.
+  Actual `:wx` calls go through `Desktop.Backend.Null.wx_call/3` so
+  headless builds without wx don't fail `mix compile --warnings-as-errors`.
+  wx style constants below are hardcoded (stable across wxWidgets 2.x/3.x);
+  `Desktop.Wx` only exposes the handful the desktop package itself needs.
   """
 
   import Bitwise, only: [bor: 2]
 
   alias Desktop.Backend.Null
 
-  # See "wx style/return-code constants" above.
   @wx_id_ok 5100
   @wx_fd_open 1
   @wx_fd_save 2
@@ -189,10 +116,8 @@ defmodule Equuleus.Desktop.Dialog do
     end
   end
 
-  # `Desktop.Env` is started as part of the `:desktop` OTP application's
-  # own supervision tree (see moduledoc), so it should always be up
-  # whenever `Equuleus.Config.desktop?/0` is true — guarded defensively
-  # anyway since this crosses a process boundary via `GenServer.call/2`.
+  # `Desktop.Env` should be up whenever desktop? is true; still guarded
+  # since this crosses processes via GenServer.call.
   defp shared_wx_env do
     if Process.whereis(Desktop.Env) do
       Desktop.Env.wx_env()

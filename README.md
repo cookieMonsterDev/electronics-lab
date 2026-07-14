@@ -13,13 +13,13 @@ filings and materials it drew from.
 * Elixir 1.17+ and a compatible Erlang/OTP
 * `wxWidgets` support in that Erlang/OTP build (the `:wx` application) —
   needed by [`elixir-desktop`](https://github.com/elixir-desktop/desktop) to
-  open the native window (Phase 2 of `docs/improvement-plan.md`). Already
-  satisfied by a Homebrew-installed Erlang on macOS; elsewhere, install
-  `wxWidgets` first (e.g. `brew install wxwidgets` or `apt install
-  libwxgtk3.2-dev` before building Erlang) or use an Erlang build configured
-  `--with-wx`. No display or wx at all? Set `EQUULEUS_UI_MODE=web` to run as
-  a plain browser-served app instead (this is forced automatically in
-  `mix test`/CI — see `Equuleus.Config.ui_mode/0`).
+  open the native window. Already satisfied by a Homebrew-installed Erlang
+  on macOS; elsewhere, install `wxWidgets` first (e.g. `brew install
+  wxwidgets` or `apt install libwxgtk3.2-dev` before building Erlang) or use
+  an Erlang build configured `--with-wx`. No display or wx at all? Set
+  `EQUULEUS_UI_MODE=web` to run as a plain browser-served app instead (this
+  is forced automatically in `mix test`/CI — see
+  `Equuleus.Config.ui_mode/0`).
 * [`pdftotext`](https://poppler.freedesktop.org/) (part of `poppler-utils` /
   `poppler`) — required for ingesting PDF materials
   (`lib/equuleus/materials/text_extractor.ex`). Without it, PDF ingestion
@@ -29,9 +29,7 @@ filings and materials it drew from.
   * Debian/Ubuntu: `apt install poppler-utils`
   * Windows: no single-command install yet — grab a build from
     [oschwartz10612/poppler-windows](https://github.com/oschwartz10612/poppler-windows)
-    and add its `bin/` directory to `PATH`. This is a known gap to close
-    with a bundled binary or an in-BEAM extractor before a Windows
-    installer ships (see `docs/improvement-plan.md` §2.4).
+    and add its `bin/` directory to `PATH`.
 * [Ollama](https://ollama.com), if you want to chat with a local model
   instead of Anthropic. Embeddings always go through Ollama regardless of
   chat backend (Anthropic has no embeddings endpoint), so it's needed either

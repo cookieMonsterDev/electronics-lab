@@ -95,10 +95,8 @@ defmodule EquuleusWeb.MaterialsLive do
       ) do
     file_paths =
       consume_uploaded_entries(socket, :material_file, fn %{path: tmp_path}, entry ->
-        # Store `file_path` relative to `Materials.materials_dir/0` (a
-        # user-configurable, per-database directory — Phase 4.3) so the whole
-        # materials directory can later be relocated. The absolute location is
-        # resolved on demand via `Materials.absolute_path/1`.
+        # Relative to `Materials.materials_dir/0`; absolute path via
+        # `Materials.absolute_path/1`.
         relative = "#{System.unique_integer([:positive])}-#{entry.client_name}"
         dest = Path.join(Materials.materials_dir(), relative)
 

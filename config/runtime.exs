@@ -10,15 +10,8 @@ config :equuleus, Equuleus.Repo, load_extensions: [SqliteVec.path()]
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
-# --- ui_mode (Phase 2 desktop shell — docs/improvement-plan.md 2.1/2.2) ---
-#
-# `:test` is always forced to `:web`, with no override: CI/test runners have
-# no display, and `mix test` must never touch `:wx`. `:dev` and `:prod`
-# default to `:desktop`, but honor `EQUULEUS_UI_MODE=web` (for a developer
-# without a display, or a headless smoke-test build) as well as the
-# `desktop` package's own `NO_WX` escape hatch — if either says "no window",
-# we agree and simply never start a `Desktop.Window` (see
-# `Equuleus.Application`) instead of fighting the package's own fallback.
+# ui_mode: `:test` is always `:web` (no display / no :wx). `:dev`/`:prod`
+# default to `:desktop`, overridable via EQUULEUS_UI_MODE=web or NO_WX.
 ui_mode =
   cond do
     config_env() == :test -> :web

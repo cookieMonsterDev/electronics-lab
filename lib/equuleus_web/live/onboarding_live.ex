@@ -1,9 +1,8 @@
 defmodule EquuleusWeb.OnboardingLive do
   @moduledoc """
-  First-run splash / setup wizard at `/welcome` (Phase 5). Wizard drafts live
-  in the LiveView until Finish commits them; creating or opening a database
-  on the data step still switches immediately (settings then live in the
-  opened DB).
+  First-run splash / setup wizard at `/welcome`. Drafts live in the LiveView
+  until Finish commits them; creating or opening a database on the data step
+  still switches immediately (settings then live in the opened DB).
   """
   use EquuleusWeb, :live_view
 

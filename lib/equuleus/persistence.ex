@@ -1,15 +1,11 @@
 defmodule Equuleus.Persistence do
   @moduledoc """
-  Supervises the database-backed parts of Equuleus as a single restartable
-  subtree: `Equuleus.Repo`, its migrator, `Oban`, and
-  `Equuleus.Companies.TickerCache`.
+  Supervises database-backed parts of Equuleus as one restartable subtree:
+  `Equuleus.Repo`, migrator, `Oban`, and `Equuleus.Companies.TickerCache`.
 
-  Grouping these together (rather than listing them individually in
-  `Equuleus.Application`) is what will let a future workstream restart the
-  whole subtree independently when a user switches database files (see
-  `docs/improvement-plan.md`, 4.2) — write the new path to the bootstrap
-  file, then restart this supervisor — without restarting the desktop
-  window or the Phoenix endpoint.
+  Grouped so a database switch can restart this subtree (after writing the
+  new path to the bootstrap file) without restarting the desktop window or
+  Phoenix endpoint.
   """
 
   use Supervisor
