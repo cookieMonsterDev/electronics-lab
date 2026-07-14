@@ -153,7 +153,7 @@ Bug caught during implementation: the original `set_default_prompt_preset/1` bui
 
 ---
 
-## Phase 4 — User-controlled data location
+## Phase 4 — User-controlled data location — ✅ Complete
 
 ### 4.1 Native file/dir dialogs (S–M) — ✅ Done (`a5da99d`)
 
@@ -172,15 +172,17 @@ New `Equuleus.Database` context + a "Data & Storage" section in `SettingsLive` (
 
 **Note for later**: `Persistence.skip_migrations?/0` returns `true` unless `RELEASE_NAME` is set, so auto-migration on switch (via the `Ecto.Migrator` child already in `Persistence`) only actually runs in a packaged release — a bare `mix`/dev-desktop run won't auto-migrate a newly-created or older DB on switch today. One-line fix (explicit `Ecto.Migrator.run` call in `switch_to/1`) if dev-desktop auto-migrate-on-switch is ever wanted; not done here to avoid deviating from "let the normal migration path run it."
 
-### 4.3 Materials storage directory (M)
+### 4.3 Materials storage directory (M) — ✅ Done (`dd63d74`)
 
 All user files stay on the user's PC at a path they choose:
 
-- New setting `materials_dir`, default `Paths.default_materials_dir()` (e.g. `~/Library/Application Support/Equuleus/materials`).
-- **Stop writing to `priv/uploads/`** (`materials_live.ex`) — `:code.priv_dir` points inside the app bundle in a release: read-only on macOS, wiped on update. This is a correctness fix, not just a preference.
-- Store `Material.file_path` **relative to `materials_dir`** (data migration: rewrite existing absolute paths, move files) so the whole directory can be relocated. Resolution helper `Materials.absolute_path/1`.
-- Changing the directory in Settings: dir-dialog → offer "move existing files" (copy, verify, delete) vs "leave in place" (old absolute paths keep working via a legacy check).
-- Chat attachments are currently text-extracted and discarded; optionally persist the raw file under `materials_dir/chat/` so citations can open the original. (S, nice-to-have.)
+- New setting `materials_dir` (`Equuleus.Materials.materials_dir/0`/`put_materials_dir/1`, via `Equuleus.Settings`), default `Paths.default_materials_dir()`. Per-database, not machine-wide — settings live in the current SQLite DB, and stored relative paths are only meaningful alongside the DB row that recorded them, so this follows the database rather than the OS install.
+- **Stopped writing to `priv/uploads/`** — `materials_live.ex` uploads now go straight into the configured `materials_dir`.
+- `Material.file_path` is now stored **relative to `materials_dir`**, resolved via `Materials.absolute_path/1`. A data migration (`priv/repo/migrations/20260714120000_relocate_materials_to_configured_dir.exs`, delegating to `Equuleus.Materials.StorageMigration.run/1`) rewrites any pre-existing absolute paths and physically moves the files (copy → SHA-256 verify → delete original), skipping already-relative and URL-sourced materials, tolerating a missing source file without crashing. No real files existed to move when this landed in this repo's own dev/test databases — verified as a clean no-op, with the move logic itself exercised against real temp files in tests.
+- Changing the directory in Settings ("Materials" subsection, sibling to the "Database" subsection inside "Data & Storage"): dir-dialog/`PathPicker` → explicit "Move existing files" (copy, verify, delete) vs. "Leave in place" (old directory recorded in a `legacy_dirs` setting list; `absolute_path/1` falls back to checking it before erroring).
+- Chat-attachment persistence under `materials_dir/chat/` — skipped as the plan's own "S, nice-to-have" scope allowed.
+
+**Process note**: this piece was built in an isolated worktree that forked before Wave 1/4.2 landed and, unlike the sibling 4.2 agent, didn't notice and catch up — it independently rebuilt duplicate (smaller, untested) copies of `Equuleus.Desktop.Dialog`/`EquuleusWeb.Components.PathPicker` and a second "Data & Storage" `<section>`. Caught before merging (a plain `git merge` would have silently duplicated modules and UI sections) by diffing the branch against its actual base commit rather than assuming staleness away. Reconciled by hand rather than re-delegating: the materials-only files (`materials.ex`, `storage_migration.ex`, `materials_live.ex`, the migration, and tests) applied cleanly since master hadn't touched them; the `Dialog`/`PathPicker` duplicates were discarded in favor of the real ones from 4.1; the duplicate settings section's Materials `<div>` and its handlers were manually transplanted into the real "Data & Storage" section 4.2 already built, at the exact sibling-slot comment 4.2 had left for this purpose.
 
 ---
 
@@ -350,3 +352,15 @@ One workstream (worktree agent), verified (`mix precommit`) before merging into 
 The "Data & Storage" section in `SettingsLive` is structured as a `<div id="database-settings">` "Database" subsection inside the `<section>` — a future "Materials" subsection (4.3) is meant to be added as a sibling `<div>` inside the same `<section>`, reusing the same desktop-vs-`PathPicker` branching pattern, without restructuring what's there.
 
 **Next up**: 4.3 (materials storage directory) — stop writing to `priv/uploads/`, add the `materials_dir` setting, and slot a "Materials" subsection into the "Data & Storage" section just built.
+
+### 2026-07-14 — Phase 4.3 (materials storage directory) complete — Phase 4 fully done
+
+One workstream (worktree agent), but this is the first Phase-4 merge that needed real manual reconciliation. The worktree had forked before 4.1/4.2 landed and, unlike the 4.2 agent's worktree (which had the same problem and self-corrected by rebasing), it assumed its stale base *was* current master and rebuilt duplicate copies of `Equuleus.Desktop.Dialog`, `EquuleusWeb.Components.PathPicker`, and a second "Data & Storage" `<section>` in `SettingsLive` rather than reusing the real ones. Caught before merging by diffing the branch against its actual merge-base commit instead of trusting the agent's own "master is current" claim. Rather than re-delegating, the orchestrator reconciled by hand: cherry-picked the genuinely-new materials-only files directly (`materials.ex`, `materials/storage_migration.ex`, `materials_live.ex`, `workers/material_ingest.ex`, `config/test.exs`, the migration, and their tests — none conflicted, master hadn't touched them since the branch's fork point), discarded the duplicate `Dialog`/`PathPicker` modules in favor of 4.1's real ones, and manually transplanted the duplicate section's "Materials" `<div>` + its `handle_event`/`handle_info` clauses into the real "Data & Storage" section 4.2 had already built — including fixing an Elixir compiler warning-as-error from `def handle_event/3` clauses no longer being grouped contiguously once interleaved with unrelated `defp` helpers, a mistake made once during the transplant. Final state: **367 tests passing, `mix precommit` clean** (one streaming-test flake seen mid-run reproduced on a different backend/file each time under this session's background-agent load — confirmed pre-existing and unrelated, not caused by this change, matching what both the 4.1 and 4.2 agents independently already flagged).
+
+| Item | Commit | Notes |
+|---|---|---|
+| 4.3 Materials storage directory | `dd63d74` | See corrected 4.3 section above, including the worktree-staleness process note. |
+
+**Lesson for future waves**: a clean `git merge`/fast-forward is not sufficient evidence a worktree branch is safe to land — diff it against its actual merge-base first when a branch might have been created before other same-phase work landed, especially for any branch whose prompt described dependencies ("depends on 4.1/4.2") that a plain merge wouldn't surface as conflicting if the agent re-created equivalent-but-different code instead of importing the real thing.
+
+**Phase 4 complete.** All of 4.1 (native dialogs), the 3.2 embedding-dimension gap, 4.2 (DB choose/create/switch), and 4.3 (materials directory) are on `master`. **Next up**: Phase 5 (first-run splash/onboarding wizard), which depends on 3.1, 3.3, 4.1, and 4.2 — all now satisfied.
