@@ -112,7 +112,7 @@ Two things the app currently assumes are on the host:
 
 Implemented close to as planned, one deliberate simplification: a generic `key`/`value` store (two Ecto schemas over one table — `Setting` for plaintext, `SecretSetting` for Cloak-encrypted, since Ecto types are per-schema not per-row) rather than bespoke named accessors — there's no Settings UI writing `materials_dir`/`onboarding_completed` yet (those are Phase 4/5), so building typed accessors for settings that don't exist yet would've been speculative. `:persistent_term` cache, write-through (not just invalidate) so a `put` is immediately visible to the next `get` in the same process. Cloak key derived at runtime from `Equuleus.Bootstrap`'s secret outside `:test`; a fixed key in `:test` (mirroring how `secret_key_base` is already handled there) so tests never touch `Equuleus.Bootstrap`. Plugs into `Equuleus.Config`'s DB-override seam from Phase 1.
 
-### 3.2 Provider metadata + OpenAI & Gemini backends (L) — ✅ Done, with one gap (see below)
+### 3.2 Provider metadata + OpenAI & Gemini backends (L) — ✅ Done (gap closed 2026-07-14, see below)
 
 Make the provider layer *self-describing* so the Settings UI is generic:
 
@@ -130,7 +130,7 @@ Make the provider layer *self-describing* so the Settings UI is generic:
 - Embedding provider becomes a real setting. **Invariant to enforce, not just document**: the `chunk_embeddings` vec0 table is hardcoded to `FLOAT[768]` (nomic-embed-text). Store `{embed_provider, embed_model, dimension}` in settings when first embedding; on change, require an explicit re-embed (drop + recreate the vec table at the new dimension, re-enqueue `:embed` jobs) with a clear warning UI. This same check guards *opening a foreign DB* (4.2).
 - Tests mirror the existing backend tests with `Req.Test` plugs; extend `llm/pricing.ex` with the new models.
 
-**Gap — not yet done**: the embedding-dimension invariant/guard (`{embed_provider, embed_model, dimension}` tracked in settings, re-embed required on change, `chunk_embeddings` still hardcoded to `FLOAT[768]`) was **not** implemented in this pass. The Settings UI (3.3) *can* now switch the active embedding backend, but nothing yet stops you from doing so and silently corrupting vector search (mixing 768-dim nomic-embed-text vectors with, say, OpenAI's 1536-dim embeddings in the same vec0 table). Needs its own follow-up before the embedding-backend picker in Settings is safe to actually use for anything but Ollama. Track this before relying on 3.3's embedding-provider selector.
+**Gap — closed 2026-07-14 (`7e1aed4`)**: the embedding-dimension invariant/guard is now implemented. Rather than a static model→dimension table (embed models are free-text config, so a hardcoded table would go stale), `Equuleus.RAG.probe_embedding_dimension/2` determines dimension by actually embedding a trivial string through the candidate backend and measuring the returned vector's length. The committed `{provider, model, dimension}` is tracked via `Equuleus.Settings` under `Equuleus.RAG.committed_embedding`, self-bootstrapped on the first embedding a database ever stores. `SettingsLive`'s `set_embed_backend` now probes-and-compares before switching: same/no-existing-dimension switches immediately, a genuine mismatch (with existing chunks) opens a confirmation modal showing old→new dimension and affected chunk count; only on confirm does `Equuleus.RAG.switch_embedding_dimension/3` drop+recreate the `chunk_embeddings` vec0 table at the new width and re-enqueue re-embed jobs (new `Equuleus.Workers.EmbedChunk`, on the already-provisioned `:embed` queue) for every chunk. `insert_embeddings/2` (now public) independently rejects any dimension-mismatched vector with `{:error, {:dimension_mismatch, expected, got}}` as a defensive boundary check, not just a UI-level guard. `probe_embedding_dimension/2` and `compare_embedding_dimension/1` are exposed as clean public functions on `Equuleus.RAG` specifically so 4.2 (opening a foreign DB) can reuse the same probe-and-compare logic without duplicating it.
 
 ### 3.3 `SettingsLive` at `/settings` (M–L) — ✅ Done, scoped down (see below)
 
@@ -155,9 +155,9 @@ Bug caught during implementation: the original `set_default_prompt_preset/1` bui
 
 ## Phase 4 — User-controlled data location
 
-### 4.1 Native file/dir dialogs (S–M)
+### 4.1 Native file/dir dialogs (S–M) — ✅ Done (`a5da99d`)
 
-`Equuleus.Desktop.Dialog` — thin wrapper over `:wx` `wxFileDialog`/`wxDirDialog` (available in desktop mode since the app runs inside wx anyway), with a plain path-text-input fallback component in `:web` mode (2.2). Used by 4.2, 4.3, and onboarding. Keep it the *only* module that touches `:wx` outside the shell.
+`Equuleus.Desktop.Dialog` — thin wrapper over `:wx` `wxFileDialog`/`wxDirDialog`, plus `EquuleusWeb.Components.PathPicker`, a plain path-text-input fallback LiveComponent for `:web` mode. `open_file/1`, `save_file/1`, `open_directory/1` all return `{:ok, path} | :cancelled | {:error, reason}`, and return `{:error, :unsupported}` outside `:desktop` ui_mode without touching `:wx` at all. Wx-env sharing: reuses `Desktop.Env.wx_env/0` (the `:desktop` OTP app's own singleton `:wx.new/1` environment, already running regardless of whether a `Desktop.Window` exists) via `:wx.set_env/1` in the calling process, rather than creating a second `:wx.new/1` environment — the elixir-desktop backend's own comments flag a second wx instance as unsafe on macOS. All `:wx` calls go through the same `apply/3`-based indirection the `desktop` dependency itself uses internally, so the module compiles clean under `--warnings-as-errors` even where `:wx` isn't available (headless CI). `PathPicker` sends `{:path_selected, id, path}` to the parent LiveView on submit. Real end-to-end desktop-mode dialog interaction wasn't manually clicked through (no safe way to script native GUI clicks) — verified instead by reading `deps/desktop` source and confirming exact function/arity against this machine's real `wx-2.5.3` via `module_info/1`, same verification bar as 2.4's `pdftotext`/Ollama detection. Used by 4.2, 4.3, and (later) onboarding.
 
 ### 4.2 Choose / create / switch the database file (M–L)
 
@@ -323,3 +323,14 @@ Two merges needed manual conflict resolution: 3.1 into master conflicted on `app
 2. `SettingsLive` (3.3) intentionally excludes Data & Storage (Phase 4) and the onboarding toggle (Phase 5) sections — add them when those phases land, don't rebuild the page.
 
 **Next up**: Phase 4 (User-controlled data location) — native file/dir dialogs, DB switch/create/open, and the materials storage directory setting. This is also where the 3.2 embedding-dimension gap above gets a natural second call site (validating a foreign DB's embedding dimension on open) — worth closing both at once.
+
+### 2026-07-14 — Phase 4 (Wave 1): native dialogs + embedding-dimension gap closed
+
+Two genuinely independent pieces, parallel worktree agents: 4.1 (native dialogs) and the 3.2 embedding-dimension gap (deliberately paired, since 4.2's DB-switch will reuse the same probe-and-compare logic to validate a foreign database's embedding dimension on open — see the plan's own note above). Both verified independently (`mix precommit`) before merging into `master` one at a time. Unlike every prior phase, **both merges were clean fast-forward/auto-merges — no manual conflict resolution needed** (the two pieces touch disjoint files: `lib/equuleus/desktop/`, `lib/equuleus_web/components/path_picker.ex` vs. `lib/equuleus/rag.ex`, `lib/equuleus/workers/embed_chunk.ex`, `lib/equuleus_web/live/settings_live.ex`). Final state: **331 tests passing, `mix precommit` clean.**
+
+| Item | Commit | Notes |
+|---|---|---|
+| 4.1 Native file/dir dialogs | `a5da99d` | See corrected 4.1 section above. |
+| 3.2 gap: embedding-dimension guard | `7e1aed4` | See corrected 3.2 section above. |
+
+**Next up**: 4.2 (DB choose/create/switch), which depends on both pieces landed here — the `Equuleus.Desktop.Dialog` open/save-file pickers for choosing a `.db` path, and `Equuleus.RAG.probe_embedding_dimension/2` + `compare_embedding_dimension/1` for rejecting/offering-re-embed on a foreign DB whose embedding dimension doesn't match the active backend. Then 4.3 (materials directory), which also depends on 4.1's dialogs and reuses the "Data & Storage" Settings section 4.2 will create.
