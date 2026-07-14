@@ -4,6 +4,7 @@ defmodule EquuleusWeb.SettingsLive do
   alias Equuleus.Chat
   alias Equuleus.Config
   alias Equuleus.LLM
+  alias Equuleus.RAG
   alias Equuleus.Settings
 
   @impl true
@@ -43,7 +44,8 @@ defmodule EquuleusWeb.SettingsLive do
     assign(socket,
       active_chat_backend: LLM.default_backend(),
       embed_backend: LLM.embed_backend_name(),
-      embed_capable_backends: embed_capable_backends
+      embed_capable_backends: embed_capable_backends,
+      pending_embed_switch: nil
     )
   end
 
@@ -98,11 +100,24 @@ defmodule EquuleusWeb.SettingsLive do
 
   def handle_event("set_embed_backend", %{"backend" => backend}, socket) do
     if backend in socket.assigns.embed_capable_backends do
-      Settings.put(Config.settings_key(LLM, :embed_backend), backend)
-      {:noreply, assign(socket, embed_backend: backend)}
+      attempt_embed_backend_switch(backend, socket)
     else
       {:noreply, put_flash(socket, :error, "#{backend} doesn't support embeddings.")}
     end
+  end
+
+  def handle_event("confirm_embed_backend_switch", _params, socket) do
+    case socket.assigns.pending_embed_switch do
+      nil ->
+        {:noreply, socket}
+
+      %{backend: backend, model: model, dimension: dimension} ->
+        {:noreply, commit_embed_backend_switch(backend, model, dimension, socket)}
+    end
+  end
+
+  def handle_event("cancel_embed_backend_switch", _params, socket) do
+    {:noreply, assign(socket, pending_embed_switch: nil)}
   end
 
   # --- SEC EDGAR -----------------------------------------------------------
@@ -178,6 +193,47 @@ defmodule EquuleusWeb.SettingsLive do
     preset = Chat.get_prompt_preset!(id)
     {:ok, _} = Chat.delete_prompt_preset(preset)
     {:noreply, assign_prompt_presets(socket)}
+  end
+
+  # Switching the embedding backend can silently corrupt vector search if
+  # the new backend's embed model has a different vector dimension than
+  # what `chunk_embeddings` is currently sized for (e.g. Ollama's
+  # 768-dim nomic-embed-text vs. OpenAI's 1536-dim default). Probe the
+  # *new* backend's actual dimension before committing to the switch —
+  # see `Equuleus.RAG.probe_embedding_dimension/2` — rather than trusting
+  # a hardcoded model→dimension table (embed models are free-text config).
+  defp attempt_embed_backend_switch(backend, socket) do
+    case RAG.probe_embedding_dimension(backend) do
+      {:ok, dimension} ->
+        {:ok, module} = LLM.backend_module(backend)
+        model = Config.get(module, :embed_model)
+
+        case RAG.compare_embedding_dimension(dimension) do
+          :ok ->
+            {:noreply, commit_embed_backend_switch(backend, model, dimension, socket)}
+
+          {:needs_reembed, info} ->
+            pending = %{backend: backend, model: model, dimension: dimension, info: info}
+            {:noreply, assign(socket, pending_embed_switch: pending)}
+        end
+
+      {:error, reason} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Couldn't determine #{backend}'s embedding dimension: #{inspect(reason)}"
+         )}
+    end
+  end
+
+  defp commit_embed_backend_switch(backend, model, dimension, socket) do
+    RAG.switch_embedding_dimension(backend, model, dimension)
+    Settings.put(Config.settings_key(LLM, :embed_backend), backend)
+
+    socket
+    |> assign(embed_backend: backend, pending_embed_switch: nil)
+    |> put_flash(:info, "Switched the active embedding backend to #{backend}.")
   end
 
   defp save_provider_field(_module, _field, nil), do: :ok
@@ -559,6 +615,43 @@ defmodule EquuleusWeb.SettingsLive do
           </form>
         </div>
         <button class="modal-backdrop" phx-click="close_preset_modal" aria-label="Close"></button>
+      </dialog>
+
+      <dialog id="embed-dimension-modal" class="modal" open={!!@pending_embed_switch}>
+        <div class="modal-box">
+          <h3 class="text-lg font-semibold">Re-embedding required</h3>
+          <p :if={@pending_embed_switch} class="py-2 text-sm">
+            Switching to <span class="font-semibold capitalize">{@pending_embed_switch.backend}</span>
+            changes the embedding dimension from
+            <span class="font-semibold">{@pending_embed_switch.info.old_dimension}</span>
+            to <span class="font-semibold">{@pending_embed_switch.info.new_dimension}</span>.
+            <span class="font-semibold">{@pending_embed_switch.info.chunk_count}</span>
+            existing chunk(s) will need to be re-embedded before they're searchable again.
+          </p>
+
+          <div class="modal-action">
+            <button
+              id="cancel-embed-backend-switch"
+              type="button"
+              class="btn btn-sm"
+              phx-click="cancel_embed_backend_switch"
+            >
+              Cancel
+            </button>
+            <.button
+              id="confirm-embed-backend-switch"
+              variant="primary"
+              phx-click="confirm_embed_backend_switch"
+            >
+              Switch and re-embed
+            </.button>
+          </div>
+        </div>
+        <button
+          class="modal-backdrop"
+          phx-click="cancel_embed_backend_switch"
+          aria-label="Close"
+        ></button>
       </dialog>
     </Layouts.app>
     """

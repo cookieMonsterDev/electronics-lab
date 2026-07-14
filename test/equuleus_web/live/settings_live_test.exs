@@ -13,12 +13,42 @@ defmodule EquuleusWeb.SettingsLiveTest do
   alias Equuleus.Chat
   alias Equuleus.Config
   alias Equuleus.LLM
+  alias Equuleus.Materials
+  alias Equuleus.RAG
   alias Equuleus.Settings
+  alias Equuleus.Workers.EmbedChunk
   alias EquuleusWeb.SettingsLive
 
   defp restore_setting(module, key) do
     original = Config.get(module, key)
     on_exit(fn -> Settings.put(Config.settings_key(module, key), original) end)
+  end
+
+  # `Equuleus.Settings`' cache is genuinely global to the BEAM (see its
+  # moduledoc) — restore whatever the committed embedding dimension was
+  # before this test touched it, mirroring `restore_setting/2` above.
+  defp restore_committed_embedding do
+    original = RAG.committed_embedding()
+    on_exit(fn -> Settings.put(Config.settings_key(RAG, :committed_embedding), original) end)
+  end
+
+  defp stub_ollama_embed_768 do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      %{"input" => input} = Jason.decode!(body)
+
+      Req.Test.json(conn, %{
+        "embeddings" => Enum.map(input, fn _ -> List.duplicate(0.1, 768) end)
+      })
+    end)
+  end
+
+  defp stub_openai_embed_1536 do
+    Req.Test.stub(Equuleus.LLM.Backend.OpenAI, fn conn ->
+      Req.Test.json(conn, %{
+        "data" => [%{"index" => 0, "embedding" => List.duplicate(0.2, 1536)}]
+      })
+    end)
   end
 
   defp restore_secret(module, key) do
@@ -239,6 +269,19 @@ defmodule EquuleusWeb.SettingsLiveTest do
       original = LLM.embed_backend_name()
       on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
 
+      # Switching now probes the new backend's embedding dimension first
+      # (see Equuleus.RAG.probe_embedding_dimension/2) — stub its embed
+      # endpoint so the switch can proceed. Matches the 768-dim vectors
+      # every other test's embeddings use (Equuleus.Settings' committed
+      # dimension is genuinely global across the suite — see its
+      # moduledoc — so staying consistent here avoids leaking a stray
+      # dimension into unrelated tests).
+      Req.Test.stub(Equuleus.LLM.Backend.OpenAI, fn conn ->
+        Req.Test.json(conn, %{
+          "data" => [%{"index" => 0, "embedding" => List.duplicate(0.1, 768)}]
+        })
+      end)
+
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view
@@ -258,6 +301,101 @@ defmodule EquuleusWeb.SettingsLiveTest do
       assert has_element?(view, "#embed-backend-picker option[value='ollama']")
       assert has_element?(view, "#embed-backend-picker option[value='openai']")
       assert has_element?(view, "#embed-backend-picker option[value='gemini']")
+    end
+  end
+
+  describe "embedding-dimension guard on the active embedding backend picker" do
+    test "switching to a same-dimension backend applies immediately, no confirmation needed", %{
+      conn: conn
+    } do
+      original = LLM.embed_backend_name()
+      on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
+      restore_committed_embedding()
+      RAG.put_committed_embedding("ollama", "nomic-embed-text", 768)
+
+      stub_ollama_embed_768()
+
+      Req.Test.stub(Equuleus.LLM.Backend.Gemini, fn conn ->
+        Req.Test.json(conn, %{
+          "embeddings" => [%{"values" => List.duplicate(0.3, 768)}]
+        })
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> element("#embed-backend-form")
+      |> render_change(%{"backend" => "gemini"})
+
+      assert LLM.embed_backend_name() == "gemini"
+      refute has_element?(view, "#embed-dimension-modal[open]")
+    end
+
+    test "switching to a different-dimension backend requires confirmation when chunks exist, and only switches after confirming",
+         %{conn: conn} do
+      original = LLM.embed_backend_name()
+      on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
+      restore_committed_embedding()
+
+      stub_ollama_embed_768()
+      {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+      {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
+      assert RAG.committed_embedding_dimension() == 768
+
+      stub_openai_embed_1536()
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> element("#embed-backend-form")
+      |> render_change(%{"backend" => "openai"})
+
+      # Not switched yet — the vec0 table would orphan the existing chunk.
+      assert LLM.embed_backend_name() == "ollama"
+      assert has_element?(view, "#embed-dimension-modal[open]")
+
+      html = render(view)
+      assert html =~ "768"
+      assert html =~ "1536"
+
+      view
+      |> element("#confirm-embed-backend-switch")
+      |> render_click()
+
+      assert LLM.embed_backend_name() == "openai"
+      refute has_element?(view, "#embed-dimension-modal[open]")
+      assert RAG.committed_embedding_dimension() == 1536
+      assert_enqueued(worker: EmbedChunk)
+    end
+
+    test "canceling the confirmation leaves the active embedding backend unchanged", %{
+      conn: conn
+    } do
+      original = LLM.embed_backend_name()
+      on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
+      restore_committed_embedding()
+
+      stub_ollama_embed_768()
+      {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+      {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
+
+      stub_openai_embed_1536()
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view
+      |> element("#embed-backend-form")
+      |> render_change(%{"backend" => "openai"})
+
+      assert has_element?(view, "#embed-dimension-modal[open]")
+
+      view
+      |> element("#cancel-embed-backend-switch")
+      |> render_click()
+
+      refute has_element?(view, "#embed-dimension-modal[open]")
+      assert LLM.embed_backend_name() == "ollama"
+      assert RAG.committed_embedding_dimension() == 768
     end
   end
 
