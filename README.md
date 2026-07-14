@@ -100,6 +100,45 @@ profile, filings, and financial facts → filing documents are ingested into
 `RAG` alongside any materials you add → the chat agent's tools query
 `Companies`, `Financials`, and `RAG` to answer questions, citing sources.
 
+## Tests
+
+Deterministic suite (no Ollama required):
+
+```sh
+mix test
+# or the precommit gate used in CI:
+mix precommit
+```
+
+### Optional Playwright smoke (live Ollama + NVIDIA)
+
+Browser e2e is **opt-in** and not run by CI. It expects a running app and
+local Ollama:
+
+```sh
+# Terminal 1 — pull model + start app
+ollama pull qwen3:8b
+ollama pull nomic-embed-text
+export EQUULEUS_UI_MODE=web
+export OLLAMA_CHAT_MODEL=qwen3:8b
+mix phx.server
+
+# Terminal 2 — seed NVIDIA (avoids SEC ticker-cache dependency) + run smoke
+bash e2e/seed_nvidia.sh
+cd e2e
+npm install
+npm run e2e:install
+npm run e2e
+```
+
+The default scenario expects **NVIDIA (NVDA)** already tracked (use
+`e2e/seed_nvidia.sh`), selects the **ollama** backend, asks a short question,
+and asserts thinking → assistant reply with no inline error. Set
+`EQUULEUS_BASE_URL` if the server is not on `http://localhost:4000`.
+
+For non-UI agent/tool grounding against a live backend, see
+`mix equuleus.eval --backend ollama`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -279,7 +279,11 @@ defmodule EquuleusWeb.CompanyLive do
       </.header>
 
       <div id="sync-status" class="mb-6 space-y-2">
-        <p :if={@syncing_step} class="text-sm text-info">{step_label(@syncing_step)}</p>
+        <.loading_indicator
+          :if={@syncing_step}
+          id="company-sync-step"
+          label={step_label(@syncing_step)}
+        />
         <p :if={@company.sync_state == "error"} class="text-sm text-error">
           Last sync failed: {@company.sync_error}
         </p>
@@ -289,7 +293,7 @@ defmodule EquuleusWeb.CompanyLive do
       </div>
 
       <div class="space-y-6">
-        <section id="profile" class="rounded-box border border-base-200 bg-base-100 p-6">
+        <.panel id="profile" class="p-6">
           <h2 class="text-base font-semibold mb-3">Profile</h2>
           <.list>
             <:item title="SIC">{@company.sic} {@company.sic_description}</:item>
@@ -302,9 +306,9 @@ defmodule EquuleusWeb.CompanyLive do
             </:item>
             <:item title="Status">{@company.status}</:item>
           </.list>
-        </section>
+        </.panel>
 
-        <section id="financials" class="rounded-box border border-base-200 bg-base-100 p-6">
+        <.panel id="financials" class="p-6">
           <h2 class="text-base font-semibold mb-3">Key financials</h2>
           <div :if={@facts == []} class="text-sm text-base-content/70">
             No financial facts yet — run a sync to pull them from SEC.
@@ -327,18 +331,18 @@ defmodule EquuleusWeb.CompanyLive do
               </tbody>
             </table>
           </div>
-        </section>
+        </.panel>
 
-        <section id="revenue-chart" class="rounded-box border border-base-200 bg-base-100 p-6">
+        <.panel id="revenue-chart" class="p-6">
           <h2 class="text-base font-semibold mb-3">Revenue trend</h2>
           <div :if={@revenue_history == []} class="text-sm text-base-content/70">
             No annual revenue facts yet — run a sync to pull them from SEC.
           </div>
           <.revenue_chart :if={@revenue_history != []} data={@revenue_history} />
-        </section>
+        </.panel>
       </div>
 
-      <section id="filings" class="mt-6 rounded-box border border-base-200 bg-base-100 p-6">
+      <.panel id="filings" class="mt-6 p-6">
         <div class="flex items-center justify-between mb-3">
           <h2 class="text-base font-semibold">Filings</h2>
           <span id="knowledge-base-count" class="text-sm text-base-content/70">
@@ -365,12 +369,13 @@ defmodule EquuleusWeb.CompanyLive do
                 <td>{filing.filing_date}</td>
                 <td>{filing.report_date}</td>
                 <td>
-                  <span
+                  <.status_badge
                     :if={MapSet.member?(@ingested_filing_ids, filing.id)}
-                    class="badge badge-success badge-sm"
+                    tone={:success}
+                    size="sm"
                   >
                     Ingested
-                  </span>
+                  </.status_badge>
                   <span
                     :if={!MapSet.member?(@ingested_filing_ids, filing.id)}
                     class="text-xs text-base-content/40"
@@ -392,7 +397,7 @@ defmodule EquuleusWeb.CompanyLive do
             </tbody>
           </table>
         </div>
-      </section>
+      </.panel>
     </Layouts.app>
     """
   end

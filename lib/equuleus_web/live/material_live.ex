@@ -80,10 +80,11 @@ defmodule EquuleusWeb.MaterialLive do
 
   defp processing?(material), do: material.status == :processing
 
-  defp status_badge(:pending), do: {"badge-ghost", "pending"}
-  defp status_badge(:processing), do: {"badge-info", "processing"}
-  defp status_badge(:ready), do: {"badge-success", "ready"}
-  defp status_badge(:error), do: {"badge-error", "error"}
+  defp material_status_tone(:pending), do: :ghost
+  defp material_status_tone(:processing), do: :info
+  defp material_status_tone(:ready), do: :success
+  defp material_status_tone(:error), do: :error
+  defp material_status_tone(_), do: :ghost
 
   defp kind_label(:book), do: "Book"
   defp kind_label(:article), do: "Article"
@@ -123,16 +124,21 @@ defmodule EquuleusWeb.MaterialLive do
       </.header>
 
       <div id="material-status" class="mb-6 space-y-2">
-        <span class={["badge", elem(status_badge(@material.status), 0)]}>
-          {elem(status_badge(@material.status), 1)}
-        </span>
+        <.status_badge tone={material_status_tone(@material.status)}>
+          {@material.status}
+        </.status_badge>
         <p :if={@material.status == :error} class="text-sm text-error">
           Processing failed: {@material.processing_error}
         </p>
+        <.loading_indicator
+          :if={processing?(@material)}
+          id="material-processing"
+          label="Processing…"
+        />
       </div>
 
       <div class="space-y-6">
-        <section id="metadata" class="rounded-box border border-base-200 bg-base-100 p-6">
+        <.panel id="metadata" class="p-6">
           <h2 class="text-base font-semibold mb-3">Metadata</h2>
           <.list>
             <:item title="Kind">{kind_label(@material.kind)}</:item>
@@ -144,9 +150,9 @@ defmodule EquuleusWeb.MaterialLive do
             </:item>
             <:item title="Added">{Calendar.strftime(@material.inserted_at, "%Y-%m-%d %H:%M")}</:item>
           </.list>
-        </section>
+        </.panel>
 
-        <section id="knowledge-base" class="rounded-box border border-base-200 bg-base-100 p-6">
+        <.panel id="knowledge-base" class="p-6">
           <div class="flex items-center justify-between mb-3">
             <h2 class="text-base font-semibold">Knowledge base</h2>
             <span id="chunk-count" class="text-sm text-base-content/70">{@chunk_count} chunks</span>
@@ -157,7 +163,7 @@ defmodule EquuleusWeb.MaterialLive do
           <p :if={@preview} id="text-preview" class="text-sm whitespace-pre-line text-base-content/80">
             {@preview}{if String.length(@preview) >= preview_chars(), do: "…"}
           </p>
-        </section>
+        </.panel>
       </div>
     </Layouts.app>
     """

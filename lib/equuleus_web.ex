@@ -86,6 +86,7 @@ defmodule EquuleusWeb do
       import Phoenix.HTML
       # Core UI components
       import EquuleusWeb.CoreComponents
+      import EquuleusWeb.ChatComponents
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

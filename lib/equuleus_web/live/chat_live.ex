@@ -301,13 +301,46 @@ defmodule EquuleusWeb.ChatLive do
   def handle_info({:agent_done, _ref}, socket), do: {:noreply, socket}
 
   def handle_info({:agent_error, ref, reason}, %{assigns: %{agent_ref: ref}} = socket) do
+    error_text = format_agent_error(reason)
+
     {:noreply,
      socket
-     |> assign(streaming: false, agent_ref: nil)
-     |> put_flash(:error, "The assistant hit an error: #{inspect(reason)}")}
+     |> clear_streaming_placeholders()
+     |> stream_insert(:messages, error_message(error_text))
+     |> assign(streaming: false, agent_ref: nil, turn_texts: %{})
+     |> put_flash(:error, "The assistant hit an error.")}
   end
 
   def handle_info({:agent_error, _ref, _reason}, socket), do: {:noreply, socket}
+
+  defp clear_streaming_placeholders(socket) do
+    Enum.reduce(0..8, socket, fn iteration, sock ->
+      stream_delete(sock, :messages, streaming_placeholder(iteration, ""))
+    end)
+  end
+
+  defp error_message(text) do
+    %{id: "error-#{System.unique_integer([:positive])}", role: :error, content: text}
+  end
+
+  defp format_agent_error(:max_iterations_reached),
+    do: "The assistant reached its tool-call limit before finishing. Try a narrower question."
+
+  defp format_agent_error({:exception, %{message: message}}) when is_binary(message),
+    do: message
+
+  defp format_agent_error({:exception, exception}) when is_exception(exception),
+    do: Exception.message(exception)
+
+  defp format_agent_error({:error, reason}), do: format_agent_error(reason)
+
+  defp format_agent_error(%{message: message}) when is_binary(message), do: message
+  defp format_agent_error(%{"error" => message}) when is_binary(message), do: message
+  defp format_agent_error(reason) when is_binary(reason), do: reason
+  defp format_agent_error(reason) when is_atom(reason), do: "Error: #{reason}"
+
+  defp format_agent_error(_reason),
+    do: "Something went wrong while generating a reply. Please try again."
 
   defp token_usage(messages) do
     Enum.reduce(messages, %{input: 0, output: 0}, &add_token_usage(&2, &1))
@@ -331,9 +364,11 @@ defmodule EquuleusWeb.ChatLive do
 
   defp message_dom_id(%{id: id}), do: "message-#{id}"
 
-  defp streaming_placeholder(iteration, text) do
-    %{id: "turn-#{iteration}", role: :assistant, content: text}
-  end
+  defp streaming_placeholder(iteration, ""),
+    do: %{id: "turn-#{iteration}", role: :thinking, content: ""}
+
+  defp streaming_placeholder(iteration, text),
+    do: %{id: "turn-#{iteration}", role: :assistant, content: text}
 
   defp tool_call_indicator(iteration, tool_calls) do
     names = Enum.map_join(tool_calls, ", ", & &1.name)
@@ -432,7 +467,7 @@ defmodule EquuleusWeb.ChatLive do
     ~H"""
     <Layouts.app flash={@flash} active_tab={:chat}>
       <div class="flex gap-4 h-[calc(100vh-8rem)]">
-        <aside class="w-64 shrink-0 rounded-box border border-base-200 bg-base-100 p-3 flex flex-col overflow-hidden">
+        <.panel class="w-64 shrink-0 p-3 flex flex-col overflow-hidden">
           <.link
             patch={~p"/"}
             id="new-conversation"
@@ -443,27 +478,28 @@ defmodule EquuleusWeb.ChatLive do
 
           <ul id="conversations" class="space-y-1 flex-1 min-h-0 overflow-y-auto">
             <li :for={conversation <- @conversations} id={"conversation-#{conversation.id}"}>
-              <div class={[
-                "group flex items-center gap-1 rounded-btn px-2 py-1.5 text-sm",
-                active?(@conversation, conversation.id) && "bg-base-200 font-medium"
-              ]}>
-                <.link patch={~p"/conversations/#{conversation.id}"} class="flex-1 truncate">
-                  {conversation.title || "New conversation"}
-                </.link>
-                <button
-                  type="button"
-                  phx-click="delete_conversation"
-                  phx-value-id={conversation.id}
-                  class="opacity-0 group-hover:opacity-100 text-base-content/50 hover:text-error"
-                >
-                  <.icon name="hero-trash" class="size-3.5" />
-                </button>
-              </div>
+              <.list_nav_item
+                patch={~p"/conversations/#{conversation.id}"}
+                active={active?(@conversation, conversation.id)}
+              >
+                {conversation.title || "New conversation"}
+                <:actions>
+                  <button
+                    type="button"
+                    phx-click="delete_conversation"
+                    phx-value-id={conversation.id}
+                    class="opacity-0 group-hover:opacity-100 text-base-content/50 hover:text-error"
+                    aria-label="Delete conversation"
+                  >
+                    <.icon name="hero-trash" class="size-3.5" />
+                  </button>
+                </:actions>
+              </.list_nav_item>
             </li>
           </ul>
-        </aside>
+        </.panel>
 
-        <div class="flex-1 flex flex-col rounded-box border border-base-200 bg-base-100 p-4 min-w-0">
+        <.panel class="flex-1 flex flex-col p-4 min-w-0">
           <div
             :if={is_nil(@conversation)}
             class="flex items-center gap-2 mb-3"
@@ -519,19 +555,13 @@ defmodule EquuleusWeb.ChatLive do
             >
               Ask about a tracked company's financials or filings to get started.
             </div>
-            <div
+            <.chat_message
               :for={{dom_id, message} <- @streams.messages}
               id={dom_id}
-              class={[
-                "rounded-box px-4 py-2 max-w-3xl text-sm leading-relaxed prose prose-sm",
-                message.role == :user && "bg-primary/10 ml-auto",
-                message.role == :assistant && "bg-base-200",
-                message.role == :tool &&
-                  "bg-base-200/50 text-xs italic text-base-content/60 max-w-none"
-              ]}
+              role={message.role}
             >
               {render_markdown(message.content, @citations)}
-            </div>
+            </.chat_message>
           </div>
 
           <.form
@@ -546,10 +576,11 @@ defmodule EquuleusWeb.ChatLive do
               :if={@uploads.attachment.entries != [] or @uploads.attachment.errors != []}
               class="flex flex-wrap items-center gap-2"
             >
-              <span
+              <.status_badge
                 :for={entry <- @uploads.attachment.entries}
                 id={"chat-upload-entry-#{entry.ref}"}
-                class="badge badge-outline gap-1"
+                tone={:outline}
+                class="gap-1"
               >
                 <span class="truncate max-w-40">{entry.client_name}</span>
                 <button
@@ -560,7 +591,7 @@ defmodule EquuleusWeb.ChatLive do
                 >
                   <.icon name="hero-x-mark" class="size-3" />
                 </button>
-              </span>
+              </.status_badge>
               <span
                 :for={msg <- upload_error_messages(@uploads.attachment)}
                 class="text-xs text-error"
@@ -571,19 +602,19 @@ defmodule EquuleusWeb.ChatLive do
 
             <div class="flex items-start gap-2">
               <div class="flex-1 min-w-0">
-                <.input
-                  type="textarea"
-                  name="text"
-                  id={"composer-input-#{@composer_key}"}
-                  value=""
-                  rows="2"
-                  class="textarea w-full"
-                  placeholder="Ask about a tracked company's financials or filings…"
-                  disabled={@streaming}
-                />
+                <div class="fieldset mb-2">
+                  <textarea
+                    name="text"
+                    id={"composer-input-#{@composer_key}"}
+                    rows="2"
+                    class="textarea w-full"
+                    placeholder="Ask about a tracked company's financials or filings…"
+                    disabled={@streaming}
+                  ></textarea>
+                </div>
               </div>
               <div class="flex flex-col gap-2">
-                <.button variant="primary" disabled={@streaming}>
+                <.button type="submit" variant="primary" disabled={@streaming}>
                   <.icon name="hero-paper-airplane" class="size-4" />
                 </.button>
                 <label class="btn btn-outline btn-sm cursor-pointer" title="Attach a file">
@@ -593,7 +624,7 @@ defmodule EquuleusWeb.ChatLive do
               </div>
             </div>
           </.form>
-        </div>
+        </.panel>
       </div>
     </Layouts.app>
     """

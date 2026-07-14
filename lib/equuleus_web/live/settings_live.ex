@@ -555,7 +555,7 @@ defmodule EquuleusWeb.SettingsLive do
           First-run setup and startup preferences.
         </p>
 
-        <div class="rounded-box border border-base-200 bg-base-100 p-4 max-w-xl space-y-3">
+        <.panel class="p-4 max-w-xl space-y-3">
           <form id="show-welcome-form" phx-change="toggle_show_welcome_on_startup">
             <label class="flex items-center gap-2 cursor-pointer">
               <input
@@ -577,7 +577,7 @@ defmodule EquuleusWeb.SettingsLive do
           >
             Re-run setup guide
           </.link>
-        </div>
+        </.panel>
       </section>
 
       <section class="mb-8">
@@ -587,7 +587,7 @@ defmodule EquuleusWeb.SettingsLive do
         </p>
 
         <div class="mb-4 grid gap-4 sm:grid-cols-2">
-          <div class="rounded-box border border-base-200 bg-base-100 p-4">
+          <.panel class="p-4">
             <h3 class="font-semibold mb-2">Active chat backend</h3>
             <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
               <div :for={name <- LLM.backend_names()} class="flex items-center gap-2 mb-1">
@@ -602,9 +602,9 @@ defmodule EquuleusWeb.SettingsLive do
                 <label for={"active-chat-backend-#{name}"} class="capitalize">{name}</label>
               </div>
             </form>
-          </div>
+          </.panel>
 
-          <div class="rounded-box border border-base-200 bg-base-100 p-4">
+          <.panel class="p-4">
             <h3 class="font-semibold mb-2">Active embedding backend</h3>
             <form phx-change="set_embed_backend" id="embed-backend-form">
               <select id="embed-backend-picker" name="backend" class="w-full select">
@@ -617,7 +617,7 @@ defmodule EquuleusWeb.SettingsLive do
                 </option>
               </select>
             </form>
-          </div>
+          </.panel>
         </div>
 
         <div class="grid gap-4 sm:grid-cols-2">
@@ -639,7 +639,7 @@ defmodule EquuleusWeb.SettingsLive do
           existing database to switch to it.
         </p>
 
-        <div id="database-settings" class="rounded-box border border-base-200 bg-base-100 p-4">
+        <.panel id="database-settings" class="p-4">
           <h3 class="font-semibold mb-2">Database</h3>
 
           <div class="mb-3 text-sm">
@@ -685,11 +685,8 @@ defmodule EquuleusWeb.SettingsLive do
               button_label="Open & switch"
             />
           </div>
-        </div>
-        <div
-          id="materials-settings"
-          class="mt-4 rounded-box border border-base-200 bg-base-100 p-4 max-w-xl"
-        >
+        </.panel>
+        <.panel id="materials-settings" class="mt-4  p-4 max-w-xl">
           <h3 class="font-semibold mb-1">Materials</h3>
           <p class="text-sm text-base-content/70 mb-3">
             Uploaded books, articles, and notes are stored here.
@@ -762,7 +759,7 @@ defmodule EquuleusWeb.SettingsLive do
               new directory.
             </p>
           </div>
-        </div>
+        </.panel>
       </section>
 
       <section class="mb-8">
@@ -827,7 +824,7 @@ defmodule EquuleusWeb.SettingsLive do
               <td>{preset.name}</td>
               <td>{preset.description}</td>
               <td>
-                <span :if={preset.is_default} class="badge badge-success">default</span>
+                <.status_badge :if={preset.is_default} tone={:success}>default</.status_badge>
               </td>
               <td class="whitespace-nowrap">
                 <button

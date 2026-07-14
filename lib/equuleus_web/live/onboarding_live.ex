@@ -632,11 +632,11 @@ defmodule EquuleusWeb.OnboardingLive do
         builds a private knowledge base from filings and your own reading materials, and answers
         questions through an AI chat agent you configure.
       </p>
-      <p class="rounded-box border border-base-200 bg-base-100 p-4 text-sm">
+      <.panel class="p-4 text-sm">
         <span class="font-semibold">Local-first:</span>
         your data stays on this machine. The only network calls are to the AI provider you choose
         (and SEC EDGAR when you sync company data).
-      </p>
+      </.panel>
       <p class="text-sm text-base-content/60">
         This short setup walks through storage location, SEC contact info, and AI providers.
         Every step is skippable — you can change anything later in Settings.
@@ -658,7 +658,7 @@ defmodule EquuleusWeb.OnboardingLive do
         Returning users can open an existing database to pick up where they left off.
       </p>
 
-      <div class="rounded-box border border-base-200 bg-base-100 p-4 space-y-3">
+      <.panel class="p-4 space-y-3">
         <h2 class="font-semibold">Database</h2>
         <p class="text-sm">
           <span class="text-base-content/60">Current:</span>
@@ -695,9 +695,9 @@ defmodule EquuleusWeb.OnboardingLive do
             button_label="Open & switch"
           />
         </div>
-      </div>
+      </.panel>
 
-      <div class="rounded-box border border-base-200 bg-base-100 p-4 space-y-3">
+      <.panel class="p-4 space-y-3">
         <h2 class="font-semibold">Materials directory</h2>
         <p class="text-sm">
           <span class="text-base-content/60">Will use:</span>
@@ -723,7 +723,7 @@ defmodule EquuleusWeb.OnboardingLive do
           placeholder={@materials_dir_draft}
           button_label="Use this path"
         />
-      </div>
+      </.panel>
     </section>
     """
   end
@@ -788,7 +788,7 @@ defmodule EquuleusWeb.OnboardingLive do
         until you finish — Test connection applies the draft first so the check is accurate.
       </p>
 
-      <div class="rounded-box border border-base-200 bg-base-100 p-4 text-sm space-y-2">
+      <.panel class="p-4 text-sm space-y-2">
         <p>
           <span class="font-semibold">Ollama (local):</span>
           <%= case @ollama_status do %>
@@ -813,10 +813,10 @@ defmodule EquuleusWeb.OnboardingLive do
             <span id="pdftotext-status" class="text-warning">not found</span> — {@pdftotext_hint}
           <% end %>
         </p>
-      </div>
+      </.panel>
 
       <div class="grid gap-4 sm:grid-cols-2">
-        <div class="rounded-box border border-base-200 bg-base-100 p-4">
+        <.panel class="p-4">
           <h3 class="font-semibold mb-2">Active chat backend</h3>
           <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
             <div :for={name <- LLM.backend_names()} class="flex items-center gap-2 mb-1">
@@ -831,9 +831,9 @@ defmodule EquuleusWeb.OnboardingLive do
               <label for={"active-chat-backend-#{name}"} class="capitalize">{name}</label>
             </div>
           </form>
-        </div>
+        </.panel>
 
-        <div class="rounded-box border border-base-200 bg-base-100 p-4">
+        <.panel class="p-4">
           <h3 class="font-semibold mb-2">Active embedding backend</h3>
           <form phx-change="set_embed_backend" id="embed-backend-form">
             <select id="embed-backend-picker" name="backend" class="w-full select">
@@ -846,7 +846,7 @@ defmodule EquuleusWeb.OnboardingLive do
               </option>
             </select>
           </form>
-        </div>
+        </.panel>
       </div>
 
       <div class="grid gap-4 sm:grid-cols-2">
@@ -875,7 +875,7 @@ defmodule EquuleusWeb.OnboardingLive do
         Review what's configured. Anything skipped can be filled in later under Settings.
       </p>
 
-      <dl id="onboarding-summary" class="rounded-box border border-base-200 bg-base-100 p-4 space-y-2">
+      <dl id="onboarding-summary" class="p-4 space-y-2 rounded-box border border-base-200 bg-base-100">
         <div :for={{label, value} <- @summary} class="text-sm">
           <dt class="font-semibold text-base-content/70">{label}</dt>
           <dd class="break-all">{value}</dd>

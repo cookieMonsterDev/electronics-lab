@@ -2,7 +2,6 @@ defmodule EquuleusWeb.MaterialsLive do
   use EquuleusWeb, :live_view
 
   alias Equuleus.Materials
-  alias Equuleus.Materials.Material
   alias Equuleus.Workers.MaterialIngest
 
   @accepted_extensions ~w(.pdf .epub .txt .md)
@@ -203,10 +202,11 @@ defmodule EquuleusWeb.MaterialsLive do
     end
   end
 
-  defp status_badge(%Material{status: :pending}), do: {"badge-ghost", "pending"}
-  defp status_badge(%Material{status: :processing}), do: {"badge-info", "processing"}
-  defp status_badge(%Material{status: :ready}), do: {"badge-success", "ready"}
-  defp status_badge(%Material{status: :error}), do: {"badge-error", "error"}
+  defp material_status_tone(:pending), do: :ghost
+  defp material_status_tone(:processing), do: :info
+  defp material_status_tone(:ready), do: :success
+  defp material_status_tone(:error), do: :error
+  defp material_status_tone(_), do: :ghost
 
   defp kind_label(:book), do: "Book"
   defp kind_label(:article), do: "Article"
@@ -274,13 +274,9 @@ defmodule EquuleusWeb.MaterialsLive do
         </div>
       </div>
 
-      <div
-        :if={@materials_count == 0}
-        id="materials-empty"
-        class="rounded-box border border-base-200 bg-base-100 p-8 text-center text-sm text-base-content/70"
-      >
+      <.empty_state :if={@materials_count == 0} id="materials-empty">
         No materials yet. Add a book, article, note, or URL to start building the knowledge base.
-      </div>
+      </.empty_state>
 
       <table :if={@materials_count > 0} class="table table-zebra">
         <thead>
@@ -320,9 +316,9 @@ defmodule EquuleusWeb.MaterialsLive do
             <td>{kind_label(material.kind)}</td>
             <td>{material.author}</td>
             <td>
-              <span class={["badge", elem(status_badge(material), 0)]}>
-                {elem(status_badge(material), 1)}
-              </span>
+              <.status_badge tone={material_status_tone(material.status)}>
+                {material.status}
+              </.status_badge>
             </td>
             <td>{Calendar.strftime(material.inserted_at, "%Y-%m-%d %H:%M")}</td>
             <td class="whitespace-nowrap">

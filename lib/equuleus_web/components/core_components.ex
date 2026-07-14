@@ -95,7 +95,7 @@ defmodule EquuleusWeb.CoreComponents do
       <.button phx-click="go" variant="primary">Send!</.button>
       <.button navigate={~p"/"}>Home</.button>
   """
-  attr :rest, :global, include: ~w(href navigate patch method download name value disabled)
+  attr :rest, :global, include: ~w(href navigate patch method download name value disabled type)
   attr :class, :any
   attr :variant, :string, values: ~w(primary)
   slot :inner_block, required: true
@@ -104,9 +104,11 @@ defmodule EquuleusWeb.CoreComponents do
     variants = %{"primary" => "btn-primary", nil => "btn-primary btn-soft"}
 
     assigns =
-      assign_new(assigns, :class, fn ->
+      assigns
+      |> assign_new(:class, fn ->
         ["btn btn-sm", Map.fetch!(variants, assigns[:variant])]
       end)
+      |> assign(:rest, Map.put_new(rest, :type, "submit"))
 
     if rest[:href] || rest[:navigate] || rest[:patch] do
       ~H"""
@@ -332,6 +334,152 @@ defmodule EquuleusWeb.CoreComponents do
       </div>
       <div class="flex-none">{render_slot(@actions)}</div>
     </header>
+    """
+  end
+
+  @doc """
+  Status badge using daisyUI badge variants.
+
+  ## Examples
+
+      <.status_badge tone={:success}>active</.status_badge>
+      <.status_badge tone={:error} id="sync-error">error</.status_badge>
+  """
+  attr :tone, :atom,
+    default: :ghost,
+    values: [:ghost, :info, :success, :warning, :error, :primary, :outline]
+
+  attr :size, :string, default: "md", values: ~w(sm md)
+  attr :class, :any, default: nil
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  def status_badge(assigns) do
+    tone_class =
+      case assigns.tone do
+        :ghost -> "badge-ghost"
+        :info -> "badge-info"
+        :success -> "badge-success"
+        :warning -> "badge-warning"
+        :error -> "badge-error"
+        :primary -> "badge-primary"
+        :outline -> "badge-outline"
+      end
+
+    size_class = if assigns.size == "sm", do: "badge-sm", else: nil
+
+    assigns = assign(assigns, tone_class: tone_class, size_class: size_class)
+
+    ~H"""
+    <span class={["badge", @tone_class, @size_class, @class]} {@rest}>
+      {render_slot(@inner_block)}
+    </span>
+    """
+  end
+
+  @doc """
+  Centered empty-state message for lists and panels.
+  """
+  attr :id, :string, default: nil
+  attr :class, :any, default: nil
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  def empty_state(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={[
+        "rounded-box border border-base-200 bg-base-100 p-8 text-center text-sm text-base-content/70",
+        @class
+      ]}
+      {@rest}
+    >
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  @doc """
+  Bordered content panel used across LiveViews.
+  """
+  attr :id, :string, default: nil
+  attr :class, :any, default: nil
+  attr :rest, :global
+  slot :inner_block, required: true
+
+  def panel(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={["rounded-box border border-base-200 bg-base-100", @class]}
+      {@rest}
+    >
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  @doc """
+  Inline loading spinner with optional label.
+  """
+  attr :id, :string, default: nil
+  attr :label, :string, default: "Loading…"
+  attr :class, :any, default: nil
+  attr :rest, :global
+
+  def loading_indicator(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={["inline-flex items-center gap-2 text-sm text-base-content/60", @class]}
+      role="status"
+      aria-live="polite"
+      {@rest}
+    >
+      <.icon name="hero-arrow-path" class="size-4 motion-safe:animate-spin" />
+      <span>{@label}</span>
+    </div>
+    """
+  end
+
+  @doc """
+  Sidebar / nav list row with optional active styling and trailing actions.
+  """
+  attr :id, :string, default: nil
+  attr :href, :any, default: nil
+  attr :patch, :any, default: nil
+  attr :navigate, :any, default: nil
+  attr :active, :boolean, default: false
+  attr :class, :any, default: nil
+  attr :rest, :global
+  slot :inner_block, required: true
+  slot :actions
+
+  def list_nav_item(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class={[
+        "group flex items-center gap-1 rounded-btn px-2 py-1.5 text-sm",
+        @active && "bg-primary/10 text-base-content font-medium ring-1 ring-primary/20",
+        @class
+      ]}
+      {@rest}
+    >
+      <.link
+        href={@href}
+        patch={@patch}
+        navigate={@navigate}
+        class="flex-1 truncate min-w-0"
+        aria-current={if(@active, do: "page")}
+      >
+        {render_slot(@inner_block)}
+      </.link>
+      <div :if={@actions != []} class="shrink-0 flex items-center gap-0.5">
+        {render_slot(@actions)}
+      </div>
+    </div>
     """
   end
 

@@ -147,9 +147,10 @@ defmodule EquuleusWeb.Layouts do
     <.link
       navigate={@navigate}
       id={@id}
+      aria-current={if(@active, do: "page")}
       class={[
         "rounded-md px-3 py-1.5 text-sm font-medium transition-colors hover:bg-base-content/10",
-        @active && "text-primary"
+        @active && "bg-primary/10 text-primary ring-1 ring-primary/20"
       ]}
     >
       {render_slot(@inner_block)}

@@ -2,7 +2,6 @@ defmodule EquuleusWeb.CompaniesLive do
   use EquuleusWeb, :live_view
 
   alias Equuleus.Companies
-  alias Equuleus.Companies.Company
 
   @impl true
   def mount(_params, _session, socket) do
@@ -213,13 +212,19 @@ defmodule EquuleusWeb.CompaniesLive do
     end
   end
 
-  defp status_badge(%Company{status: "active"}), do: {"badge-success", "active"}
-  defp status_badge(%Company{status: "archived"}), do: {"badge-ghost", "archived"}
+  defp company_status_tone("active"), do: :success
+  defp company_status_tone("archived"), do: :ghost
+  defp company_status_tone(_), do: :ghost
 
-  defp sync_badge(%Company{sync_state: "idle"}), do: {"badge-ghost", "idle"}
-  defp sync_badge(%Company{sync_state: "queued"}), do: {"badge-info", "queued"}
-  defp sync_badge(%Company{sync_state: "running"}), do: {"badge-warning", "syncing"}
-  defp sync_badge(%Company{sync_state: "error"}), do: {"badge-error", "error"}
+  defp company_sync_tone("idle"), do: :ghost
+  defp company_sync_tone("queued"), do: :info
+  defp company_sync_tone("running"), do: :warning
+  defp company_sync_tone("error"), do: :error
+  defp company_sync_tone(_), do: :ghost
+
+  defp company_sync_label("running"), do: "syncing"
+  defp company_sync_label(state) when is_binary(state), do: state
+  defp company_sync_label(_), do: "idle"
 
   @impl true
   def render(assigns) do
@@ -280,13 +285,9 @@ defmodule EquuleusWeb.CompaniesLive do
         </div>
       </div>
 
-      <div
-        :if={@companies_count == 0}
-        id="companies-empty"
-        class="rounded-box border border-base-200 bg-base-100 p-8 text-center text-sm text-base-content/70"
-      >
+      <.empty_state :if={@companies_count == 0} id="companies-empty">
         No companies yet. Add one to start building the knowledge base.
-      </div>
+      </.empty_state>
 
       <table :if={@companies_count > 0} class="table table-zebra">
         <thead>
@@ -326,13 +327,15 @@ defmodule EquuleusWeb.CompaniesLive do
             </td>
             <td>{company.exchange}</td>
             <td>
-              <span class={["badge", elem(status_badge(company), 0)]}>{elem(status_badge(company), 1)}</span>
-              <span
+              <.status_badge tone={company_status_tone(company.status)}>
+                {company.status}
+              </.status_badge>
+              <.status_badge
                 id={"company-#{company.id}-sync"}
-                class={["badge", elem(sync_badge(company), 0)]}
+                tone={company_sync_tone(company.sync_state)}
               >
-                {elem(sync_badge(company), 1)}
-              </span>
+                {company_sync_label(company.sync_state)}
+              </.status_badge>
             </td>
             <td>
               {company.last_synced_at && Calendar.strftime(company.last_synced_at, "%Y-%m-%d %H:%M")}

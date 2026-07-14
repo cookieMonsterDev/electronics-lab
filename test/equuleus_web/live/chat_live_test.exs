@@ -445,5 +445,69 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     eventually(fn -> render(view) =~ "hit an error" end)
     refute has_element?(view, "textarea[name='text'][disabled]")
+    assert has_element?(view, "[data-role='error']")
+  end
+
+  test "highlights the active conversation in the sidebar", %{conn: conn} do
+    {:ok, one} = Chat.create_conversation(%{title: "First chat"})
+    {:ok, two} = Chat.create_conversation(%{title: "Second chat"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{two.id}")
+
+    assert has_element?(view, "#conversation-#{two.id} a[aria-current='page']")
+    refute has_element?(view, "#conversation-#{one.id} a[aria-current='page']")
+
+    view
+    |> element("#conversation-#{one.id} a")
+    |> render_click()
+
+    assert_patch(view, ~p"/conversations/#{one.id}")
+    assert has_element?(view, "#conversation-#{one.id} a[aria-current='page']")
+    refute has_element?(view, "#conversation-#{two.id} a[aria-current='page']")
+  end
+
+  test "shows a thinking indicator while waiting for the first token", %{conn: conn} do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+
+      receive do
+        :release_stream -> :ok
+      after
+        5_000 -> raise "timed out waiting to release Anthropic stub"
+      end
+
+      body =
+        Enum.map_join(
+          [
+            {"content_block_start",
+             %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+            {"content_block_delta",
+             %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: "Done"}}},
+            {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
+            {"message_stop", %{type: "message_stop"}}
+          ],
+          "",
+          fn {event, data} -> "event: #{event}\ndata: #{Jason.encode!(data)}\n\n" end
+        )
+
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, request_pid}, 2_000
+    eventually(fn -> has_element?(view, "[data-role='thinking']") end)
+
+    send(request_pid, :release_stream)
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    refute has_element?(view, "[data-role='thinking']")
+    assert render(view) =~ "Done"
   end
 end
