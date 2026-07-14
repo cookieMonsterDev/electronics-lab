@@ -83,15 +83,23 @@ defmodule Equuleus.Companies do
   def ticker_directory_ready?, do: TickerCache.ready?()
 
   @doc """
-  Updates a company's profile fields and upserts its filing history from a
-  raw `submissions` payload (as returned by `Equuleus.Edgar.submissions/1`).
-  Existing filings (by accession number) are left untouched.
+  Updates a company's profile fields and upserts its filing history.
+
+  Accepts either:
+
+    * a normalized pair — `sync_profile(company, profile_attrs, filings)` where
+      `profile_attrs` is an atom-keyed map and `filings` is a list of
+      normalized filing maps (`Equuleus.DataSource` shapes), or
+    * a legacy raw SEC `submissions` map — `sync_profile(company, submissions)` —
+      which is normalized through `Equuleus.DataSource.Edgar` so existing
+      fixtures/tests keep working.
   """
-  def sync_profile(%Company{} = company, submissions) do
+  def sync_profile(%Company{} = company, profile_attrs, filings)
+      when is_map(profile_attrs) and is_list(filings) do
     Repo.transaction(fn ->
-      case company |> Company.changeset(profile_attrs(submissions)) |> Repo.update() do
+      case company |> Company.changeset(profile_attrs) |> Repo.update() do
         {:ok, updated} ->
-          insert_filings(updated, submissions)
+          upsert_filings(updated, filings)
           updated
 
         {:error, changeset} ->
@@ -100,41 +108,35 @@ defmodule Equuleus.Companies do
     end)
   end
 
-  defp profile_attrs(submissions) do
-    %{
-      name: submissions["name"],
-      ticker: List.first(submissions["tickers"] || []),
-      exchange: List.first(submissions["exchanges"] || []),
-      sic: submissions["sic"],
-      sic_description: submissions["sicDescription"],
-      fiscal_year_end: submissions["fiscalYearEnd"],
-      website: submissions["website"],
-      state_of_incorporation: submissions["stateOfIncorporation"]
-    }
-    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
-    |> Map.new()
+  def sync_profile(%Company{} = company, %{"name" => _} = submissions) do
+    alias Equuleus.DataSource.Edgar, as: EdgarSource
+
+    profile = EdgarSource.normalize_profile(submissions)
+    filings = EdgarSource.normalize_filings(submissions, company.cik)
+    sync_profile(company, profile, filings)
   end
 
-  defp insert_filings(%Company{id: company_id, cik: cik}, submissions) do
-    recent = get_in(submissions, ["filings", "recent"]) || %{}
-    accession_numbers = recent["accessionNumber"] || []
+  def sync_profile(%Company{} = company, submissions) when is_map(submissions) do
+    alias Equuleus.DataSource.Edgar, as: EdgarSource
 
+    profile = EdgarSource.normalize_profile(submissions)
+    filings = EdgarSource.normalize_filings(submissions, company.cik)
+    sync_profile(company, profile, filings)
+  end
+
+  defp upsert_filings(%Company{id: company_id}, filings) do
     rows =
-      accession_numbers
-      |> Enum.with_index()
-      |> Enum.map(fn {accession_number, i} ->
-        primary_document = Enum.at(recent["primaryDocument"] || [], i)
-
+      Enum.map(filings, fn filing ->
         %{
           company_id: company_id,
-          accession_number: accession_number,
-          form: Enum.at(recent["form"] || [], i),
-          filing_date: EctoHelpers.to_date(Enum.at(recent["filingDate"] || [], i)),
-          report_date: EctoHelpers.to_date(Enum.at(recent["reportDate"] || [], i)),
-          primary_document: primary_document,
-          primary_doc_url: primary_doc_url(cik, accession_number, primary_document),
-          size: Enum.at(recent["size"] || [], i),
-          is_xbrl: truthy?(Enum.at(recent["isXBRL"] || [], i))
+          accession_number: filing[:accession_number] || filing["accession_number"],
+          form: filing[:form] || filing["form"],
+          filing_date: filing[:filing_date] || filing["filing_date"],
+          report_date: filing[:report_date] || filing["report_date"],
+          primary_document: filing[:primary_document] || filing["primary_document"],
+          primary_doc_url: filing[:primary_doc_url] || filing["primary_doc_url"],
+          size: filing[:size] || filing["size"],
+          is_xbrl: filing[:is_xbrl] || filing["is_xbrl"] || false
         }
       end)
 
@@ -154,21 +156,6 @@ defmodule Equuleus.Companies do
       0
     )
   end
-
-  defp primary_doc_url(_cik, _accession_number, primary_document)
-       when primary_document in [nil, ""],
-       do: nil
-
-  defp primary_doc_url(cik, accession_number, primary_document) do
-    cik_no_zeros = String.trim_leading(cik, "0")
-    accession_no_dashes = String.replace(accession_number, "-", "")
-
-    "https://www.sec.gov/Archives/edgar/data/#{cik_no_zeros}/#{accession_no_dashes}/#{primary_document}"
-  end
-
-  defp truthy?(1), do: true
-  defp truthy?(true), do: true
-  defp truthy?(_other), do: false
 
   @doc "Lists filings for a company, most recent first."
   def list_filings(company_id) do

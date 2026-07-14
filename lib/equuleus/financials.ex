@@ -29,22 +29,41 @@ defmodule Equuleus.Financials do
   def curated_tags, do: @curated_tags
 
   @doc """
-  Extracts curated facts from a raw `companyfacts` payload (as returned by
-  `Equuleus.Edgar.company_facts/1`) and upserts them for `company_id`.
-  Facts already stored for the same company/taxonomy/tag/unit/period/accession
-  are left untouched. Returns `{:ok, inserted_count}`.
+  Upserts structured facts for `company_id`.
+
+  Accepts either a list of already-normalized fact maps (from
+  `Equuleus.DataSource.fetch_financials/1`) or a legacy raw companyfacts
+  payload (`%{"facts" => ...}`), which is normalized through
+  `Equuleus.DataSource.Edgar`. Returns `{:ok, inserted_count}`.
   """
-  def sync_facts(company_id, %{"facts" => facts}) do
+  def sync_facts(company_id, facts) when is_list(facts) do
     rows =
-      for {taxonomy, tags} <- @curated_tags,
-          tag <- tags,
-          %{"units" => units} <- [facts[taxonomy][tag] || %{}],
-          {unit, observations} <- units,
-          obs <- observations do
-        fact_row(company_id, taxonomy, tag, unit, obs)
-      end
+      Enum.map(facts, fn fact ->
+        Map.put(
+          %{
+            taxonomy: fact[:taxonomy] || fact["taxonomy"],
+            tag: fact[:tag] || fact["tag"],
+            unit: fact[:unit] || fact["unit"],
+            value: fact[:value] || fact["value"],
+            start_date: fact[:start_date] || fact["start_date"],
+            end_date: fact[:end_date] || fact["end_date"],
+            fiscal_year: fact[:fiscal_year] || fact["fiscal_year"],
+            fiscal_period: fact[:fiscal_period] || fact["fiscal_period"],
+            form: fact[:form] || fact["form"],
+            filed_date: fact[:filed_date] || fact["filed_date"],
+            accession_number: fact[:accession_number] || fact["accession_number"],
+            frame: fact[:frame] || fact["frame"]
+          },
+          :company_id,
+          company_id
+        )
+      end)
 
     insert_facts(rows)
+  end
+
+  def sync_facts(company_id, %{"facts" => _} = payload) do
+    sync_facts(company_id, Equuleus.DataSource.Edgar.normalize_financials(payload))
   end
 
   def sync_facts(_company_id, _payload), do: {:ok, 0}
@@ -73,28 +92,6 @@ defmodule Equuleus.Financials do
 
     {:ok, count}
   end
-
-  defp fact_row(company_id, taxonomy, tag, unit, obs) do
-    %{
-      company_id: company_id,
-      taxonomy: taxonomy,
-      tag: tag,
-      unit: unit,
-      value: to_decimal(obs["val"]),
-      start_date: EctoHelpers.to_date(obs["start"]),
-      end_date: EctoHelpers.to_date(obs["end"]),
-      fiscal_year: obs["fy"],
-      fiscal_period: obs["fp"],
-      form: obs["form"],
-      filed_date: EctoHelpers.to_date(obs["filed"]),
-      accession_number: obs["accn"],
-      frame: obs["frame"]
-    }
-  end
-
-  defp to_decimal(val) when is_integer(val), do: Decimal.new(val)
-  defp to_decimal(val) when is_float(val), do: Decimal.from_float(val)
-  defp to_decimal(_val), do: nil
 
   @doc "Lists facts for a company, most recent period first, optionally filtered by `:tag`."
   def list_facts(company_id, opts \\ []) do
