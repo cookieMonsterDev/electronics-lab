@@ -120,7 +120,7 @@ defmodule EquuleusWeb.ChatComponents do
     <div
       id={@id}
       class={[
-        "rounded-box bg-base-200/50 px-3 py-1.5 text-xs italic text-base-content/60 max-w-none",
+        "w-fit rounded-box bg-base-200/50 px-3 py-1.5 text-xs italic text-base-content/60",
         @class
       ]}
       data-role="tool"
@@ -130,3 +130,4 @@ defmodule EquuleusWeb.ChatComponents do
     """
   end
 end
+

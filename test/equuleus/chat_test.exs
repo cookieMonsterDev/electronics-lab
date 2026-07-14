@@ -37,6 +37,22 @@ defmodule Equuleus.ChatTest do
     assert "is invalid" in errors_on(changeset).backend
   end
 
+  test "remembered_conversation_id/0 tracks the last open conversation until cleared or deleted" do
+    {:ok, conversation} = Chat.create_conversation(%{title: "remember me"})
+
+    assert Chat.remembered_conversation_id() == nil
+
+    assert :ok = Chat.remember_conversation(conversation.id)
+    assert Chat.remembered_conversation_id() == conversation.id
+
+    assert :ok = Chat.clear_remembered_conversation()
+    assert Chat.remembered_conversation_id() == nil
+
+    Chat.remember_conversation(conversation.id)
+    {:ok, _} = Chat.delete_conversation(conversation)
+    assert Chat.remembered_conversation_id() == nil
+  end
+
   test "list_conversations/0 orders by most recently active" do
     {:ok, older} = Chat.create_conversation(%{title: "older"})
     {:ok, newer} = Chat.create_conversation(%{title: "newer"})

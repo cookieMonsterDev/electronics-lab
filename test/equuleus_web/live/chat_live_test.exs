@@ -352,6 +352,49 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert Chat.list_conversations() == []
   end
 
+  test "returning via Chat nav restores the open conversation", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{title: "Remembered chat"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hello there"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+    assert Chat.remembered_conversation_id() == conversation.id
+    assert has_element?(view, "h1", "Remembered chat")
+
+    {:ok, view, _html} =
+      view
+      |> element("#nav-companies")
+      |> render_click()
+      |> follow_redirect(conn, ~p"/companies")
+
+    assert has_element?(view, "#nav-chat[href='/conversations/#{conversation.id}']")
+
+    {:ok, view, html} =
+      view
+      |> element("#nav-chat")
+      |> render_click()
+      |> follow_redirect(conn, ~p"/conversations/#{conversation.id}")
+
+    assert has_element?(view, "h1", "Remembered chat")
+    assert html =~ "Hello there"
+  end
+
+  test "New chat clears remembrance so Chat nav returns to the empty composer", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{title: "Remembered chat"})
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+    assert Chat.remembered_conversation_id() == conversation.id
+    assert has_element?(view, "#nav-chat[href='/conversations/#{conversation.id}']")
+
+    view
+    |> element("#new-conversation")
+    |> render_click()
+
+    assert_patch(view, ~p"/")
+    assert Chat.remembered_conversation_id() == nil
+    assert has_element?(view, "#messages-empty")
+    assert has_element?(view, "#nav-chat[href='/']")
+  end
+
   test "attaching a file ingests it as a chat_upload document and references it in the message",
        %{conn: conn} do
     stub_anthropic_reply("Got it.")
@@ -446,6 +489,29 @@ defmodule EquuleusWeb.ChatLiveTest do
     eventually(fn -> render(view) =~ "hit an error" end)
     refute has_element?(view, "textarea[name='text'][disabled]")
     assert has_element?(view, "[data-role='error']")
+    assert render(view) =~ "boom"
+  end
+
+  test "shows a user-friendly timeout message in the thread", %{conn: conn} do
+    Application.put_env(:equuleus, Equuleus.Chat.Agent, stream_timeout: 50)
+    on_exit(fn -> Application.delete_env(:equuleus, Equuleus.Chat.Agent) end)
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hi"})
+
+    eventually(fn -> render(view) =~ "took too long to respond" end)
+    refute has_element?(view, "textarea[name='text'][disabled]")
+    assert has_element?(view, "[data-role='error']")
   end
 
   test "highlights the active conversation in the sidebar", %{conn: conn} do
@@ -503,11 +569,98 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     assert_receive {:anthropic_waiting, request_pid}, 2_000
     eventually(fn -> has_element?(view, "[data-role='thinking']") end)
+    assert has_element?(view, "textarea[name='text'][disabled]")
+    assert has_element?(view, "input[type='file'][disabled]")
+    assert has_element?(view, "label[title='Attach a file'][aria-disabled]")
 
     send(request_pid, :release_stream)
 
     eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
     refute has_element?(view, "[data-role='thinking']")
+    refute has_element?(view, "input[type='file'][disabled]")
     assert render(view) =~ "Done"
+  end
+
+  test "tool-only turns show the tool pill and thinking, not an empty assistant bubble", %{
+    conn: conn
+  } do
+    parent = self()
+    {:ok, _company} = Companies.create_company(%{cik: "1045810", name: "NVIDIA", ticker: "NVDA"})
+
+    tool_call_turn =
+      Enum.map_join(
+        [
+          %{
+            message: %{
+              role: "assistant",
+              content: "",
+              tool_calls: [
+                %{function: %{name: "get_financials", arguments: %{ticker: "NVDA"}}}
+              ]
+            },
+            done: false
+          },
+          %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+        ],
+        "\n",
+        &Jason.encode!/1
+      )
+
+    final_turn =
+      Enum.map_join(
+        [
+          %{
+            message: %{role: "assistant", content: "NVDA revenue was $130.5B."},
+            done: false
+          },
+          %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+        ],
+        "\n",
+        &Jason.encode!/1
+      )
+
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+
+      if turn == 0 do
+        Plug.Conn.send_resp(conn, 200, tool_call_turn)
+      else
+        send(parent, {:ollama_final_waiting, self()})
+
+        receive do
+          :release_final -> :ok
+        after
+          5_000 -> raise "timed out waiting to release final Ollama turn"
+        end
+
+        Plug.Conn.send_resp(conn, 200, final_turn)
+      end
+    end)
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "what is nvidia revenue?"})
+
+    # After the tool-call turn, tools run and the follow-up stream is held —
+    # expect the tool pill + thinking, never an empty assistant bubble.
+    assert_receive {:ollama_final_waiting, request_pid}, 2_000
+    eventually(fn ->
+      has_element?(view, "[data-role='tool']", "Getting financial reports…")
+    end)
+
+    assert has_element?(view, "[data-role='thinking']")
+    refute has_element?(view, "[data-role='assistant']")
+
+    send(request_pid, :release_final)
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    assert render(view) =~ "NVDA revenue was $130.5B."
+    refute has_element?(view, "[data-role='thinking']")
+    assert has_element?(view, "[data-role='tool']", "Getting financial reports…")
   end
 end

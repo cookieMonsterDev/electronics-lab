@@ -26,7 +26,9 @@ defmodule Equuleus.Chat.Agent do
   alias Equuleus.LLM
 
   @max_iterations 8
-  @stream_timeout :timer.minutes(2)
+  # Local models (and follow-up turns with large tool payloads) often need
+  # far longer than a cloud API call — give the stream room before aborting.
+  @stream_timeout :timer.minutes(10)
 
   @system_prompt """
   You are Equuleus, a financial research assistant grounded in the user's

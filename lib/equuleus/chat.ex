@@ -13,6 +13,11 @@ defmodule Equuleus.Chat do
   alias Equuleus.Chat.PromptPreset
   alias Equuleus.LLM
   alias Equuleus.Repo
+  alias Equuleus.Settings
+
+  # Remembered across primary-nav hops so Chat → Companies → Chat restores
+  # the open thread instead of landing on the empty composer.
+  @last_conversation_key "last_conversation_id"
 
   @doc "Lists conversations, most recently active first."
   def list_conversations do
@@ -23,6 +28,30 @@ defmodule Equuleus.Chat do
   end
 
   def get_conversation!(id), do: Repo.get!(Conversation, id)
+
+  @doc "Persists the conversation the chat UI should reopen after leaving Chat."
+  def remember_conversation(id) when is_integer(id) do
+    Settings.put(@last_conversation_key, id)
+  end
+
+  @doc "Clears the remembered conversation (e.g. New chat / empty composer)."
+  def clear_remembered_conversation do
+    Settings.put(@last_conversation_key, nil)
+  end
+
+  @doc """
+  Returns the remembered conversation id when it still exists, otherwise
+  `nil` (missing, deleted, or never set).
+  """
+  def remembered_conversation_id do
+    case Settings.get(@last_conversation_key) do
+      id when is_integer(id) ->
+        if Repo.exists?(from(c in Conversation, where: c.id == ^id)), do: id
+
+      _ ->
+        nil
+    end
+  end
 
   @doc "Builds a changeset for form rendering."
   def change_conversation(%Conversation{} = conversation \\ %Conversation{}, attrs \\ %{}) do

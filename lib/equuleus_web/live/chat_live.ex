@@ -47,6 +47,8 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   def handle_params(_params, _uri, socket) do
+    Chat.clear_remembered_conversation()
+
     {:noreply,
      socket
      |> assign(
@@ -59,18 +61,25 @@ defmodule EquuleusWeb.ChatLive do
        citations: %{},
        page_title: "Chat"
      )
+     |> assign_chat_nav_path()
      |> stream(:messages, [], reset: true)}
   end
 
   defp load_conversation(%{assigns: %{conversation: %{id: id}}} = socket, id) do
     # Already loaded (e.g. we just created this conversation and patched to
     # its URL) — avoid resetting the stream and losing in-flight state.
-    {:noreply, assign(socket, conversations: Chat.list_conversations())}
+    Chat.remember_conversation(id)
+
+    {:noreply,
+     socket
+     |> assign(conversations: Chat.list_conversations())
+     |> assign_chat_nav_path()}
   end
 
   defp load_conversation(socket, id) do
     conversation = Chat.get_conversation!(id)
     messages = Chat.list_messages(conversation.id)
+    Chat.remember_conversation(conversation.id)
 
     {:noreply,
      socket
@@ -84,14 +93,27 @@ defmodule EquuleusWeb.ChatLive do
        citations: collect_citations(messages),
        page_title: conversation.title || "Chat"
      )
-     |> stream(:messages, messages, reset: true)}
+     |> assign_chat_nav_path()
+     |> stream(:messages, visible_messages(messages), reset: true)}
   end
 
   defp conversation_not_found(socket) do
+    Chat.clear_remembered_conversation()
+
     {:noreply,
      socket
      |> put_flash(:error, "That conversation could not be found.")
      |> push_navigate(to: ~p"/")}
+  end
+
+  defp assign_chat_nav_path(socket) do
+    path =
+      case Chat.remembered_conversation_id() do
+        nil -> ~p"/"
+        id -> ~p"/conversations/#{id}"
+      end
+
+    assign(socket, :chat_nav_path, path)
   end
 
   @impl true
@@ -264,10 +286,14 @@ defmodule EquuleusWeb.ChatLive do
         {:agent_turn_result, ref, iteration, message, tool_calls},
         %{assigns: %{agent_ref: ref}} = socket
       ) do
+    # Tool-only assistant turns often have empty content (especially Ollama).
+    # Inserting them would render an empty bubble ("skeleton") above the
+    # tool pill — skip blank ones and keep waiting with a thinking indicator
+    # for the next iteration while tools run / the follow-up stream starts.
     socket =
       socket
       |> stream_delete(:messages, streaming_placeholder(iteration, ""))
-      |> stream_insert(:messages, message)
+      |> maybe_insert_assistant_message(message)
 
     socket =
       if tool_calls == [] do
@@ -280,7 +306,9 @@ defmodule EquuleusWeb.ChatLive do
           citations: collect_citations(Chat.list_messages(socket.assigns.conversation.id))
         )
       else
-        stream_insert(socket, :messages, tool_call_indicator(iteration, tool_calls))
+        socket
+        |> stream_insert(:messages, tool_call_indicator(iteration, tool_calls))
+        |> stream_insert(:messages, streaming_placeholder(iteration + 1, ""))
       end
 
     {:noreply,
@@ -326,6 +354,25 @@ defmodule EquuleusWeb.ChatLive do
   defp format_agent_error(:max_iterations_reached),
     do: "The assistant reached its tool-call limit before finishing. Try a narrower question."
 
+  defp format_agent_error(:timeout),
+    do:
+      "The model took too long to respond. Local models can be slow after a tool call — try again, or switch to a faster model."
+
+  defp format_agent_error(:unknown_backend),
+    do:
+      "This conversation's model backend is no longer available. Pick a different backend in the chat header."
+
+  defp format_agent_error(:econnrefused),
+    do: "Couldn't reach the model server. Check that it's running and try again."
+
+  defp format_agent_error(%Req.TransportError{reason: reason}), do: format_agent_error(reason)
+
+  defp format_agent_error({:http_error, _status, %{"error" => message}}) when is_binary(message),
+    do: message
+
+  defp format_agent_error({:http_error, status, _body}),
+    do: "The model server returned an error (HTTP #{status}). Please try again."
+
   defp format_agent_error({:exception, %{message: message}}) when is_binary(message),
     do: message
 
@@ -337,7 +384,6 @@ defmodule EquuleusWeb.ChatLive do
   defp format_agent_error(%{message: message}) when is_binary(message), do: message
   defp format_agent_error(%{"error" => message}) when is_binary(message), do: message
   defp format_agent_error(reason) when is_binary(reason), do: reason
-  defp format_agent_error(reason) when is_atom(reason), do: "Error: #{reason}"
 
   defp format_agent_error(_reason),
     do: "Something went wrong while generating a reply. Please try again."
@@ -371,9 +417,47 @@ defmodule EquuleusWeb.ChatLive do
     do: %{id: "turn-#{iteration}", role: :assistant, content: text}
 
   defp tool_call_indicator(iteration, tool_calls) do
-    names = Enum.map_join(tool_calls, ", ", & &1.name)
-    %{id: "tool-#{iteration}", role: :tool, content: "Used: #{names}"}
+    labels = Enum.map_join(tool_calls, " · ", &tool_status_label(&1.name))
+    %{id: "tool-#{iteration}", role: :tool, content: labels}
   end
+
+  # Friendly status copy for tool pills — keep in sync with `Equuleus.Chat.Tools`.
+  defp tool_status_label("list_companies"), do: "Listing tracked companies…"
+  defp tool_status_label("get_company_profile"), do: "Looking up company profile…"
+  defp tool_status_label("get_financials"), do: "Getting financial reports…"
+  defp tool_status_label("compare_companies"), do: "Comparing companies…"
+  defp tool_status_label("search_knowledge_base"), do: "Searching knowledge base…"
+  defp tool_status_label("get_filing_section"), do: "Reading filing section…"
+  defp tool_status_label("search_materials"), do: "Searching materials…"
+  defp tool_status_label("list_recent_filings"), do: "Listing recent filings…"
+  defp tool_status_label(name) when is_binary(name), do: "Using #{name}…"
+
+
+  # Blank assistant rows (tool-call-only turns) and persisted tool_result
+  # rows aren't useful in the thread — the live tool pill already covers
+  # the former, and the latter's JSON payload isn't meant for display.
+  defp visible_messages(messages) do
+    Enum.reject(messages, fn
+      %{role: :assistant, content: content} -> blank_content?(content)
+      %{role: :tool} -> true
+      _ -> false
+    end)
+  end
+
+  defp maybe_insert_assistant_message(socket, message) do
+    if blank_content?(message.content) do
+      socket
+    else
+      stream_insert(socket, :messages, message)
+    end
+  end
+
+  defp blank_content?(nil), do: true
+  defp blank_content?(""), do: true
+
+  defp blank_content?(content) when is_binary(content),
+    do: String.trim(content) == ""
+
 
   defp active?(nil, _id), do: false
   defp active?(%{id: current_id}, id), do: current_id == id
@@ -465,7 +549,7 @@ defmodule EquuleusWeb.ChatLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active_tab={:chat}>
+    <Layouts.app flash={@flash} active_tab={:chat} chat_nav_path={@chat_nav_path}>
       <div class="flex gap-4 h-[calc(100vh-8rem)]">
         <.panel class="w-64 shrink-0 p-3 flex flex-col overflow-hidden">
           <.link
@@ -610,16 +694,33 @@ defmodule EquuleusWeb.ChatLive do
                     class="textarea w-full"
                     placeholder="Ask about a tracked company's financials or filings…"
                     disabled={@streaming}
+                    phx-hook="ComposerSubmit"
                   ></textarea>
                 </div>
               </div>
-              <div class="flex flex-col gap-2">
-                <.button type="submit" variant="primary" disabled={@streaming}>
+              <div class="mt-1 flex flex-col gap-2">
+                <.button
+                  type="submit"
+                  variant="primary"
+                  disabled={@streaming}
+                  class="btn btn-sm btn-primary border-0"
+                >
                   <.icon name="hero-paper-airplane" class="size-4" />
                 </.button>
-                <label class="btn btn-outline btn-sm cursor-pointer" title="Attach a file">
+                <label
+                  class={[
+                    "btn btn-ghost btn-sm",
+                    if(@streaming, do: "btn-disabled pointer-events-none", else: "cursor-pointer")
+                  ]}
+                  title="Attach a file"
+                  aria-disabled={@streaming}
+                >
                   <.icon name="hero-paper-clip" class="size-4" />
-                  <.live_file_input upload={@uploads.attachment} class="hidden" />
+                  <.live_file_input
+                    upload={@uploads.attachment}
+                    class="hidden"
+                    disabled={@streaming}
+                  />
                 </label>
               </div>
             </div>

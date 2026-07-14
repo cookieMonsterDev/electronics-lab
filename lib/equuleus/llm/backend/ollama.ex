@@ -230,9 +230,11 @@ defmodule Equuleus.LLM.Backend.Ollama do
 
   # A local model's first request after Ollama starts (or after it evicts
   # an idle model) has to load the weights into memory before it can
-  # generate anything, which can comfortably exceed Req's default
-  # receive_timeout — so give chat/streaming requests a generous ceiling.
-  @receive_timeout :timer.minutes(2)
+  # generate anything; prompt eval on large tool-result turns can also
+  # take several minutes with no bytes on the wire. Keep this in sync
+  # with (or above) `Equuleus.Chat.Agent`'s stream timeout so Req doesn't
+  # abort first with a less-helpful transport error.
+  @receive_timeout :timer.minutes(10)
 
   defp request(opts, overrides \\ [receive_timeout: @receive_timeout]) do
     Req.new([base_url: base_url(opts)] ++ overrides ++ req_options(opts))
