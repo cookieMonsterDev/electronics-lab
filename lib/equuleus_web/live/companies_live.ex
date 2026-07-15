@@ -139,32 +139,64 @@ defmodule EquuleusWeb.CompaniesLive do
   end
 
   def handle_event("archive", %{"id" => id}, socket) do
-    company = Companies.get_company!(id)
-    {:ok, archived} = Companies.archive_company(company)
-    {:noreply, stream_insert(socket, :companies, archived)}
+    case Companies.get_company(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That company no longer exists.")}
+
+      company ->
+        case Companies.archive_company(company) do
+          {:ok, archived} ->
+            {:noreply, stream_insert(socket, :companies, archived)}
+
+          {:error, changeset} ->
+            {:noreply,
+             put_flash(socket, :error, "Couldn't archive company: #{error_summary(changeset)}")}
+        end
+    end
   end
 
   def handle_event("unarchive", %{"id" => id}, socket) do
-    company = Companies.get_company!(id)
-    {:ok, active} = Companies.unarchive_company(company)
-    {:noreply, stream_insert(socket, :companies, active)}
+    case Companies.get_company(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That company no longer exists.")}
+
+      company ->
+        case Companies.unarchive_company(company) do
+          {:ok, active} ->
+            {:noreply, stream_insert(socket, :companies, active)}
+
+          {:error, changeset} ->
+            {:noreply,
+             put_flash(socket, :error, "Couldn't unarchive company: #{error_summary(changeset)}")}
+        end
+    end
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
-    company = Companies.get_company!(id)
-    {:ok, _} = Companies.delete_company(company)
+    case Companies.get_company(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That company no longer exists.")}
 
-    {:noreply,
-     socket
-     |> assign(companies_count: socket.assigns.companies_count - 1)
-     |> stream_delete(:companies, company)}
+      company ->
+        {:ok, _} = Companies.delete_company(company)
+
+        {:noreply,
+         socket
+         |> assign(companies_count: socket.assigns.companies_count - 1)
+         |> stream_delete(:companies, company)}
+    end
   end
 
   @impl true
   def handle_info({:company_sync, company_id, _message}, socket) do
     if MapSet.member?(socket.assigns.subscribed_company_ids, company_id) do
-      company = Companies.get_company!(company_id)
-      {:noreply, stream_insert(socket, :companies, company)}
+      case Companies.get_company(company_id) do
+        # The company was deleted from another tab/session between the
+        # sync broadcast firing and this handler running — nothing to
+        # refresh in the stream.
+        nil -> {:noreply, socket}
+        company -> {:noreply, stream_insert(socket, :companies, company)}
+      end
     else
       {:noreply, socket}
     end

@@ -187,5 +187,60 @@ defmodule Equuleus.DatabaseTest do
 
       File.rm(new_db)
     end
+
+    # Regression for the settings-cache staleness bug: `Equuleus.Settings`
+    # caches reads in `:persistent_term` with no database path in the cache
+    # key, so switching the bound database file without clearing that cache
+    # would keep serving the previous database's values (see
+    # `Equuleus.Database.switch_to/1`, which calls
+    # `Equuleus.Settings.clear_cache/0` right after a successful restart).
+    test "switching to a database with a different settings value stops serving the old one",
+         %{original_repo_config: original} do
+      db_a = tmp_path()
+      db_b = tmp_path()
+
+      for {path, value} <- [{db_a, "value-from-db-a"}, {db_b, "value-from-db-b"}] do
+        File.cp!(Keyword.fetch!(original, :database), path)
+
+        {:ok, conn} = Exqlite.Sqlite3.open(path)
+
+        :ok =
+          Exqlite.Sqlite3.execute(
+            conn,
+            "UPDATE settings SET value = '#{Jason.encode!(value)}' WHERE key = 'shared_key'"
+          )
+
+        {:ok, stmt} = Exqlite.Sqlite3.prepare(conn, "SELECT changes()")
+        {:ok, [[changes]]} = Exqlite.Sqlite3.fetch_all(conn, stmt)
+
+        if changes == 0 do
+          :ok =
+            Exqlite.Sqlite3.execute(
+              conn,
+              "INSERT INTO settings (key, value, inserted_at, updated_at) " <>
+                "VALUES ('shared_key', '#{Jason.encode!(value)}', datetime('now'), datetime('now'))"
+            )
+        end
+
+        :ok = Exqlite.Sqlite3.close(conn)
+      end
+
+      no_sandbox = original |> Keyword.delete(:pool)
+
+      Application.put_env(:equuleus, Equuleus.Repo, Keyword.put(no_sandbox, :database, db_a))
+      assert {:ok, _pid} = Database.restart_persistence()
+      Equuleus.Settings.clear_cache()
+      assert Equuleus.Settings.get("shared_key") == "value-from-db-a"
+
+      Application.put_env(:equuleus, Equuleus.Repo, Keyword.put(no_sandbox, :database, db_b))
+      assert {:ok, _pid} = Database.restart_persistence()
+      Equuleus.Settings.clear_cache()
+
+      refute Equuleus.Settings.get("shared_key") == "value-from-db-a"
+      assert Equuleus.Settings.get("shared_key") == "value-from-db-b"
+
+      File.rm(db_a)
+      File.rm(db_b)
+    end
   end
 end

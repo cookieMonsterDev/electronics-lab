@@ -62,4 +62,15 @@ defmodule EquuleusWeb.MaterialLiveTest do
     assert_redirect(view, ~p"/materials")
     assert_raise Ecto.NoResultsError, fn -> Materials.get_material!(material.id) end
   end
+
+  test "visiting a deleted material's page redirects to the list with a flash instead of crashing",
+       %{conn: conn, material: material} do
+    {:ok, _} = Materials.delete_material(material)
+
+    assert {:error, {:live_redirect, %{to: "/materials"}}} =
+             result = live(conn, ~p"/materials/#{material.id}")
+
+    assert {:ok, _view, html} = follow_redirect(result, conn)
+    assert html =~ "could not be found"
+  end
 end

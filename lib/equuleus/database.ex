@@ -206,7 +206,9 @@ defmodule Equuleus.Database do
     2. rebinds `Equuleus.Repo`'s configured `:database` in the application
        environment (so the restart below binds to the new file);
     3. restarts the `Equuleus.Persistence` subtree (`restart_persistence/0`);
-    4. broadcasts `{:database_switched, path}` on the `"database"` topic.
+    4. clears `Equuleus.Settings`' cache, so cached reads from the previous
+       database aren't served against the new one;
+    5. broadcasts `{:database_switched, path}` on the `"database"` topic.
 
   Returns `:ok`, or `{:error, {:restart_failed, reason}}` if the subtree
   didn't come back up. On that error the caller should prompt for a
@@ -219,6 +221,7 @@ defmodule Equuleus.Database do
 
     case restart_persistence() do
       {:ok, _pid} ->
+        Equuleus.Settings.clear_cache()
         broadcast_switched(path)
         :ok
 

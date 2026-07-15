@@ -192,6 +192,26 @@ defmodule Equuleus.RAGTest do
       assert {:error, {:dimension_mismatch, 1536, 768}} = RAG.ingest_filing(filing, html)
       assert Repo.aggregate(Document, :count) == 0
     end
+
+    test "inserts more rows than fit in a single batched statement" do
+      restore_committed_embedding()
+      put_committed_embedding(768)
+
+      # Comfortably over the 500-row batch size (see @embed_insert_batch_size
+      # in Equuleus.RAG) so this exercises at least two batched INSERTs.
+      count = 1200
+      chunk_ids = Enum.map(1..count, &(90_000 + &1))
+      embeddings = List.duplicate(List.duplicate(0.2, 768), count)
+
+      assert :ok = RAG.insert_embeddings(chunk_ids, embeddings)
+
+      assert {:ok, %{rows: [[^count]]}} =
+               Ecto.Adapters.SQL.query(
+                 Repo,
+                 "SELECT count(*) FROM chunk_embeddings WHERE chunk_id >= 90001 AND chunk_id <= 90000 + ?1",
+                 [count]
+               )
+    end
   end
 
   describe "switch_embedding_dimension/3" do
@@ -231,8 +251,8 @@ defmodule Equuleus.RAGTest do
                "dimension" => 1536
              }
 
-      assert_enqueued(worker: EmbedChunk, args: %{chunk_id: chunk_one.id})
-      assert_enqueued(worker: EmbedChunk, args: %{chunk_id: chunk_two.id})
+      assert [%{args: %{"chunk_ids" => enqueued_chunk_ids}}] = all_enqueued(worker: EmbedChunk)
+      assert Enum.sort(enqueued_chunk_ids) == Enum.sort([chunk_one.id, chunk_two.id])
     end
 
     test "is a no-op recreation when the dimension doesn't actually change" do
@@ -291,6 +311,79 @@ defmodule Equuleus.RAGTest do
                )
 
       assert length(rows) == 1
+    end
+
+    test "propagates an empty embedding response as an error instead of crashing", %{
+      filing: filing
+    } do
+      {:ok, {document, :inserted}} =
+        RAG.ingest_filing(filing, "<html><body><p>Some filing text.</p></body></html>")
+
+      [chunk] = Repo.preload(document, :chunks).chunks
+
+      stub_embed(fn _count -> [] end)
+
+      assert {:error, :empty_embedding_response} = RAG.reembed_chunk(chunk.id)
+    end
+  end
+
+  describe "reembed_chunks/1" do
+    test "re-embeds a batch of chunks in a single embed call" do
+      {:ok, material_one} = Materials.create_material(%{kind: :note, title: "Note one"})
+      {:ok, {document_one, :inserted}} = RAG.ingest_material(material_one, "First note text.")
+
+      {:ok, material_two} = Materials.create_material(%{kind: :note, title: "Note two"})
+      {:ok, {document_two, :inserted}} = RAG.ingest_material(material_two, "Second note text.")
+
+      [chunk_one] = Repo.preload(document_one, :chunks).chunks
+      [chunk_two] = Repo.preload(document_two, :chunks).chunks
+
+      test_pid = self()
+
+      Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        %{"input" => input} = Jason.decode!(body)
+        send(test_pid, {:embed_call, length(input)})
+
+        Req.Test.json(conn, %{
+          "embeddings" => List.duplicate(List.duplicate(0.7, 768), length(input))
+        })
+      end)
+
+      assert :ok = RAG.reembed_chunks([chunk_one.id, chunk_two.id])
+
+      # One request covering both chunks, not one request per chunk.
+      assert_received {:embed_call, 2}
+      refute_received {:embed_call, 1}
+
+      assert {:ok, %{rows: rows}} =
+               Ecto.Adapters.SQL.query(Repo, "SELECT chunk_id FROM chunk_embeddings", [])
+
+      assert length(rows) == 2
+    end
+
+    test "skips chunk ids that no longer exist instead of failing the whole batch", %{
+      filing: filing
+    } do
+      {:ok, {document, :inserted}} =
+        RAG.ingest_filing(filing, "<html><body><p>Some filing text.</p></body></html>")
+
+      [chunk] = Repo.preload(document, :chunks).chunks
+
+      assert :ok = RAG.reembed_chunks([chunk.id, -1, -2])
+
+      assert {:ok, %{rows: [[chunk_id]]}} =
+               Ecto.Adapters.SQL.query(
+                 Repo,
+                 "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+                 [chunk.id]
+               )
+
+      assert chunk_id == chunk.id
+    end
+
+    test "is a no-op success when none of the chunk ids exist" do
+      assert :ok = RAG.reembed_chunks([-1, -2])
     end
   end
 
@@ -359,6 +452,12 @@ defmodule Equuleus.RAGTest do
 
     assert found_document.id == document.id
     assert chunk.text =~ "NVIDIA designs GPUs"
+  end
+
+  test "search/2 propagates an empty embedding response as an error instead of crashing" do
+    stub_embed(fn _count -> [] end)
+
+    assert {:error, :empty_embedding_response} = RAG.search("GPUs")
   end
 
   test "search/2 filters out results from other companies", %{filing: filing} do
@@ -430,6 +529,60 @@ defmodule Equuleus.RAGTest do
 
   test "delete_source_document/2 is a no-op when there's nothing to delete" do
     assert :ok = RAG.delete_source_document(:material, -1)
+  end
+
+  test "delete_source_document/2 removes more embeddings than fit in a single batched DELETE" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+
+    # Comfortably over the 500-row batch size (see @embed_insert_batch_size
+    # in Equuleus.RAG) so this exercises at least two batched DELETEs.
+    count = 1200
+
+    {:ok, document} =
+      %Document{}
+      |> Document.changeset(%{
+        source_type: :material,
+        source_id: material.id,
+        title: "A note",
+        content_hash: "batched-delete-hash",
+        token_count: 0
+      })
+      |> Repo.insert()
+
+    now = NaiveDateTime.truncate(NaiveDateTime.utc_now(), :second)
+
+    chunk_rows =
+      Enum.map(1..count, fn i ->
+        %{
+          document_id: document.id,
+          position: i,
+          text: "chunk #{i}",
+          token_count: 1,
+          metadata: %{},
+          inserted_at: now,
+          updated_at: now
+        }
+      end)
+
+    Repo.insert_all(Chunk, chunk_rows)
+
+    chunk_ids =
+      Chunk |> where([c], c.document_id == ^document.id) |> select([c], c.id) |> Repo.all()
+
+    embeddings = List.duplicate(List.duplicate(0.3, 768), count)
+    assert :ok = RAG.insert_embeddings(chunk_ids, embeddings)
+
+    assert :ok = RAG.delete_source_document(:material, material.id)
+
+    placeholders =
+      chunk_ids |> Enum.with_index(1) |> Enum.map_join(", ", fn {_id, i} -> "?#{i}" end)
+
+    assert {:ok, %{rows: []}} =
+             Ecto.Adapters.SQL.query(
+               Repo,
+               "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id IN (#{placeholders})",
+               chunk_ids
+             )
   end
 
   test "ingest_chat_upload/3 stores a document scoped to the message id" do

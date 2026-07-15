@@ -49,4 +49,18 @@ defmodule Equuleus.EdgarTest do
     assert {:error, {:http_error, 404, %{"error" => "not found"}}} =
              Edgar.submissions("9999999999")
   end
+
+  test "truncates a large non-200 body instead of embedding the whole thing in the error tuple" do
+    huge_body = String.duplicate("x", 10_000)
+
+    Req.Test.stub(Edgar, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("text/html")
+      |> Plug.Conn.send_resp(500, huge_body)
+    end)
+
+    assert {:error, {:http_error, 500, body}} = Edgar.submissions("1045810")
+    assert byte_size(body) < 10_000
+    assert body =~ "truncated"
+  end
 end

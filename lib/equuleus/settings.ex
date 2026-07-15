@@ -68,6 +68,22 @@ defmodule Equuleus.Settings do
     write(SecretSetting, key, value)
   end
 
+  @doc """
+  Erases every cached read. `cache_key/2` has no database path in it, so a
+  `get`/`get_secret` cached before `Equuleus.Database.switch_to/1` rebinds
+  `Equuleus.Repo` to a different file would otherwise keep serving the
+  previous database's values (including decrypted secrets) until each key
+  happens to be overwritten. Call this once the new database is live.
+  """
+  @spec clear_cache() :: :ok
+  def clear_cache do
+    for {{__MODULE__, _schema, _key} = cache_key, _value} <- :persistent_term.get() do
+      :persistent_term.erase(cache_key)
+    end
+
+    :ok
+  end
+
   defp fetch(schema, key) do
     key = to_string(key)
     cache_key = cache_key(schema, key)

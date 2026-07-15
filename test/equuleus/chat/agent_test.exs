@@ -226,6 +226,91 @@ defmodule Equuleus.Chat.AgentTest do
     assert_receive {:DOWN, ^task_monitor, :process, ^task_pid, _reason}, 1000
   end
 
+  describe "stop-reason handling" do
+    test "run/2 reports :agent_stopped with :max_tokens instead of :agent_done when Ollama's done_reason is length" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      body =
+        ndjson([
+          %{
+            message: %{role: "assistant", content: "this got cut off"},
+            done: true,
+            done_reason: "length"
+          }
+        ])
+
+      Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+        Plug.Conn.send_resp(conn, 200, body)
+      end)
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+
+      assert_receive {:agent_turn_result, ^ref, 0, message, []}
+      assert_receive {:agent_stopped, ^ref, :max_tokens}
+      refute_received {:agent_done, ^ref}
+      assert message.content == "this got cut off"
+
+      # The truncated turn is still persisted, unlike a genuine error.
+      assert [_user, assistant] = Chat.list_messages(conversation.id)
+      assert assistant.content == "this got cut off"
+    end
+
+    test "run/2 reports :agent_stopped with :refusal instead of :agent_done on an Anthropic refusal" do
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      body =
+        sse([
+          {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 1}}}},
+          {"message_delta",
+           %{type: "message_delta", delta: %{stop_reason: "refusal"}, usage: %{output_tokens: 1}}},
+          {"message_stop", %{type: "message_stop"}}
+        ])
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        Plug.Conn.send_resp(conn, 200, body)
+      end)
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+
+      assert_receive {:agent_turn_result, ^ref, 0, _message, []}
+      assert_receive {:agent_stopped, ^ref, :refusal}
+      refute_received {:agent_done, ^ref}
+    end
+
+    test "run/2 reports :agent_stopped with :error on an unrecognized Anthropic stop_reason" do
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+      body =
+        sse([
+          {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 1}}}},
+          {"message_delta",
+           %{
+             type: "message_delta",
+             delta: %{stop_reason: "some_future_reason"},
+             usage: %{output_tokens: 1}
+           }},
+          {"message_stop", %{type: "message_stop"}}
+        ])
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        Plug.Conn.send_resp(conn, 200, body)
+      end)
+
+      assert {:ok, ref} = Agent.run(conversation, self())
+
+      assert_receive {:agent_turn_result, ^ref, 0, _message, []}
+      assert_receive {:agent_stopped, ^ref, :error}
+      refute_received {:agent_done, ^ref}
+    end
+  end
+
   describe "system prompt precedence" do
     # The hardcoded fallback in `Equuleus.Chat.Agent`, copied verbatim so
     # these tests notice if it ever drifts from what's actually compiled in.

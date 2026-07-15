@@ -47,7 +47,7 @@ defmodule Equuleus.Edgar do
   def fetch_document(url, opts \\ []) do
     RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
 
-    [url: url, headers: [{"user-agent", user_agent(opts)}]]
+    [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
     |> Keyword.merge(req_options(opts))
     |> Req.request()
     |> handle_response()
@@ -56,7 +56,12 @@ defmodule Equuleus.Edgar do
   defp get(base_url, path, opts) do
     RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
 
-    [base_url: base_url, url: path, headers: [{"user-agent", user_agent(opts)}]]
+    [
+      base_url: base_url,
+      url: path,
+      headers: [{"user-agent", user_agent(opts)}],
+      retry: :safe_transient
+    ]
     |> Keyword.merge(req_options(opts))
     |> Req.request()
     |> handle_response()
@@ -65,7 +70,7 @@ defmodule Equuleus.Edgar do
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}
 
   defp handle_response({:ok, %Req.Response{status: status, body: body}}),
-    do: {:error, {:http_error, status, body}}
+    do: {:error, {:http_error, status, Equuleus.HttpUtils.truncate_body(body)}}
 
   defp handle_response({:error, reason}), do: {:error, reason}
 

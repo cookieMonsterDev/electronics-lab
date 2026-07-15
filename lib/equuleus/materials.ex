@@ -49,6 +49,15 @@ defmodule Equuleus.Materials do
 
   def get_material!(id), do: Repo.get!(Material, id)
 
+  @doc """
+  Fetches a material by id, or `nil` if it doesn't exist — for call sites
+  driven by a client-supplied id (e.g. a LiveView event's `"id"` param)
+  where a stale/deleted id (common with two tabs open) should be handled
+  gracefully rather than crash the process like `get_material!/1`.
+  """
+  @spec get_material(String.t() | integer()) :: Material.t() | nil
+  def get_material(id), do: Repo.get(Material, id)
+
   @doc "Builds a changeset for form rendering."
   def change_material(%Material{} = material \\ %Material{}, attrs \\ %{}) do
     Material.changeset(material, attrs)
@@ -73,14 +82,14 @@ defmodule Equuleus.Materials do
   foreign key, so it isn't cleaned up by cascade.
   """
   def delete_material(%Material{} = material) do
-    :ok = RAG.delete_source_document(:material, material.id)
+    with :ok <- RAG.delete_source_document(:material, material.id) do
+      case absolute_path(material.file_path) do
+        nil -> :ok
+        path -> File.rm(path)
+      end
 
-    case absolute_path(material.file_path) do
-      nil -> :ok
-      path -> File.rm(path)
+      Repo.delete(material)
     end
-
-    Repo.delete(material)
   end
 
   # Settings keys for the materials directory and its legacy-directory list.

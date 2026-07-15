@@ -1,6 +1,8 @@
 defmodule EquuleusWeb.ChatLive do
   use EquuleusWeb, :live_view
 
+  require Logger
+
   alias Equuleus.Chat
   alias Equuleus.Chat.Agent
   alias Equuleus.LLM
@@ -77,24 +79,29 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   defp load_conversation(socket, id) do
-    conversation = Chat.get_conversation!(id)
-    messages = Chat.list_messages(conversation.id)
-    Chat.remember_conversation(conversation.id)
+    case Chat.get_conversation(id) do
+      nil ->
+        conversation_not_found(socket)
 
-    {:noreply,
-     socket
-     |> assign(
-       conversation: conversation,
-       conversations: Chat.list_conversations(),
-       streaming: false,
-       agent_ref: nil,
-       turn_texts: %{},
-       token_usage: token_usage(messages),
-       citations: collect_citations(messages),
-       page_title: conversation.title || "Chat"
-     )
-     |> assign_chat_nav_path()
-     |> stream(:messages, visible_messages(messages), reset: true)}
+      conversation ->
+        messages = Chat.list_messages(conversation.id)
+        Chat.remember_conversation(conversation.id)
+
+        {:noreply,
+         socket
+         |> assign(
+           conversation: conversation,
+           conversations: Chat.list_conversations(),
+           streaming: false,
+           agent_ref: nil,
+           turn_texts: %{},
+           token_usage: token_usage(messages),
+           citations: collect_citations(messages),
+           page_title: conversation.title || "Chat"
+         )
+         |> assign_chat_nav_path()
+         |> stream(:messages, visible_messages(messages), reset: true)}
+    end
   end
 
   defp conversation_not_found(socket) do
@@ -131,7 +138,7 @@ defmodule EquuleusWeb.ChatLive do
       {:ok, user_message} =
         Chat.create_message(conversation.id, %{role: :user, content: content})
 
-      ingest_attachments(socket, user_message)
+      socket = ingest_attachments(socket, user_message)
 
       {:ok, agent_ref} = Agent.run(conversation, self())
 
@@ -185,15 +192,20 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   def handle_event("delete_conversation", %{"id" => id}, socket) do
-    conversation = Chat.get_conversation!(id)
-    {:ok, _} = Chat.delete_conversation(conversation)
+    case Chat.get_conversation(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That conversation no longer exists.")}
 
-    socket = assign(socket, conversations: Chat.list_conversations())
+      conversation ->
+        {:ok, _} = Chat.delete_conversation(conversation)
 
-    if socket.assigns.conversation && socket.assigns.conversation.id == conversation.id do
-      {:noreply, push_patch(socket, to: ~p"/")}
-    else
-      {:noreply, socket}
+        socket = assign(socket, conversations: Chat.list_conversations())
+
+        if socket.assigns.conversation && socket.assigns.conversation.id == conversation.id do
+          {:noreply, push_patch(socket, to: ~p"/")}
+        else
+          {:noreply, socket}
+        end
     end
   end
 
@@ -247,23 +259,42 @@ defmodule EquuleusWeb.ChatLive do
     do: text <> "\n\n[Attached: #{Enum.join(filenames, ", ")}]"
 
   defp ingest_attachments(socket, message) do
-    consume_uploaded_entries(socket, :attachment, fn %{path: tmp_path}, entry ->
-      # The upload's tmp_path has no extension, but TextExtractor dispatches
-      # on one — extract from a renamed copy, then drop it (unlike Materials,
-      # chat attachments don't keep the original file around).
-      extract_path = tmp_path <> Path.extname(entry.client_name)
-      File.cp!(tmp_path, extract_path)
+    results =
+      consume_uploaded_entries(socket, :attachment, fn %{path: tmp_path}, entry ->
+        # The upload's tmp_path has no extension, but TextExtractor dispatches
+        # on one — extract from a renamed copy, then drop it (unlike Materials,
+        # chat attachments don't keep the original file around).
+        extract_path = tmp_path <> Path.extname(entry.client_name)
+        File.cp!(tmp_path, extract_path)
 
-      with {:ok, text} <- TextExtractor.extract(extract_path),
-           {:ok, {document, _status}} <- RAG.ingest_chat_upload(message, entry.client_name, text) do
-        Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
-      end
+        result =
+          with {:ok, text} <- TextExtractor.extract(extract_path),
+               {:ok, {document, _status}} <-
+                 RAG.ingest_chat_upload(message, entry.client_name, text) do
+            Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
+            :ok
+          else
+            {:error, reason} -> {:error, entry.client_name, reason}
+          end
 
-      File.rm(extract_path)
-      {:ok, entry.client_name}
+        File.rm(extract_path)
+        {:ok, result}
+      end)
+
+    failed = Enum.filter(results, &match?({:error, _filename, _reason}, &1))
+
+    Enum.each(failed, fn {:error, filename, reason} ->
+      Logger.warning("Chat attachment ingest failed for #{filename}: #{inspect(reason)}")
     end)
 
-    :ok
+    case failed do
+      [] ->
+        socket
+
+      failures ->
+        names = Enum.map_join(failures, ", ", fn {:error, filename, _reason} -> filename end)
+        put_flash(socket, :error, "Couldn't process attachment(s): #{names}")
+    end
   end
 
   @impl true
@@ -328,6 +359,15 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_info({:agent_done, _ref}, socket), do: {:noreply, socket}
 
+  def handle_info({:agent_stopped, ref, reason}, %{assigns: %{agent_ref: ref}} = socket) do
+    {:noreply,
+     socket
+     |> stream_insert(:messages, stop_reason_notice(reason))
+     |> assign(streaming: false, agent_ref: nil, conversations: Chat.list_conversations())}
+  end
+
+  def handle_info({:agent_stopped, _ref, _reason}, socket), do: {:noreply, socket}
+
   def handle_info({:agent_error, ref, reason}, %{assigns: %{agent_ref: ref}} = socket) do
     error_text = format_agent_error(reason)
 
@@ -351,8 +391,26 @@ defmodule EquuleusWeb.ChatLive do
     %{id: "error-#{System.unique_integer([:positive])}", role: :error, content: text}
   end
 
+  defp stop_reason_notice(:max_tokens),
+    do:
+      error_message(
+        "The response was cut off at the model's token length limit. Ask it to continue, or try a shorter question."
+      )
+
+  defp stop_reason_notice(:refusal),
+    do: error_message("The model declined to answer that request.")
+
+  defp stop_reason_notice(:error),
+    do:
+      error_message(
+        "The model stopped with an unrecognized reason — the response above may be incomplete."
+      )
+
   defp format_agent_error(:max_iterations_reached),
     do: "The assistant reached its tool-call limit before finishing. Try a narrower question."
+
+  defp format_agent_error({:persist_failed, _changeset}),
+    do: "Couldn't save the assistant's reply. Please try again."
 
   defp format_agent_error(:timeout),
     do:
@@ -432,7 +490,6 @@ defmodule EquuleusWeb.ChatLive do
   defp tool_status_label("list_recent_filings"), do: "Listing recent filings…"
   defp tool_status_label(name) when is_binary(name), do: "Using #{name}…"
 
-
   # Blank assistant rows (tool-call-only turns) and persisted tool_result
   # rows aren't useful in the thread — the live tool pill already covers
   # the former, and the latter's JSON payload isn't meant for display.
@@ -457,7 +514,6 @@ defmodule EquuleusWeb.ChatLive do
 
   defp blank_content?(content) when is_binary(content),
     do: String.trim(content) == ""
-
 
   defp active?(nil, _id), do: false
   defp active?(%{id: current_id}, id), do: current_id == id

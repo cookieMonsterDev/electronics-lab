@@ -17,9 +17,20 @@ defmodule Equuleus.Chat.Agent do
       `response.tool_calls` (`[]` for a final turn) so the UI can show which
       tools ran
     * `{:agent_done, ref}` — the whole loop finished with a final answer
-    * `{:agent_error, ref, reason}` — aborted (backend error, or
-      `:max_iterations_reached`)
+      (backend `stop_reason` `:end_turn` or `:pause_turn`)
+    * `{:agent_stopped, ref, stop_reason}` — the turn's message was
+      persisted and sent as an `:agent_turn_result` like a normal final
+      answer, but the backend's `stop_reason` was `:max_tokens`, `:refusal`,
+      or `:error` — the content (if any) may be truncated, declined, or
+      otherwise not a clean completion, so the UI should flag it rather
+      than treat it as done
+    * `{:agent_error, ref, reason}` — aborted with no turn persisted
+      (backend/network error, timeout, `:max_iterations_reached`, or
+      `{:persist_failed, changeset}` if the assistant's own turn couldn't
+      be saved)
   """
+
+  require Logger
 
   alias Equuleus.Chat
   alias Equuleus.Chat.Tools
@@ -122,18 +133,45 @@ defmodule Equuleus.Chat.Agent do
     do: Application.get_env(:equuleus, __MODULE__, [])[:stream_timeout] || @stream_timeout
 
   defp handle_turn(conversation, %{stop_reason: :tool_use} = response, ref, pid, iteration) do
-    {:ok, message} = persist_assistant_turn(conversation, response)
-    send(pid, {:agent_turn_result, ref, iteration, message, response.tool_calls})
+    case persist_assistant_turn(conversation, response) do
+      {:ok, message} ->
+        send(pid, {:agent_turn_result, ref, iteration, message, response.tool_calls})
+        run_tools(conversation, response.tool_calls)
+        loop(conversation, ref, pid, iteration + 1)
 
-    run_tools(conversation, response.tool_calls)
-    loop(conversation, ref, pid, iteration + 1)
+      {:error, changeset} ->
+        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+    end
   end
 
+  # Truncated, refused, or unrecognized stop reasons still get their
+  # (possibly partial) content persisted and shown — the message isn't
+  # lost — but the loop doesn't report `:agent_done`, since that's reserved
+  # for a genuine natural stop the UI can treat as a clean, complete answer.
+  defp handle_turn(conversation, %{stop_reason: reason} = response, ref, pid, iteration)
+       when reason in [:max_tokens, :refusal, :error] do
+    case persist_assistant_turn(conversation, response) do
+      {:ok, message} ->
+        send(pid, {:agent_turn_result, ref, iteration, message, []})
+        Chat.touch_conversation(conversation)
+        send(pid, {:agent_stopped, ref, reason})
+
+      {:error, changeset} ->
+        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+    end
+  end
+
+  # :end_turn / :pause_turn — a genuine natural stop.
   defp handle_turn(conversation, response, ref, pid, iteration) do
-    {:ok, message} = persist_assistant_turn(conversation, response)
-    send(pid, {:agent_turn_result, ref, iteration, message, []})
-    Chat.touch_conversation(conversation)
-    send(pid, {:agent_done, ref})
+    case persist_assistant_turn(conversation, response) do
+      {:ok, message} ->
+        send(pid, {:agent_turn_result, ref, iteration, message, []})
+        Chat.touch_conversation(conversation)
+        send(pid, {:agent_done, ref})
+
+      {:error, changeset} ->
+        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+    end
   end
 
   defp persist_assistant_turn(conversation, response) do
@@ -159,13 +197,29 @@ defmodule Equuleus.Chat.Agent do
           {:error, reason} -> Jason.encode!(%{error: to_string(reason)})
         end
 
-      {:ok, _message} =
-        Chat.create_message(conversation.id, %{
-          role: :tool,
-          content_blocks: [
-            %{"type" => "tool_result", "tool_use_id" => id, "name" => name, "content" => result}
-          ]
-        })
+      case Chat.create_message(conversation.id, %{
+             role: :tool,
+             content_blocks: [
+               %{
+                 "type" => "tool_result",
+                 "tool_use_id" => id,
+                 "name" => name,
+                 "content" => result
+               }
+             ]
+           }) do
+        {:ok, _message} ->
+          :ok
+
+        {:error, changeset} ->
+          # Not fatal to the turn (the model already has its answer to work
+          # with in-memory) — logged rather than raised, but the next turn's
+          # rebuilt history will be missing this tool_result, which some
+          # backends reject if a tool_use has no matching result.
+          Logger.error(
+            "Equuleus.Chat.Agent: failed to persist tool_result for #{name}: #{inspect(changeset)}"
+          )
+      end
     end)
   end
 

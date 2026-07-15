@@ -1,7 +1,21 @@
 import Config
 
 # Load sqlite-vec for vector similarity search in all environments.
-config :equuleus, Equuleus.Repo, load_extensions: [SqliteVec.path()]
+#
+# SQLite serializes writes across the whole file, so `busy_timeout` matters
+# far more here than the connection pool size: with several Oban workers
+# (queues in config.exs) plus LiveView reads sharing one writer, a write that
+# holds the lock for a couple of seconds must make waiting callers queue, not
+# fail. journal_mode/cache_size/temp_store already match ecto_sqlite3's own
+# defaults (wal / -64_000 / memory) — pinned explicitly so they don't
+# silently drift if that adapter default ever changes.
+config :equuleus, Equuleus.Repo,
+  load_extensions: [SqliteVec.path()],
+  journal_mode: :wal,
+  synchronous: :normal,
+  busy_timeout: 30_000,
+  cache_size: -64_000,
+  temp_store: :memory
 
 # config/runtime.exs is executed for all environments, including
 # during releases. It is executed after compilation and before the
@@ -160,7 +174,10 @@ unless config_env() == :test do
 
   config :equuleus, Equuleus.Repo,
     database: database_path,
-    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
+    # SQLite has a single writer regardless of pool size; a bigger pool here
+    # only buys more readers and multiplies lock-contention retries. 2 is
+    # enough for concurrent reads alongside the one active writer.
+    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "2")
 
   config :equuleus, EquuleusWeb.Endpoint, secret_key_base: bootstrap.secret_key_base
 

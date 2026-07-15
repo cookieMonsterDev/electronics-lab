@@ -602,6 +602,24 @@ defmodule EquuleusWeb.SettingsLiveTest do
       refute has_element?(view, "#prompt-preset-#{preset.id}")
       assert_raise Ecto.NoResultsError, fn -> Chat.get_prompt_preset!(preset.id) end
     end
+
+    test "acting on a preset already deleted from another tab shows a flash instead of crashing",
+         %{conn: conn} do
+      {:ok, preset} = Chat.create_prompt_preset(%{name: "Draft", content: "Draft content"})
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      {:ok, _} = Chat.delete_prompt_preset(preset)
+
+      render_click(view, "delete_preset", %{"id" => to_string(preset.id)})
+      assert render(view) =~ "no longer exists"
+
+      render_click(view, "set_default_preset", %{"id" => to_string(preset.id)})
+      assert render(view) =~ "no longer exists"
+
+      render_click(view, "open_edit_preset_modal", %{"id" => to_string(preset.id)})
+      assert render(view) =~ "no longer exists"
+    end
   end
 
   describe "Data & Storage section" do

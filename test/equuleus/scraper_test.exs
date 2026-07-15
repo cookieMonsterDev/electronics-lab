@@ -77,4 +77,22 @@ defmodule Equuleus.ScraperTest do
     assert {:error, {:http_error, 500, _body}} =
              Scraper.fetch_article("https://example.com/article")
   end
+
+  test "truncates a large non-200 body instead of embedding the whole thing in the error tuple" do
+    huge_body = String.duplicate("x", 10_000)
+
+    Req.Test.stub(Scraper, fn conn ->
+      if String.ends_with?(conn.request_path, "robots.txt") do
+        Plug.Conn.send_resp(conn, 404, "not found")
+      else
+        Plug.Conn.send_resp(conn, 500, huge_body)
+      end
+    end)
+
+    assert {:error, {:http_error, 500, body}} =
+             Scraper.fetch_article("https://example.com/article")
+
+    assert byte_size(body) < 10_000
+    assert body =~ "truncated"
+  end
 end

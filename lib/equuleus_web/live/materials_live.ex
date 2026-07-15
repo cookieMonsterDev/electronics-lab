@@ -78,7 +78,15 @@ defmodule EquuleusWeb.MaterialsLive do
   end
 
   def handle_event("set_add_mode", %{"mode" => mode}, socket) do
-    {:noreply, assign(socket, add_mode: String.to_existing_atom(mode))}
+    # `mode` is attacker-controlled as far as the server is concerned (a
+    # tampered `phx-value-mode`) — whitelist instead of
+    # `String.to_existing_atom/1`, which would crash the LiveView on any
+    # value that isn't already a known atom.
+    case mode do
+      "upload" -> {:noreply, assign(socket, add_mode: :upload)}
+      "url" -> {:noreply, assign(socket, add_mode: :url)}
+      _ -> {:noreply, socket}
+    end
   end
 
   def handle_event("validate", _params, socket), do: {:noreply, socket}
@@ -131,13 +139,18 @@ defmodule EquuleusWeb.MaterialsLive do
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
-    material = Materials.get_material!(id)
-    {:ok, _} = Materials.delete_material(material)
+    case Materials.get_material(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That material no longer exists.")}
 
-    {:noreply,
-     socket
-     |> assign(materials_count: socket.assigns.materials_count - 1)
-     |> stream_delete(:materials, material)}
+      material ->
+        {:ok, _} = Materials.delete_material(material)
+
+        {:noreply,
+         socket
+         |> assign(materials_count: socket.assigns.materials_count - 1)
+         |> stream_delete(:materials, material)}
+    end
   end
 
   defp create_and_enqueue(socket, attrs) do

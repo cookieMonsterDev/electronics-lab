@@ -12,9 +12,12 @@ config :git_hooks,
   ]
 
 # Configure your database
+#
+# `pool_size` isn't set here: config/runtime.exs runs after this file at
+# boot and always sets it (from POOL_SIZE, default 2), so a value here would
+# just be dead weight.
 config :equuleus, Equuleus.Repo,
   database: Path.expand("../equuleus_dev.db", __DIR__),
-  pool_size: 5,
   stacktrace: true,
   show_sensitive_data_on_connection_error: true
 

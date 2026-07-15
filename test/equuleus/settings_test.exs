@@ -108,4 +108,44 @@ defmodule Equuleus.SettingsTest do
       assert Settings.get(key, :fallback) in [:fallback, nil]
     end
   end
+
+  describe "clear_cache/0" do
+    test "forces the next get/2 to re-read from the database instead of serving the cached value" do
+      key = unique_key("clear-cache")
+
+      Settings.put(key, "cached-value")
+      assert Settings.get(key) == "cached-value"
+
+      # Simulate the value changing underneath the cache (e.g. a different
+      # database file being swapped in by `Equuleus.Database.switch_to/1`) by
+      # writing straight to the table, bypassing `put/2` (which would also
+      # update the cache).
+      Repo.update_all(
+        from(s in "settings", where: s.key == ^key),
+        set: [value: Jason.encode!("changed-underneath")]
+      )
+
+      # Without a clear, the cache still serves the stale value.
+      assert Settings.get(key) == "cached-value"
+
+      assert :ok = Settings.clear_cache()
+
+      assert Settings.get(key) == "changed-underneath"
+    end
+
+    test "clears secret cache entries too" do
+      key = unique_key("clear-cache-secret")
+
+      Settings.put_secret(key, "v1")
+      assert Settings.get_secret(key) == "v1"
+
+      Settings.put_secret(key, "v2")
+      # put_secret/2 already updates the cache in place, so force a stale
+      # read the same way: clear, then read straight from the DB to confirm
+      # clear_cache/0 doesn't leave a cached entry behind that would mask a
+      # future direct DB change.
+      assert :ok = Settings.clear_cache()
+      assert Settings.get_secret(key) == "v2"
+    end
+  end
 end

@@ -29,6 +29,16 @@ defmodule Equuleus.Chat do
 
   def get_conversation!(id), do: Repo.get!(Conversation, id)
 
+  @doc """
+  Fetches a conversation by id, or `nil` if it doesn't exist — for call
+  sites driven by a client-supplied id (e.g. a LiveView event's `"id"`
+  param, or a URL path segment) where a stale/deleted id (common with two
+  tabs open) should be handled gracefully rather than crash the process
+  like `get_conversation!/1`.
+  """
+  @spec get_conversation(String.t() | integer()) :: Conversation.t() | nil
+  def get_conversation(id), do: Repo.get(Conversation, id)
+
   @doc "Persists the conversation the chat UI should reopen after leaving Chat."
   def remember_conversation(id) when is_integer(id) do
     Settings.put(@last_conversation_key, id)
@@ -135,6 +145,16 @@ defmodule Equuleus.Chat do
   end
 
   def get_prompt_preset!(id), do: Repo.get!(PromptPreset, id)
+
+  @doc """
+  Fetches a prompt preset by id, or `nil` if it doesn't exist — for call
+  sites driven by a client-supplied id (e.g. a LiveView event's `"id"`
+  param) where a stale/deleted id (common with two tabs open) should be
+  handled gracefully rather than crash the process like
+  `get_prompt_preset!/1`.
+  """
+  @spec get_prompt_preset(String.t() | integer()) :: PromptPreset.t() | nil
+  def get_prompt_preset(id), do: Repo.get(PromptPreset, id)
 
   @doc "Builds a changeset for form rendering."
   def change_prompt_preset(%PromptPreset{} = prompt_preset \\ %PromptPreset{}, attrs \\ %{}) do

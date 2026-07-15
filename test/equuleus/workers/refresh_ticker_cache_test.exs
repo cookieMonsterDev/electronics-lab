@@ -18,4 +18,11 @@ defmodule Equuleus.Workers.RefreshTickerCacheTest do
     assert :ok = perform_job(RefreshTickerCache, %{})
     assert [%{ticker: "NVDA"}] = TickerCache.search("NVDA")
   end
+
+  test "enqueuing it twice while a job is incomplete only creates one job" do
+    assert {:ok, job1} = Oban.insert(RefreshTickerCache.new(%{}))
+    assert {:ok, job2} = Oban.insert(RefreshTickerCache.new(%{}))
+
+    assert job1.id == job2.id
+  end
 end

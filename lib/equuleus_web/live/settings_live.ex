@@ -179,8 +179,13 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("open_edit_preset_modal", %{"id" => id}, socket) do
-    {:noreply,
-     assign(socket, show_preset_modal: true, editing_preset: Chat.get_prompt_preset!(id))}
+    case Chat.get_prompt_preset(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
+
+      preset ->
+        {:noreply, assign(socket, show_preset_modal: true, editing_preset: preset)}
+    end
   end
 
   def handle_event("close_preset_modal", _params, socket) do
@@ -192,8 +197,14 @@ defmodule EquuleusWeb.SettingsLive do
 
     result =
       case presence(params["preset_id"]) do
-        nil -> Chat.create_prompt_preset(attrs)
-        id -> Chat.update_prompt_preset(Chat.get_prompt_preset!(id), attrs)
+        nil ->
+          Chat.create_prompt_preset(attrs)
+
+        id ->
+          case Chat.get_prompt_preset(id) do
+            nil -> {:error, :not_found}
+            preset -> Chat.update_prompt_preset(preset, attrs)
+          end
       end
 
     case result do
@@ -204,27 +215,39 @@ defmodule EquuleusWeb.SettingsLive do
          |> assign_prompt_presets()
          |> put_flash(:info, "Saved prompt preset.")}
 
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
+
       {:error, changeset} ->
         {:noreply, put_flash(socket, :error, "Couldn't save preset: #{error_summary(changeset)}")}
     end
   end
 
   def handle_event("set_default_preset", %{"id" => id}, socket) do
-    preset = Chat.get_prompt_preset!(id)
+    case Chat.get_prompt_preset(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
 
-    case Chat.set_default_prompt_preset(preset) do
-      {:ok, _preset} ->
-        {:noreply, assign_prompt_presets(socket)}
+      preset ->
+        case Chat.set_default_prompt_preset(preset) do
+          {:ok, _preset} ->
+            {:noreply, assign_prompt_presets(socket)}
 
-      {:error, _reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't set default preset.")}
+          {:error, _reason} ->
+            {:noreply, put_flash(socket, :error, "Couldn't set default preset.")}
+        end
     end
   end
 
   def handle_event("delete_preset", %{"id" => id}, socket) do
-    preset = Chat.get_prompt_preset!(id)
-    {:ok, _} = Chat.delete_prompt_preset(preset)
-    {:noreply, assign_prompt_presets(socket)}
+    case Chat.get_prompt_preset(id) do
+      nil ->
+        {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
+
+      preset ->
+        {:ok, _} = Chat.delete_prompt_preset(preset)
+        {:noreply, assign_prompt_presets(socket)}
+    end
   end
 
   def handle_event("create_database", _params, socket) do
@@ -294,12 +317,22 @@ defmodule EquuleusWeb.SettingsLive do
         {:noreply, socket}
 
       %{backend: backend, model: model, dimension: dimension} ->
-        RAG.switch_embedding_dimension(backend, model, dimension)
+        case RAG.switch_embedding_dimension(backend, model, dimension) do
+          :ok ->
+            {:noreply,
+             socket
+             |> assign(pending_db_reembed: nil)
+             |> put_flash(:info, "Re-embedding queued to match the current embedding backend.")}
 
-        {:noreply,
-         socket
-         |> assign(pending_db_reembed: nil)
-         |> put_flash(:info, "Re-embedding queued to match the current embedding backend.")}
+          {:error, reason} ->
+            {:noreply,
+             socket
+             |> assign(pending_db_reembed: nil)
+             |> put_flash(
+               :error,
+               "Couldn't switch the embedding backend: #{inspect(reason)}"
+             )}
+        end
     end
   end
 
@@ -378,12 +411,19 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   defp commit_embed_backend_switch(backend, model, dimension, socket) do
-    RAG.switch_embedding_dimension(backend, model, dimension)
-    Settings.put(Config.settings_key(LLM, :embed_backend), backend)
+    case RAG.switch_embedding_dimension(backend, model, dimension) do
+      :ok ->
+        Settings.put(Config.settings_key(LLM, :embed_backend), backend)
 
-    socket
-    |> assign(embed_backend: backend, pending_embed_switch: nil)
-    |> put_flash(:info, "Switched the active embedding backend to #{backend}.")
+        socket
+        |> assign(embed_backend: backend, pending_embed_switch: nil)
+        |> put_flash(:info, "Switched the active embedding backend to #{backend}.")
+
+      {:error, reason} ->
+        socket
+        |> assign(pending_embed_switch: nil)
+        |> put_flash(:error, "Couldn't switch the embedding backend: #{inspect(reason)}")
+    end
   end
 
   @impl true

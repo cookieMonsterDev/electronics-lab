@@ -47,6 +47,15 @@ defmodule Equuleus.Companies do
 
   def get_company!(id), do: Repo.get!(Company, id)
 
+  @doc """
+  Fetches a company by id, or `nil` if it doesn't exist — for call sites
+  driven by a client-supplied id (e.g. a LiveView event's `"id"` param)
+  where a stale/deleted id (common with two tabs open) should be handled
+  gracefully rather than crash the process like `get_company!/1`.
+  """
+  @spec get_company(String.t() | integer()) :: Company.t() | nil
+  def get_company(id), do: Repo.get(Company, id)
+
   @doc "Looks up a tracked company by its exact ticker, or nil if none matches."
   def get_by_ticker(ticker), do: Repo.get_by(Company, ticker: ticker)
 

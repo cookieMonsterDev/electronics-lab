@@ -7,7 +7,10 @@ defmodule Equuleus.Workers.MaterialIngest do
   mirroring `Equuleus.Workers.CompanySync`.
   """
 
-  use Oban.Worker, queue: :ingest, max_attempts: 3
+  use Oban.Worker,
+    queue: :ingest,
+    max_attempts: 3,
+    unique: [period: 600, fields: [:args], keys: [:material_id], states: :incomplete]
 
   alias Equuleus.Materials
   alias Equuleus.Materials.TextExtractor
@@ -17,14 +20,21 @@ defmodule Equuleus.Workers.MaterialIngest do
   @impl true
   def perform(%Oban.Job{args: %{"material_id" => material_id}}) do
     material = Materials.get_material!(material_id)
-    {:ok, material} = Materials.update_status(material, :processing)
 
-    with {:ok, text} <- extract_text(material),
-         {:ok, _} <- RAG.ingest_material(material, text) do
-      {:ok, _} = Materials.update_status(material, :ready)
+    with {:ok, material} <- Materials.update_status(material, :processing),
+         {:ok, text} <- extract_text(material),
+         {:ok, _} <- RAG.ingest_material(material, text),
+         {:ok, _material} <- Materials.update_status(material, :ready) do
       Materials.broadcast_sync(material.id, {:material_ingest, material.id, :done})
       :ok
     else
+      {:error, :no_source} = error ->
+        Materials.update_status(material, :error, inspect(:no_source))
+        Materials.broadcast_sync(material.id, {:material_ingest, material.id, error})
+        # A material with neither a source URL nor a file path will never
+        # gain one between attempts — retrying just burns all 3 tries.
+        {:cancel, :no_source}
+
       {:error, reason} ->
         Materials.update_status(material, :error, inspect(reason))
         Materials.broadcast_sync(material.id, {:material_ingest, material.id, {:error, reason}})

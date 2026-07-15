@@ -70,6 +70,16 @@ defmodule EquuleusWeb.MaterialsLiveTest do
     refute has_element?(view, "#materials-#{pending.id}")
   end
 
+  test "set_add_mode ignores an unrecognized mode instead of crashing", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/materials")
+
+    view |> element("#add-material-button") |> render_click()
+
+    render_click(view, "set_add_mode", %{"mode" => "not_a_real_mode"})
+
+    assert has_element?(view, "#add-material-modal[open]")
+  end
+
   test "adding a material from a URL enqueues an ingestion job", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/materials")
 
@@ -167,5 +177,17 @@ defmodule EquuleusWeb.MaterialsLiveTest do
 
     refute has_element?(view, "#materials-#{material.id}")
     assert has_element?(view, "#materials-empty")
+  end
+
+  test "deleting a material already deleted from another tab shows a flash instead of crashing",
+       %{conn: conn} do
+    material = create_material!(%{})
+    {:ok, view, _html} = live(conn, ~p"/materials")
+
+    {:ok, _} = Materials.delete_material(material)
+
+    render_click(view, "delete", %{"id" => to_string(material.id)})
+
+    assert render(view) =~ "no longer exists"
   end
 end

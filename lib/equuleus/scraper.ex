@@ -83,7 +83,7 @@ defmodule Equuleus.Scraper do
   end
 
   defp get(url, opts) do
-    [url: url, headers: [{"user-agent", user_agent(opts)}]]
+    [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
     |> Keyword.merge(req_options(opts))
     |> Req.request()
     |> handle_response()
@@ -92,7 +92,7 @@ defmodule Equuleus.Scraper do
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}
 
   defp handle_response({:ok, %Req.Response{status: status, body: body}}),
-    do: {:error, {:http_error, status, body}}
+    do: {:error, {:http_error, status, Equuleus.HttpUtils.truncate_body(body)}}
 
   defp handle_response({:error, reason}), do: {:error, reason}
 

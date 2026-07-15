@@ -27,14 +27,7 @@ defmodule Equuleus.LLM.Backend.Ollama do
     body = %{model: model(opts), messages: messages, stream: true}
     body = maybe_put_tools(body, tools)
     req = request(opts)
-    ref = make_ref()
-
-    {:ok, task_pid} =
-      Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
-        run_stream(req, body, pid, ref)
-      end)
-
-    {:ok, ref, task_pid}
+    StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
   end
 
   defp run_stream(req, body, pid, ref) do
@@ -105,16 +98,20 @@ defmodule Equuleus.LLM.Backend.Ollama do
   defp apply_content_delta(_message, state, _pid, _ref), do: state
 
   defp apply_tool_calls(%{"tool_calls" => calls}, state) when is_list(calls) and calls != [] do
-    %{state | tool_calls: state.tool_calls ++ normalize_tool_calls(calls)}
+    # Prepended (O(1)) rather than `state.tool_calls ++ normalize_tool_calls(calls)`
+    # (O(n) per call); `finalize_stream/1` reverses back to arrival order.
+    %{state | tool_calls: Enum.reverse(normalize_tool_calls(calls)) ++ state.tool_calls}
   end
 
   defp apply_tool_calls(_message, state), do: state
 
   defp finalize_stream(state) do
+    tool_calls = Enum.reverse(state.tool_calls)
+
     %{
       content: if(state.content == "", do: nil, else: state.content),
-      tool_calls: state.tool_calls,
-      stop_reason: normalize_stop_reason(state.tool_calls, state.done_reason),
+      tool_calls: tool_calls,
+      stop_reason: normalize_stop_reason(tool_calls, state.done_reason),
       input_tokens: state.input_tokens,
       output_tokens: state.output_tokens
     }

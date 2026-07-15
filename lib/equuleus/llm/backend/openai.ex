@@ -46,14 +46,7 @@ defmodule Equuleus.LLM.Backend.OpenAI do
           |> Map.merge(%{stream: true, stream_options: %{include_usage: true}})
 
         req = request(opts, api_key)
-        ref = make_ref()
-
-        {:ok, task_pid} =
-          Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
-            run_stream(req, body, pid, ref)
-          end)
-
-        {:ok, ref, task_pid}
+        StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
     end
   end
 
@@ -101,8 +94,10 @@ defmodule Equuleus.LLM.Backend.OpenAI do
       pid,
       ref,
       stream_state(),
-      fn chunk, state -> process_sse_chunk(chunk, state, pid, ref) end,
-      fn state -> flush_trailing_event(state, pid, ref) end,
+      fn chunk, state ->
+        StreamParser.process_sse_chunk(chunk, state, pid, ref, &apply_event/4)
+      end,
+      fn state -> StreamParser.flush_trailing_sse_event(state, pid, ref, &apply_event/4) end,
       &finalize_stream/1
     )
   end
@@ -117,56 +112,6 @@ defmodule Equuleus.LLM.Backend.OpenAI do
       input_tokens: nil,
       output_tokens: nil
     }
-
-  defp process_sse_chunk(chunk, state, pid, ref) do
-    {events, rest} = StreamParser.split_buffer(state.buffer <> chunk, "\n\n")
-
-    Enum.reduce_while(events, {:ok, %{state | buffer: rest}}, fn event, {:ok, acc} ->
-      case apply_sse_event(event, acc, pid, ref) do
-        {:error, _reason} = error -> {:halt, error}
-        new_state -> {:cont, {:ok, new_state}}
-      end
-    end)
-    |> case do
-      {:ok, state} -> state
-      {:error, _reason} = error -> error
-    end
-  end
-
-  # The last event of a stream isn't always terminated by a trailing blank
-  # line (a single Req.Test chunk, or a real connection that closes right
-  # after the final write), so whatever's left in the buffer once the
-  # response ends still needs to be parsed as one final event.
-  defp flush_trailing_event(state, pid, ref), do: apply_sse_event(state.buffer, state, pid, ref)
-
-  defp apply_sse_event(event_text, state, pid, ref) do
-    case extract_event_data(event_text) do
-      nil ->
-        state
-
-      "[DONE]" ->
-        state
-
-      json ->
-        case Jason.decode(json) do
-          {:ok, decoded} -> apply_event(decoded, state, pid, ref)
-          {:error, reason} -> {:error, {:decode_error, reason}}
-        end
-    end
-  end
-
-  defp extract_event_data(event_text) do
-    data_lines =
-      event_text
-      |> String.split("\n")
-      |> Enum.filter(&String.starts_with?(&1, "data:"))
-      |> Enum.map(&(&1 |> String.trim_leading("data:") |> String.trim()))
-
-    case data_lines do
-      [] -> nil
-      lines -> Enum.join(lines, "")
-    end
-  end
 
   defp apply_event(%{"choices" => [choice | _]} = event, state, pid, ref) do
     state = apply_delta(choice["delta"] || %{}, state, pid, ref)
@@ -232,7 +177,7 @@ defmodule Equuleus.LLM.Backend.OpenAI do
     |> Enum.reduce_while([], fn index, acc ->
       %{id: id, name: name, arguments: arguments} = Map.fetch!(state.tool_calls, index)
 
-      case decode_tool_json(arguments) do
+      case StreamParser.decode_tool_json(arguments) do
         {:ok, input} -> {:cont, [%{id: id, name: name, input: input} | acc]}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -240,15 +185,6 @@ defmodule Equuleus.LLM.Backend.OpenAI do
     |> case do
       {:error, _reason} = error -> error
       tool_calls -> Enum.reverse(tool_calls)
-    end
-  end
-
-  defp decode_tool_json(""), do: {:ok, %{}}
-
-  defp decode_tool_json(json) do
-    case Jason.decode(json) do
-      {:ok, decoded} -> {:ok, decoded}
-      {:error, reason} -> {:error, {:decode_error, reason}}
     end
   end
 
@@ -302,7 +238,7 @@ defmodule Equuleus.LLM.Backend.OpenAI do
   defp normalize_tool_calls(calls) do
     calls
     |> Enum.reduce_while([], fn %{"id" => id, "function" => function}, acc ->
-      case decode_tool_json(function["arguments"] || "") do
+      case StreamParser.decode_tool_json(function["arguments"] || "") do
         {:ok, input} -> {:cont, [%{id: id, name: function["name"], input: input} | acc]}
         {:error, _reason} = error -> {:halt, error}
       end

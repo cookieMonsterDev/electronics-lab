@@ -1,7 +1,9 @@
 defmodule Equuleus.Workers.EmbedChunk do
   @moduledoc """
-  Re-embeds a single existing chunk into `chunk_embeddings` via
-  `Equuleus.RAG.reembed_chunk/1`.
+  Re-embeds a batch of existing chunks into `chunk_embeddings` via
+  `Equuleus.RAG.reembed_chunks/1` — one embed call per job rather than one
+  per chunk, so a bulk re-embed costs a batch's worth of LLM round-trips
+  instead of a chunk's worth.
 
   Normal ingestion (`Equuleus.RAG.ingest_filing/3` et al.) embeds inline
   as part of chunking a new document, so nothing previously enqueued into
@@ -12,12 +14,15 @@ defmodule Equuleus.Workers.EmbedChunk do
   orphaning every existing chunk's vector.
   """
 
-  use Oban.Worker, queue: :embed, max_attempts: 3
+  use Oban.Worker,
+    queue: :embed,
+    max_attempts: 3,
+    unique: [period: 600, fields: [:args], keys: [:chunk_ids], states: :incomplete]
 
   alias Equuleus.RAG
 
   @impl true
-  def perform(%Oban.Job{args: %{"chunk_id" => chunk_id}}) do
-    RAG.reembed_chunk(chunk_id)
+  def perform(%Oban.Job{args: %{"chunk_ids" => chunk_ids}}) do
+    RAG.reembed_chunks(chunk_ids)
   end
 end

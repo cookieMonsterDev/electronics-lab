@@ -27,10 +27,10 @@ defmodule Equuleus.Workers.CompanySync do
   @impl true
   def perform(%Oban.Job{args: %{"company_id" => company_id}}) do
     company = Companies.get_company!(company_id)
-    {:ok, company} = Companies.update_sync_state(company, "running")
-    source = DataSources.fetch!(company.source)
 
-    with {:ok, profile} <-
+    with {:ok, company} <- Companies.update_sync_state(company, "running"),
+         source = DataSources.fetch!(company.source),
+         {:ok, profile} <-
            step(company_id, :profile, fn -> source.fetch_profile(company.cik) end),
          {:ok, filings} <-
            step(company_id, :profile, fn -> source.fetch_filings(company.cik) end),
@@ -41,8 +41,8 @@ defmodule Equuleus.Workers.CompanySync do
          {:ok, _count} <-
            step(company_id, :facts, fn -> Financials.sync_facts(company.id, facts) end),
          {:ok, _count} <-
-           step(company_id, :filings, fn -> ingest_filings(company, source) end) do
-      {:ok, _} = Companies.update_sync_state(company, "idle")
+           step(company_id, :filings, fn -> ingest_filings(company, source) end),
+         {:ok, _company} <- Companies.update_sync_state(company, "idle") do
       Companies.broadcast_sync(company_id, {:company_sync, company_id, :done})
       :ok
     else

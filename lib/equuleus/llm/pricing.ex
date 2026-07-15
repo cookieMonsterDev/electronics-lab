@@ -17,7 +17,16 @@ defmodule Equuleus.LLM.Pricing do
     "gemini-2.5-pro" => %{input: 1.25, output: 10.00}
   }
 
-  @doc "USD cost for `input_tokens`/`output_tokens` on `model`, or `nil` if `model` isn't priced (e.g. a local Ollama model)."
+  @doc """
+  USD cost for `input_tokens`/`output_tokens` on `model`, or `nil` if
+  `model` isn't priced (e.g. a local Ollama model) or either token count
+  is `nil` (a backend can legitimately omit usage — see
+  `Equuleus.LLM.Backend.chat_response/0`).
+  """
+  @spec cost(String.t(), non_neg_integer() | nil, non_neg_integer() | nil) :: float() | nil
+  def cost(_model, nil, _output_tokens), do: nil
+  def cost(_model, _input_tokens, nil), do: nil
+
   def cost(model, input_tokens, output_tokens) do
     case Map.fetch(@prices, model) do
       {:ok, %{input: input_rate, output: output_rate}} ->

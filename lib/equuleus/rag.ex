@@ -135,15 +135,24 @@ defmodule Equuleus.RAG do
   defp embed_chunks([], _opts), do: {:ok, []}
 
   defp embed_chunks(chunks, opts) do
-    chunks
-    |> Enum.map(& &1.text)
-    |> Enum.chunk_every(@embed_batch_size)
-    |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
-      case LLM.embed(batch, opts) do
-        {:ok, vectors} -> {:cont, {:ok, acc ++ vectors}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    result =
+      chunks
+      |> Enum.map(& &1.text)
+      |> Enum.chunk_every(@embed_batch_size)
+      |> Enum.reduce_while([], fn batch, acc ->
+        case LLM.embed(batch, opts) do
+          # Prepend each batch's vectors (O(1)) rather than `acc ++
+          # vectors` (O(n) per batch, O(n²) overall for a large filing) —
+          # restored to the original order below.
+          {:ok, vectors} -> {:cont, [vectors | acc]}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    case result do
+      {:error, _reason} = error -> error
+      batches -> {:ok, batches |> Enum.reverse() |> Enum.concat()}
+    end
   end
 
   defp insert_chunks(document_id, chunks) do
@@ -195,11 +204,11 @@ defmodule Equuleus.RAG do
   `put_committed_embedding/3`.
   """
   @spec insert_embeddings([integer()], [[float()]]) ::
-          :ok | {:error, {:dimension_mismatch, pos_integer(), pos_integer()}}
+          :ok | {:error, {:dimension_mismatch, pos_integer(), pos_integer()} | term()}
   def insert_embeddings(chunk_ids, embeddings) do
     with {:ok, expected_dimension} <- expected_dimension(embeddings),
-         :ok <- check_dimensions(embeddings, expected_dimension) do
-      do_insert_embeddings(chunk_ids, embeddings)
+         :ok <- check_dimensions(embeddings, expected_dimension),
+         :ok <- do_insert_embeddings(chunk_ids, embeddings) do
       :ok
     end
   end
@@ -234,42 +243,89 @@ defmodule Equuleus.RAG do
     put_committed_embedding(provider, Config.get(module, :embed_model), dimension)
   end
 
+  # 500 rows/batch keeps a single statement's bound-var count (2 per row)
+  # far under SQLite's 32766 cap while still turning a hundreds-of-chunks
+  # filing into a handful of round-trips instead of one per row.
+  @embed_insert_batch_size 500
+
   defp do_insert_embeddings(chunk_ids, embeddings) do
-    Enum.zip(chunk_ids, embeddings)
-    |> Enum.each(fn {chunk_id, vector} ->
-      Ecto.Adapters.SQL.query!(
-        Repo,
-        "INSERT INTO chunk_embeddings (chunk_id, embedding) VALUES (?1, ?2)",
-        [chunk_id, Jason.encode!(vector)]
-      )
+    chunk_ids
+    |> Enum.zip(embeddings)
+    |> Enum.chunk_every(@embed_insert_batch_size)
+    |> Enum.reduce_while(:ok, fn batch, :ok ->
+      case insert_embedding_batch(batch) do
+        {:ok, _result} -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
     end)
   end
 
-  @doc """
-  Re-embeds one existing chunk (by id) and replaces its `chunk_embeddings`
-  row — used by `Equuleus.Workers.EmbedChunk` to rebuild vectors after
-  `switch_embedding_dimension/3` drops and recreates the vec0 table at a
-  new width. Deletes any existing row for the chunk first so retries are
-  idempotent (the vec0 table's `chunk_id` is a primary key — a bare
-  `INSERT` would fail on a second attempt). A missing chunk (e.g. deleted
-  since the job was enqueued) is treated as success — nothing to do.
-  """
+  defp insert_embedding_batch(pairs) do
+    placeholders =
+      pairs
+      |> Enum.with_index()
+      |> Enum.map_join(", ", fn {_pair, i} -> "(?#{i * 2 + 1}, ?#{i * 2 + 2})" end)
+
+    params = Enum.flat_map(pairs, fn {chunk_id, vector} -> [chunk_id, Jason.encode!(vector)] end)
+
+    Ecto.Adapters.SQL.query(
+      Repo,
+      "INSERT INTO chunk_embeddings (chunk_id, embedding) VALUES #{placeholders}",
+      params
+    )
+  end
+
+  @doc "Re-embeds a single existing chunk (by id). A thin wrapper over `reembed_chunks/1`."
   @spec reembed_chunk(integer()) :: :ok | {:error, term()}
-  def reembed_chunk(chunk_id) do
-    case Repo.get(Chunk, chunk_id) do
-      nil ->
+  def reembed_chunk(chunk_id), do: reembed_chunks([chunk_id])
+
+  @doc """
+  Re-embeds a batch of existing chunks (by id) in one `LLM.embed/2` call
+  and replaces their `chunk_embeddings` rows — used by
+  `Equuleus.Workers.EmbedChunk` to rebuild vectors after
+  `switch_embedding_dimension/3` drops and recreates the vec0 table at a
+  new width. One embed call per batch (rather than one per chunk) cuts
+  the LLM round-trips for a bulk re-embed by the batch factor. Deletes any
+  existing rows for the batch first so retries are idempotent (the vec0
+  table's `chunk_id` is a primary key — a bare `INSERT` would fail on a
+  second attempt). Chunk ids no longer present (e.g. deleted since the
+  job was enqueued) are silently skipped rather than failing the batch.
+  """
+  @spec reembed_chunks([integer()]) :: :ok | {:error, term()}
+  def reembed_chunks(chunk_ids) do
+    case Chunk |> where([c], c.id in ^chunk_ids) |> Repo.all() do
+      [] ->
         :ok
 
-      chunk ->
-        with {:ok, [vector]} <- LLM.embed([chunk.text]) do
-          Ecto.Adapters.SQL.query!(Repo, "DELETE FROM chunk_embeddings WHERE chunk_id = ?1", [
-            chunk_id
-          ])
+      chunks ->
+        texts = Enum.map(chunks, & &1.text)
+        ids = Enum.map(chunks, & &1.id)
 
-          insert_embeddings([chunk_id], [vector])
+        with {:ok, vectors} <- LLM.embed(texts),
+             :ok <- check_vector_count(vectors, ids),
+             {:ok, _result} <- delete_chunk_embeddings(ids) do
+          insert_embeddings(ids, vectors)
         end
     end
   end
+
+  # A well-behaved backend returns exactly one vector per input text, but
+  # treating that as guaranteed would crash on a malformed/short response
+  # instead of propagating it as a normal error — mirrors the explicit
+  # `{:ok, []}` handling in `probe_embedding_dimension/2`.
+  defp check_vector_count([], _ids), do: {:error, :empty_embedding_response}
+  defp check_vector_count(vectors, ids) when length(vectors) == length(ids), do: :ok
+
+  defp check_vector_count(vectors, _ids),
+    do: {:error, {:embedding_count_mismatch, length(vectors)}}
+
+  # A well-behaved backend returns exactly one vector for a one-text
+  # `embed/2` call, but treating that as guaranteed (`{:ok, [vector]} =`)
+  # would crash on the edge case of an empty response instead of
+  # propagating it as a normal error — mirrors the explicit `{:ok, []}`
+  # handling in `probe_embedding_dimension/2`.
+  defp first_embedding([vector | _]), do: {:ok, vector}
+  defp first_embedding([]), do: {:error, :empty_embedding_response}
 
   @doc "Total number of chunks stored across the whole knowledge base."
   @spec chunk_count() :: non_neg_integer()
@@ -403,31 +459,43 @@ defmodule Equuleus.RAG do
   user explicitly confirms, the `{:needs_reembed, _}` path — the
   recreate-table step is skipped automatically when it isn't needed.
   """
-  @spec switch_embedding_dimension(String.t(), String.t() | nil, pos_integer()) :: :ok
+  @spec switch_embedding_dimension(String.t(), String.t() | nil, pos_integer()) ::
+          :ok | {:error, term()}
   def switch_embedding_dimension(provider, model, dimension) do
-    if committed_embedding_dimension() != dimension do
-      recreate_chunk_embeddings_table(dimension)
-      reembed_all_chunks()
+    with :ok <- maybe_recreate_chunk_embeddings_table(dimension) do
+      put_committed_embedding(provider, model, dimension)
+      :ok
     end
+  end
 
-    put_committed_embedding(provider, model, dimension)
-    :ok
+  defp maybe_recreate_chunk_embeddings_table(dimension) do
+    if committed_embedding_dimension() != dimension do
+      with :ok <- recreate_chunk_embeddings_table(dimension) do
+        reembed_all_chunks()
+      end
+    else
+      :ok
+    end
   end
 
   defp recreate_chunk_embeddings_table(dimension) when is_integer(dimension) and dimension > 0 do
-    Ecto.Adapters.SQL.query!(Repo, "DROP TABLE IF EXISTS chunk_embeddings")
-
-    Ecto.Adapters.SQL.query!(
-      Repo,
-      "CREATE VIRTUAL TABLE chunk_embeddings USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[#{dimension}])"
-    )
+    with {:ok, _result} <- Ecto.Adapters.SQL.query(Repo, "DROP TABLE IF EXISTS chunk_embeddings"),
+         {:ok, _result} <-
+           Ecto.Adapters.SQL.query(
+             Repo,
+             "CREATE VIRTUAL TABLE chunk_embeddings USING vec0(chunk_id INTEGER PRIMARY KEY, embedding FLOAT[#{dimension}])"
+           ) do
+      :ok
+    end
   end
 
   @doc """
   Enqueues an `Equuleus.Workers.EmbedChunk` job for every chunk currently
-  in the knowledge base — used by `switch_embedding_dimension/3` after
-  recreating `chunk_embeddings` at a new width, since that drops every
-  existing vector. A no-op (inserts nothing) when there are no chunks.
+  in the knowledge base, batched `@embed_batch_size` chunks per job (the
+  same batch size inline ingest embeds with) — used by
+  `switch_embedding_dimension/3` after recreating `chunk_embeddings` at a
+  new width, since that drops every existing vector. A no-op (inserts
+  nothing) when there are no chunks.
   """
   @spec reembed_all_chunks() :: :ok
   def reembed_all_chunks do
@@ -437,7 +505,8 @@ defmodule Equuleus.RAG do
 
       chunk_ids ->
         chunk_ids
-        |> Enum.map(&EmbedChunk.new(%{"chunk_id" => &1}))
+        |> Enum.chunk_every(@embed_batch_size)
+        |> Enum.map(&EmbedChunk.new(%{"chunk_ids" => &1}))
         |> Oban.insert_all()
 
         :ok
@@ -524,14 +593,37 @@ defmodule Equuleus.RAG do
     Repo.transaction(fn ->
       Repo.delete!(document)
 
-      Enum.each(chunk_ids, fn chunk_id ->
-        Ecto.Adapters.SQL.query!(Repo, "DELETE FROM chunk_embeddings WHERE chunk_id = ?1", [
-          chunk_id
-        ])
-      end)
+      case delete_chunk_embeddings(chunk_ids) do
+        {:ok, _result} -> :ok
+        {:error, reason} -> Repo.rollback(reason)
+      end
     end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
-    :ok
+  defp delete_chunk_embeddings(chunk_ids) do
+    chunk_ids
+    |> Enum.chunk_every(@embed_insert_batch_size)
+    |> Enum.reduce_while({:ok, nil}, fn batch, {:ok, _} ->
+      case delete_chunk_embeddings_batch(batch) do
+        {:ok, _result} = ok -> {:cont, ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp delete_chunk_embeddings_batch(chunk_ids) do
+    placeholders =
+      chunk_ids |> Enum.with_index(1) |> Enum.map_join(", ", fn {_id, i} -> "?#{i}" end)
+
+    Ecto.Adapters.SQL.query(
+      Repo,
+      "DELETE FROM chunk_embeddings WHERE chunk_id IN (#{placeholders})",
+      chunk_ids
+    )
   end
 
   @doc """
@@ -549,23 +641,24 @@ defmodule Equuleus.RAG do
     limit = Keyword.get(opts, :limit, 8)
     k = Keyword.get(opts, :k, limit * 3)
 
-    with {:ok, [query_embedding]} <- LLM.embed([query_text], opts) do
-      chunk_ids = knn_chunk_ids(query_embedding, k)
+    with {:ok, embeddings} <- LLM.embed([query_text], opts),
+         {:ok, query_embedding} <- first_embedding(embeddings),
+         {:ok, chunk_ids} <- knn_chunk_ids(query_embedding, k) do
       {:ok, load_ranked_chunks(chunk_ids, limit, opts)}
     end
   end
 
-  defp knn_chunk_ids(_query_embedding, k) when k <= 0, do: []
+  defp knn_chunk_ids(_query_embedding, k) when k <= 0, do: {:ok, []}
 
   defp knn_chunk_ids(query_embedding, k) do
-    {:ok, %{rows: rows}} =
-      Ecto.Adapters.SQL.query(
-        Repo,
-        "SELECT chunk_id FROM chunk_embeddings WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance",
-        [Jason.encode!(query_embedding), k]
-      )
-
-    Enum.map(rows, fn [chunk_id] -> chunk_id end)
+    case Ecto.Adapters.SQL.query(
+           Repo,
+           "SELECT chunk_id FROM chunk_embeddings WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance",
+           [Jason.encode!(query_embedding), k]
+         ) do
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, fn [chunk_id] -> chunk_id end)}
+      {:error, _reason} = error -> error
+    end
   end
 
   defp load_ranked_chunks([], _limit, _opts), do: []

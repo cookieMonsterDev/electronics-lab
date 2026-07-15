@@ -18,10 +18,14 @@ config :equuleus, :ui_mode, :web
 # Background jobs (sync/ingest/embed), backed by SQLite via the Lite engine.
 # Concurrency is kept low across the board since SQLite handles a single
 # writer at a time; ingest/embed are capped tighter to avoid starving sync.
+# `sync` itself is capped at 2 (not higher): each CompanySync job is already
+# globally serialized through Edgar.RateLimiter (~9 req/s), so extra sync
+# concurrency wouldn't speed up ingestion — it would only add write-lock
+# contention against ingest/embed and LiveView reads.
 config :equuleus, Oban,
   engine: Oban.Engines.Lite,
   repo: Equuleus.Repo,
-  queues: [sync: 3, ingest: 2, embed: 2],
+  queues: [sync: 2, ingest: 2, embed: 2],
   plugins: [
     {Oban.Plugins.Cron,
      crontab: [

@@ -124,6 +124,30 @@ defmodule EquuleusWeb.CompaniesLiveTest do
     assert has_element?(view, "#companies-empty")
   end
 
+  test "archiving a company already deleted from another tab shows a flash instead of crashing",
+       %{conn: conn} do
+    company = create_company!(%{})
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    {:ok, _} = Companies.delete_company(company)
+
+    render_click(view, "archive", %{"id" => to_string(company.id)})
+
+    assert render(view) =~ "no longer exists"
+  end
+
+  test "deleting a company already deleted from another tab shows a flash instead of crashing",
+       %{conn: conn} do
+    company = create_company!(%{})
+    {:ok, view, _html} = live(conn, ~p"/companies")
+
+    {:ok, _} = Companies.delete_company(company)
+
+    render_click(view, "delete", %{"id" => to_string(company.id)})
+
+    assert render(view) =~ "no longer exists"
+  end
+
   test "Update data enqueues a sync job per active company", %{conn: conn} do
     nvidia = create_company!(%{})
     apple = create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})

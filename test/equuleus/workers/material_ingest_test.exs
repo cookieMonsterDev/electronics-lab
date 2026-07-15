@@ -79,4 +79,22 @@ defmodule Equuleus.Workers.MaterialIngestTest do
 
     assert_received {:material_ingest, _id, {:error, _reason}}
   end
+
+  test "perform/1 cancels instead of retrying when the material has neither a file nor a URL" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "Sourceless note"})
+
+    assert {:cancel, :no_source} = perform_job(MaterialIngest, %{"material_id" => material.id})
+
+    updated = Materials.get_material!(material.id)
+    assert updated.status == :error
+  end
+
+  test "enqueuing the same material_id twice while a job is incomplete only creates one job" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
+
+    assert {:ok, job1} = Oban.insert(MaterialIngest.new(%{"material_id" => material.id}))
+    assert {:ok, job2} = Oban.insert(MaterialIngest.new(%{"material_id" => material.id}))
+
+    assert job1.id == job2.id
+  end
 end

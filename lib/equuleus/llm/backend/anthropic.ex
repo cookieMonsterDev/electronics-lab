@@ -47,14 +47,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
           |> Map.put(:stream, true)
 
         req = request(opts, api_key)
-        ref = make_ref()
-
-        {:ok, task_pid} =
-          Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
-            run_stream(req, body, pid, ref)
-          end)
-
-        {:ok, ref, task_pid}
+        StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
     end
   end
 
@@ -91,8 +84,10 @@ defmodule Equuleus.LLM.Backend.Anthropic do
       pid,
       ref,
       stream_state(),
-      fn chunk, state -> process_sse_chunk(chunk, state, pid, ref) end,
-      fn state -> flush_trailing_event(state, pid, ref) end,
+      fn chunk, state ->
+        StreamParser.process_sse_chunk(chunk, state, pid, ref, &apply_event/4)
+      end,
+      fn state -> StreamParser.flush_trailing_sse_event(state, pid, ref, &apply_event/4) end,
       &finalize_stream/1
     )
   end
@@ -106,53 +101,6 @@ defmodule Equuleus.LLM.Backend.Anthropic do
       input_tokens: nil,
       output_tokens: nil
     }
-
-  defp process_sse_chunk(chunk, state, pid, ref) do
-    {events, rest} = StreamParser.split_buffer(state.buffer <> chunk, "\n\n")
-
-    Enum.reduce_while(events, {:ok, %{state | buffer: rest}}, fn event, {:ok, acc} ->
-      case apply_sse_event(event, acc, pid, ref) do
-        {:error, _reason} = error -> {:halt, error}
-        new_state -> {:cont, {:ok, new_state}}
-      end
-    end)
-    |> case do
-      {:ok, state} -> state
-      {:error, _reason} = error -> error
-    end
-  end
-
-  # The last event of a stream isn't always terminated by a trailing blank
-  # line (a single Req.Test chunk, or a real connection that closes right
-  # after the final write), so whatever's left in the buffer once the
-  # response ends still needs to be parsed as one final event.
-  defp flush_trailing_event(state, pid, ref), do: apply_sse_event(state.buffer, state, pid, ref)
-
-  defp apply_sse_event(event_text, state, pid, ref) do
-    case extract_event_data(event_text) do
-      nil ->
-        state
-
-      json ->
-        case Jason.decode(json) do
-          {:ok, decoded} -> apply_event(decoded, state, pid, ref)
-          {:error, reason} -> {:error, {:decode_error, reason}}
-        end
-    end
-  end
-
-  defp extract_event_data(event_text) do
-    data_lines =
-      event_text
-      |> String.split("\n")
-      |> Enum.filter(&String.starts_with?(&1, "data:"))
-      |> Enum.map(&(&1 |> String.trim_leading("data:") |> String.trim()))
-
-    case data_lines do
-      [] -> nil
-      lines -> Enum.join(lines, "")
-    end
-  end
 
   defp apply_event(%{"type" => "message_start", "message" => message}, state, _pid, _ref) do
     %{state | input_tokens: get_in(message, ["usage", "input_tokens"])}
@@ -245,7 +193,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     blocks
     |> Enum.filter(&(&1.type == :tool_use))
     |> Enum.reduce_while([], fn block, acc ->
-      case decode_tool_json(block.json) do
+      case StreamParser.decode_tool_json(block.json) do
         {:ok, input} -> {:cont, [%{id: block.id, name: block.name, input: input} | acc]}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -253,15 +201,6 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     |> case do
       {:error, _reason} = error -> error
       tool_calls -> Enum.reverse(tool_calls)
-    end
-  end
-
-  defp decode_tool_json(""), do: {:ok, %{}}
-
-  defp decode_tool_json(json) do
-    case Jason.decode(json) do
-      {:ok, decoded} -> {:ok, decoded}
-      {:error, reason} -> {:error, {:decode_error, reason}}
     end
   end
 

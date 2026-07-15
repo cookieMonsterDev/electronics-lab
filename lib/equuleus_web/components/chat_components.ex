@@ -130,4 +130,3 @@ defmodule EquuleusWeb.ChatComponents do
     """
   end
 end
-

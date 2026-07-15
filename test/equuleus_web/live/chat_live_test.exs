@@ -296,6 +296,27 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert html =~ "could not be found"
   end
 
+  test "visiting a numeric but nonexistent conversation id redirects home with a flash instead of crashing",
+       %{conn: conn} do
+    assert {:error, {:live_redirect, %{to: "/"}}} =
+             result = live(conn, ~p"/conversations/999999")
+
+    assert {:ok, _view, html} = follow_redirect(result, conn)
+    assert html =~ "could not be found"
+  end
+
+  test "deleting a conversation already deleted from another tab shows a flash instead of crashing",
+       %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    {:ok, _} = Chat.delete_conversation(conversation)
+
+    render_click(view, "delete_conversation", %{"id" => to_string(conversation.id)})
+
+    assert render(view) =~ "no longer exists"
+  end
+
   test "the backend picker rejects an unrecognized backend value instead of crashing", %{
     conn: conn
   } do
@@ -473,6 +494,39 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert user_message.content == "[Attached: report.txt]"
   end
 
+  test "an attachment ingest failure surfaces a flash instead of failing silently", %{conn: conn} do
+    stub_anthropic_reply("Got it.")
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "embed boom"})
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    upload =
+      file_input(view, "form[phx-submit='send_message']", :attachment, [
+        %{
+          last_modified: 1_594_171_879_000,
+          name: "notes.txt",
+          content: "Some attached notes about NVDA.",
+          size: byte_size("Some attached notes about NVDA."),
+          type: "text/plain"
+        }
+      ])
+
+    render_upload(upload, "notes.txt")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "check this file"})
+
+    eventually(fn -> render(view) =~ "process attachment" end)
+
+    [conversation] = Chat.list_conversations()
+    [user_message, _assistant] = Chat.list_messages(conversation.id)
+    assert Chat.list_attachments(user_message.id) == []
+  end
+
   test "shows a flash error when the backend fails", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
 
@@ -510,6 +564,33 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> render_submit(%{"text" => "hi"})
 
     eventually(fn -> render(view) =~ "took too long to respond" end)
+    refute has_element?(view, "textarea[name='text'][disabled]")
+    assert has_element?(view, "[data-role='error']")
+  end
+
+  test "shows a truncation notice instead of a clean finish when the model hits its token limit",
+       %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+    body =
+      Jason.encode!(%{
+        message: %{role: "assistant", content: "this got cut off"},
+        done: true,
+        done_reason: "length"
+      })
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hi"})
+
+    eventually(fn -> render(view) =~ "cut off" end)
+    assert render(view) =~ "this got cut off"
     refute has_element?(view, "textarea[name='text'][disabled]")
     assert has_element?(view, "[data-role='error']")
   end
@@ -649,6 +730,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     # After the tool-call turn, tools run and the follow-up stream is held —
     # expect the tool pill + thinking, never an empty assistant bubble.
     assert_receive {:ollama_final_waiting, request_pid}, 2_000
+
     eventually(fn ->
       has_element?(view, "[data-role='tool']", "Getting financial reports…")
     end)

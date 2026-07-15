@@ -9,25 +9,40 @@ defmodule EquuleusWeb.MaterialLive do
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
-    material = Materials.get_material!(id)
+    case Materials.get_material(id) do
+      nil ->
+        {:ok,
+         socket
+         |> put_flash(:error, "That material could not be found.")
+         |> push_navigate(to: ~p"/materials")}
 
-    if connected?(socket), do: Materials.subscribe_to_sync(material.id)
-
-    {:ok, assign_material_data(socket, material)}
+      material ->
+        if connected?(socket), do: Materials.subscribe_to_sync(material.id)
+        {:ok, assign_material_data(socket, material)}
+    end
   end
 
   @impl true
   def handle_event("reprocess", _params, socket) do
     material = socket.assigns.material
-    {:ok, _job} = Oban.insert(MaterialIngest.new(%{"material_id" => material.id}))
-    {:ok, material} = Materials.update_status(material, :processing)
 
-    {:noreply, assign(socket, material: material)}
+    with {:ok, _job} <- Oban.insert(MaterialIngest.new(%{"material_id" => material.id})),
+         {:ok, material} <- Materials.update_status(material, :processing) do
+      {:noreply, assign(socket, material: material)}
+    else
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't queue re-processing: #{inspect(reason)}")}
+    end
   end
 
   def handle_event("delete", _params, socket) do
-    {:ok, _} = Materials.delete_material(socket.assigns.material)
-    {:noreply, push_navigate(socket, to: ~p"/materials")}
+    case Materials.delete_material(socket.assigns.material) do
+      {:ok, _} ->
+        {:noreply, push_navigate(socket, to: ~p"/materials")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't delete material: #{inspect(reason)}")}
+    end
   end
 
   @impl true
@@ -52,8 +67,15 @@ defmodule EquuleusWeb.MaterialLive do
     |> put_flash(:error, "Processing failed. See the error below.")
   end
 
-  defp refresh(socket),
-    do: assign_material_data(socket, Materials.get_material!(socket.assigns.material.id))
+  defp refresh(socket) do
+    case Materials.get_material(socket.assigns.material.id) do
+      # Deleted (e.g. from another tab) between the ingest finishing and
+      # this progress message arriving — keep showing the last known state
+      # rather than crash on a now-missing row.
+      nil -> socket
+      material -> assign_material_data(socket, material)
+    end
+  end
 
   defp assign_material_data(socket, material) do
     document = RAG.material_document(material.id)

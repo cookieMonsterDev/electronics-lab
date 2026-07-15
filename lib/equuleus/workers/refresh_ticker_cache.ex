@@ -5,7 +5,10 @@ defmodule Equuleus.Workers.RefreshTickerCache do
   ever empty when a search comes in.
   """
 
-  use Oban.Worker, queue: :sync, max_attempts: 3
+  use Oban.Worker,
+    queue: :sync,
+    max_attempts: 3,
+    unique: [period: 600, states: :incomplete]
 
   alias Equuleus.Companies.TickerCache
 
