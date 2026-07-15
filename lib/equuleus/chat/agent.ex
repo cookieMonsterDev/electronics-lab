@@ -284,6 +284,12 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
+  # Gemini's Contents.Content uses `parts`, not OpenAI/Anthropic-style
+  # `content` — sending `content` on a user turn triggers a 400:
+  # "Unknown name \"content\" at 'contents[0]'".
+  defp to_backend_message(%{role: :user} = message, "gemini"),
+    do: %{role: "user", parts: [%{text: message.content || ""}]}
+
   defp to_backend_message(%{role: :user} = message, _backend),
     do: %{role: "user", content: message.content || ""}
 
@@ -421,11 +427,30 @@ defmodule Equuleus.Chat.Agent do
   defp backend_tool_defs("gemini") do
     [
       %{
-        functionDeclarations:
-          Enum.map(Tools.definitions(), fn t ->
-            %{name: t.name, description: t.description, parameters: t.parameters}
-          end)
+        functionDeclarations: Enum.map(Tools.definitions(), &gemini_function_declaration/1)
       }
     ]
   end
+
+  # Gemini rejects OBJECT schemas with empty `properties` (400: "should be
+  # non-empty for OBJECT type"). Parameterless tools must omit `parameters`
+  # entirely rather than send `%{"type" => "object", "properties" => %{}}`.
+  defp gemini_function_declaration(%{name: name, description: description, parameters: parameters}) do
+    declaration = %{name: name, description: description}
+
+    case gemini_parameters(parameters) do
+      nil -> declaration
+      params -> Map.put(declaration, :parameters, params)
+    end
+  end
+
+  defp gemini_parameters(%{"properties" => properties} = parameters)
+       when map_size(properties) > 0 do
+    case parameters do
+      %{"required" => []} -> Map.delete(parameters, "required")
+      _ -> parameters
+    end
+  end
+
+  defp gemini_parameters(_parameters), do: nil
 end

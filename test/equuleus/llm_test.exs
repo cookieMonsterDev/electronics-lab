@@ -69,7 +69,7 @@ defmodule Equuleus.LLMTest do
     assert LLM.default_model("anthropic") == "claude-opus-4-8"
     assert LLM.default_model("ollama") == "qwen3"
     assert LLM.default_model("openai") == "gpt-4.1"
-    assert LLM.default_model("gemini") == "gemini-2.5-pro"
+    assert LLM.default_model("gemini") == "gemini-3.5-flash"
   end
 
   test "backend_module/1 resolves the new openai and gemini backend names" do

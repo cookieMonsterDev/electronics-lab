@@ -5,7 +5,7 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
 
   test "chat/2 sends auth headers and normalizes a plain-text response" do
     Req.Test.stub(Gemini, fn conn ->
-      assert conn.request_path == "/v1beta/models/gemini-2.5-pro:generateContent"
+      assert conn.request_path == "/v1beta/models/gemini-3.5-flash:generateContent"
       assert Plug.Conn.get_req_header(conn, "x-goog-api-key") == ["test-api-key"]
 
       Req.Test.json(conn, %{
@@ -163,7 +163,7 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
       ])
 
     Req.Test.stub(Gemini, fn conn ->
-      assert conn.request_path == "/v1beta/models/gemini-2.5-pro:streamGenerateContent"
+      assert conn.request_path == "/v1beta/models/gemini-3.5-flash:streamGenerateContent"
       Plug.Conn.send_resp(conn, 200, body)
     end)
 
@@ -179,6 +179,45 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
     assert response.stop_reason == :end_turn
     assert response.input_tokens == 50
     assert response.output_tokens == 5
+  end
+
+  test "stream_chat/4 ignores Gemini's trailing data: DONE terminator" do
+    body =
+      sse([
+        %{
+          candidates: [%{content: %{parts: [%{text: "Hi"}]}, finishReason: "STOP"}],
+          usageMetadata: %{promptTokenCount: 1, candidatesTokenCount: 1}
+        }
+      ]) <> "data: DONE\n\n"
+
+    Req.Test.stub(Gemini, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Gemini.stream_chat([%{role: "user", parts: [%{text: "hi"}]}], [], [], self())
+
+    assert_receive {:llm_stream_delta, ^ref, "Hi"}
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.content == "Hi"
+    refute_received {:llm_stream_error, ^ref, _}
+  end
+
+  test "stream_chat/4 parses Gemini CRLF-framed SSE events" do
+    # Live Gemini frames events with `\r\n\r\n`. Without normalizing those
+    # to `\n\n`, every `data:` payload is concatenated and Jason fails.
+    body =
+      "data: #{Jason.encode!(%{candidates: [%{content: %{parts: [%{text: "Hel"}]}}]})}\r\n\r\n" <>
+        "data: #{Jason.encode!(%{candidates: [%{content: %{parts: [%{text: "lo"}]}, finishReason: "STOP"}], usageMetadata: %{promptTokenCount: 1, candidatesTokenCount: 1}})}\r\n\r\n"
+
+    Req.Test.stub(Gemini, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Gemini.stream_chat([%{role: "user", parts: [%{text: "hi"}]}], [], [], self())
+
+    assert_receive {:llm_stream_delta, ^ref, "Hel"}
+    assert_receive {:llm_stream_delta, ^ref, "lo"}
+    assert_receive {:llm_stream_end, ^ref, response}
+    assert response.content == "Hello"
+    refute_received {:llm_stream_error, ^ref, _}
   end
 
   test "stream_chat/4 streams a function call" do

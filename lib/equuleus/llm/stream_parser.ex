@@ -131,7 +131,10 @@ defmodule Equuleus.LLM.StreamParser do
                                                                   map() | {:error, term()})) ::
           map() | {:error, term()}
   def process_sse_chunk(chunk, state, pid, ref, apply_event_fun) do
-    {events, rest} = split_buffer(state.buffer <> chunk, "\n\n")
+    # Gemini (and some proxies) frame SSE with CRLF (`\r\n\r\n`). Splitting
+    # only on LF `\n\n` never finds those boundaries — all `data:` payloads
+    # get joined into one invalid JSON blob and Jason fails.
+    {events, rest} = split_buffer(state.buffer <> normalize_sse_newlines(chunk), "\n\n")
 
     Enum.reduce_while(events, {:ok, %{state | buffer: rest}}, fn event, {:ok, acc} ->
       case apply_sse_event(event, acc, pid, ref, apply_event_fun) do
@@ -155,17 +158,26 @@ defmodule Equuleus.LLM.StreamParser do
                                                                map() | {:error, term()})) ::
           map() | {:error, term()}
   def flush_trailing_sse_event(state, pid, ref, apply_event_fun),
-    do: apply_sse_event(state.buffer, state, pid, ref, apply_event_fun)
+    do:
+      apply_sse_event(
+        normalize_sse_newlines(state.buffer),
+        state,
+        pid,
+        ref,
+        apply_event_fun
+      )
+
+  defp normalize_sse_newlines(text), do: String.replace(text, "\r\n", "\n")
 
   defp apply_sse_event(event_text, state, pid, ref, apply_event_fun) do
     case extract_event_data(event_text) do
       nil ->
         state
 
-      # OpenAI terminates its SSE stream with a literal `data: [DONE]`
-      # event; Anthropic/Gemini never send this payload, so it's a
-      # harmless no-op there.
-      "[DONE]" ->
+      # OpenAI terminates with `data: [DONE]`. Gemini's native
+      # `streamGenerateContent?alt=sse` may terminate with `data: DONE`
+      # (no brackets). Neither is JSON — treat both as end-of-stream.
+      terminator when terminator in ["[DONE]", "DONE"] ->
         state
 
       json ->

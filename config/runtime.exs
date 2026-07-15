@@ -113,7 +113,7 @@ config :equuleus, Equuleus.LLM.Backend.OpenAI,
 
 config :equuleus, Equuleus.LLM.Backend.Gemini,
   base_url: "https://generativelanguage.googleapis.com/v1beta",
-  chat_model: System.get_env("GEMINI_CHAT_MODEL", "gemini-2.5-pro"),
+  chat_model: System.get_env("GEMINI_CHAT_MODEL", "gemini-3.5-flash"),
   embed_model: System.get_env("GEMINI_EMBED_MODEL", "gemini-embedding-001")
 
 # Anthropic has no embeddings endpoint, so Equuleus.RAG always embeds

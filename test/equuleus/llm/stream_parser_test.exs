@@ -26,4 +26,10 @@ defmodule Equuleus.LLM.StreamParserTest do
       assert StreamParser.drain(["not", " json"]) == "not json"
     end
   end
+
+  describe "extract_event_data/1 and DONE terminators" do
+    test "extracts joined data: payloads" do
+      assert StreamParser.extract_event_data("data: {\"a\":1}\n") == "{\"a\":1}"
+    end
+  end
 end

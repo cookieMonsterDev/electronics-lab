@@ -183,11 +183,17 @@ defmodule EquuleusWeb.Components.ProviderCard do
   end
 
   defp test_result_badge(%{result: {:error, reason}} = assigns) do
-    assigns = assign(assigns, :reason, inspect(reason))
+    assigns = assign(assigns, :reason, EquuleusWeb.LLMErrorMessage.format(reason))
 
     ~H"""
-    <span id={"test-result-#{@name}"} class="badge badge-error gap-1" data-result="error">
-      <.icon name="hero-x-circle" class="size-3" /> {@reason}
+    <span
+      id={"test-result-#{@name}"}
+      class="inline-flex max-w-md items-start gap-1 text-sm text-error"
+      data-result="error"
+      title={@reason}
+    >
+      <.icon name="hero-x-circle" class="mt-0.5 size-3 shrink-0" />
+      <span class="min-w-0 break-words">{@reason}</span>
     </span>
     """
   end

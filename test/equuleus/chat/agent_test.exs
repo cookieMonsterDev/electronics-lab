@@ -49,6 +49,55 @@ defmodule Equuleus.Chat.AgentTest do
     assert Chat.get_conversation!(conversation.id).updated_at != nil
   end
 
+  test "run/2 formats Gemini user messages as parts, not content" do
+    {:ok, conversation} =
+      Chat.create_conversation(%{backend: "gemini", model: "gemini-3.5-flash"})
+
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "Hi?"})
+
+    response_body =
+      Enum.map_join(
+        [
+          %{candidates: [%{content: %{role: "model", parts: [%{text: "Hello"}]}}]},
+          %{
+            candidates: [%{content: %{parts: [%{text: "!"}]}, finishReason: "STOP"}],
+            usageMetadata: %{promptTokenCount: 2, candidatesTokenCount: 2}
+          }
+        ],
+        "",
+        fn event -> "data: #{Jason.encode!(event)}\n\n" end
+      )
+
+    Req.Test.stub(Equuleus.LLM.Backend.Gemini, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      request_body = Jason.decode!(raw_body)
+
+      assert [%{"role" => "user", "parts" => [%{"text" => "Hi?"}]}] = request_body["contents"]
+      refute Enum.any?(request_body["contents"], &Map.has_key?(&1, "content"))
+
+      [tool] = request_body["tools"]
+      declarations = tool["functionDeclarations"]
+      assert Enum.any?(declarations, &(&1["name"] == "list_companies"))
+
+      # Gemini 400s on OBJECT schemas with empty properties — paramless
+      # tools must omit `parameters` entirely.
+      list_companies = Enum.find(declarations, &(&1["name"] == "list_companies"))
+      refute Map.has_key?(list_companies, "parameters")
+
+      for declaration <- declarations do
+        properties = get_in(declaration, ["parameters", "properties"])
+        refute properties == %{}
+      end
+
+      Plug.Conn.send_resp(conn, 200, response_body)
+    end)
+
+    assert {:ok, ref} = Agent.run(conversation, self())
+    assert_receive {:agent_turn_result, ^ref, 0, message, []}
+    assert_receive {:agent_done, ^ref}
+    assert message.content == "Hello!"
+  end
+
   test "run/2 executes a tool call turn, then streams the final answer" do
     {:ok, company} =
       Companies.create_company(%{cik: "1045810", name: "NVIDIA Corp", ticker: "NVDA"})

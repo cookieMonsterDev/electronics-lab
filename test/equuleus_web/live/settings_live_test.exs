@@ -247,7 +247,8 @@ defmodule EquuleusWeb.SettingsLiveTest do
         |> render_click()
 
       assert has_element?(view, "#test-result-anthropic[data-result='error']")
-      assert html =~ "http_error"
+      assert html =~ "boom"
+      refute html =~ "http_error"
     end
 
     test "picking the active chat backend persists and is reflected in Equuleus.LLM.default_backend/0",

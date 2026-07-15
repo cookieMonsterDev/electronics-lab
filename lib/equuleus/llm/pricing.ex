@@ -14,7 +14,7 @@ defmodule Equuleus.LLM.Pricing do
   @prices %{
     "claude-opus-4-8" => %{input: 5.00, output: 25.00},
     "gpt-4.1" => %{input: 2.00, output: 8.00},
-    "gemini-2.5-pro" => %{input: 1.25, output: 10.00}
+    "gemini-3.5-flash" => %{input: 1.50, output: 9.00}
   }
 
   @doc """

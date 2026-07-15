@@ -439,31 +439,13 @@ defmodule EquuleusWeb.ChatLive do
     do:
       "This conversation's model backend is no longer available. Pick a different backend in the chat header."
 
-  defp format_agent_error(:econnrefused),
-    do: "Couldn't reach the model server. Check that it's running and try again."
-
-  defp format_agent_error(%Req.TransportError{reason: reason}), do: format_agent_error(reason)
-
-  defp format_agent_error({:http_error, _status, %{"error" => message}}) when is_binary(message),
-    do: message
-
-  defp format_agent_error({:http_error, status, _body}),
-    do: "The model server returned an error (HTTP #{status}). Please try again."
-
   defp format_agent_error({:exception, %{message: message}}) when is_binary(message),
     do: message
 
   defp format_agent_error({:exception, exception}) when is_exception(exception),
     do: Exception.message(exception)
 
-  defp format_agent_error({:error, reason}), do: format_agent_error(reason)
-
-  defp format_agent_error(%{message: message}) when is_binary(message), do: message
-  defp format_agent_error(%{"error" => message}) when is_binary(message), do: message
-  defp format_agent_error(reason) when is_binary(reason), do: reason
-
-  defp format_agent_error(_reason),
-    do: "Something went wrong while generating a reply. Please try again."
+  defp format_agent_error(reason), do: EquuleusWeb.LLMErrorMessage.format(reason)
 
   defp token_usage(messages) do
     Enum.reduce(messages, %{input: 0, output: 0}, &add_token_usage(&2, &1))
