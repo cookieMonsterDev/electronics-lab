@@ -17,6 +17,35 @@ defmodule EquuleusWeb.CoreComponentsTest do
     assert html =~ "ready"
   end
 
+  test "modal renders title and open attribute" do
+    assigns = %{}
+
+    html =
+      rendered_to_string(~H"""
+      <.modal id="demo-modal" open={true}>
+        <:title>Confirm</:title>
+        <p>Body</p>
+      </.modal>
+      """)
+
+    assert html =~ ~s(id="demo-modal")
+    assert html =~ "Confirm"
+    assert html =~ "Body"
+  end
+
+  test "sortable_th renders the active sort indicator" do
+    assigns = %{}
+
+    html =
+      rendered_to_string(~H"""
+      <.sortable_th field={:name} label="Name" sort_by={:name} sort_dir={:asc} />
+      """)
+
+    assert html =~ "Name"
+    assert html =~ "▲"
+    assert html =~ ~s(phx-click="toggle_sort")
+  end
+
   test "empty_state renders id and content" do
     assigns = %{}
 

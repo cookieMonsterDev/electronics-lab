@@ -102,6 +102,32 @@ defmodule Equuleus.Chat do
     Repo.update_all(from(c in Conversation, where: c.id == ^id), set: [updated_at: now])
   end
 
+  @doc """
+  Builds a source-index => `%{title, url}` map from every search tool
+  result in `messages` (`search_knowledge_base` / `search_materials`
+  return `%{sources: [%{source: N, title:, url:}]}`).
+  """
+  @spec collect_citations([Message.t() | map()]) :: %{optional(integer()) => map()}
+  def collect_citations(messages) when is_list(messages) do
+    messages
+    |> Enum.filter(&(&1.role == :tool))
+    |> Enum.reduce(%{}, fn message, acc ->
+      Enum.reduce(message.content_blocks || [], acc, &merge_citation_block/2)
+    end)
+  end
+
+  defp merge_citation_block(block, acc) do
+    case block["content"] && Jason.decode(block["content"]) do
+      {:ok, %{"sources" => sources}} when is_list(sources) ->
+        Enum.reduce(sources, acc, fn source, acc2 ->
+          Map.put(acc2, source["source"], %{title: source["title"], url: source["url"]})
+        end)
+
+      _ ->
+        acc
+    end
+  end
+
   @doc "Lists a conversation's messages in turn order."
   def list_messages(conversation_id) do
     Message

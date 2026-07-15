@@ -243,4 +243,13 @@ defmodule Equuleus.DatabaseTest do
       File.rm(db_b)
     end
   end
+
+  test "describe_error/1 explains validation failures for UI flashes" do
+    assert Database.describe_error(:not_sqlite) =~ "SQLite"
+    assert Database.describe_error({:missing_tables, ["chunks"]}) =~ "chunks"
+  end
+
+  test "restart_failed_message/1 names the database basename" do
+    assert Database.restart_failed_message("/tmp/research.db") =~ "research.db"
+  end
 end

@@ -484,14 +484,74 @@ defmodule EquuleusWeb.CoreComponents do
   end
 
   @doc """
-  Renders a table with generic styling.
+  Renders a daisyUI modal dialog. Control visibility with the `:open` assign
+  (typically wired to a LiveView boolean).
 
   ## Examples
 
-      <.table id="users" rows={@users}>
-        <:col :let={user} label="id">{user.id}</:col>
-        <:col :let={user} label="username">{user.username}</:col>
-      </.table>
+      <.modal id="confirm" open={@show} on_cancel={JS.push("close")}>
+        <:title>Confirm</:title>
+        <p>Are you sure?</p>
+        <:actions>
+          <button class="btn" phx-click="close">Cancel</button>
+          <button class="btn btn-primary" phx-click="confirm">OK</button>
+        </:actions>
+      </.modal>
+  """
+  attr :id, :string, required: true
+  attr :open, :boolean, default: false
+  attr :on_cancel, JS, default: %JS{}
+  attr :class, :any, default: nil
+  slot :title
+  slot :inner_block, required: true
+  slot :actions
+
+  def modal(assigns) do
+    ~H"""
+    <dialog id={@id} class={["modal", @class]} open={@open}>
+      <div class="modal-box">
+        <h3 :if={@title != []} class="text-lg font-semibold">{render_slot(@title)}</h3>
+        {render_slot(@inner_block)}
+        <div :if={@actions != []} class="modal-action">{render_slot(@actions)}</div>
+      </div>
+      <form method="dialog" class="modal-backdrop">
+        <button type="submit" phx-click={@on_cancel}>close</button>
+      </form>
+    </dialog>
+    """
+  end
+
+  @doc """
+  Sortable table header cell — pushes `toggle_sort` with `phx-value-field`.
+  """
+  attr :field, :atom, required: true
+  attr :label, :string, required: true
+  attr :sort_by, :atom, required: true
+  attr :sort_dir, :atom, required: true
+
+  def sortable_th(assigns) do
+    assigns =
+      assign(assigns,
+        indicator:
+          EquuleusWeb.LiveHelpers.sort_indicator(assigns.sort_by, assigns.sort_dir, assigns.field)
+      )
+
+    ~H"""
+    <th>
+      <button
+        class="inline-flex items-center gap-1 font-semibold cursor-pointer"
+        phx-click="toggle_sort"
+        phx-value-field={@field}
+      >
+        {@label}
+        <span class="text-xs">{@indicator}</span>
+      </button>
+    </th>
+    """
+  end
+
+  @doc """
+  Renders a table with generic styling.
   """
   attr :id, :string, required: true
   attr :rows, :list, required: true

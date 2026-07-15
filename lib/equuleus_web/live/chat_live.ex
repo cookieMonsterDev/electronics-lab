@@ -19,7 +19,9 @@ defmodule EquuleusWeb.ChatLive do
     {:ok,
      socket
      |> stream_configure(:messages, dom_id: &message_dom_id/1)
+     |> stream_configure(:conversations, dom_id: &"conversation-#{&1.id}")
      |> stream(:messages, [])
+     |> stream(:conversations, [])
      |> assign(
        conversation: nil,
        composer_key: System.unique_integer([:positive]),
@@ -55,7 +57,6 @@ defmodule EquuleusWeb.ChatLive do
      socket
      |> assign(
        conversation: nil,
-       conversations: Chat.list_conversations(),
        streaming: false,
        agent_ref: nil,
        turn_texts: %{},
@@ -64,6 +65,7 @@ defmodule EquuleusWeb.ChatLive do
        page_title: "Chat"
      )
      |> assign_chat_nav_path()
+     |> stream(:conversations, Chat.list_conversations(), reset: true)
      |> stream(:messages, [], reset: true)}
   end
 
@@ -74,7 +76,7 @@ defmodule EquuleusWeb.ChatLive do
 
     {:noreply,
      socket
-     |> assign(conversations: Chat.list_conversations())
+     |> stream(:conversations, Chat.list_conversations(), reset: true)
      |> assign_chat_nav_path()}
   end
 
@@ -85,22 +87,25 @@ defmodule EquuleusWeb.ChatLive do
 
       conversation ->
         messages = Chat.list_messages(conversation.id)
+        citations = Chat.collect_citations(messages)
         Chat.remember_conversation(conversation.id)
 
         {:noreply,
          socket
          |> assign(
            conversation: conversation,
-           conversations: Chat.list_conversations(),
            streaming: false,
            agent_ref: nil,
            turn_texts: %{},
            token_usage: token_usage(messages),
-           citations: collect_citations(messages),
+           citations: citations,
            page_title: conversation.title || "Chat"
          )
          |> assign_chat_nav_path()
-         |> stream(:messages, visible_messages(messages), reset: true)}
+         |> stream(:conversations, Chat.list_conversations(), reset: true)
+         |> stream(:messages, decorate_messages(visible_messages(messages), citations),
+           reset: true
+         )}
     end
   end
 
@@ -144,7 +149,7 @@ defmodule EquuleusWeb.ChatLive do
 
       {:noreply,
        socket
-       |> stream_insert(:messages, user_message)
+       |> stream_insert(:messages, decorate_message(user_message, socket.assigns.citations))
        |> stream_insert(:messages, streaming_placeholder(0, ""))
        |> assign(
          streaming: true,
@@ -199,7 +204,7 @@ defmodule EquuleusWeb.ChatLive do
       conversation ->
         {:ok, _} = Chat.delete_conversation(conversation)
 
-        socket = assign(socket, conversations: Chat.list_conversations())
+        socket = stream_delete(socket, :conversations, conversation)
 
         if socket.assigns.conversation && socket.assigns.conversation.id == conversation.id do
           {:noreply, push_patch(socket, to: ~p"/")}
@@ -217,7 +222,8 @@ defmodule EquuleusWeb.ChatLive do
     {:ok, conversation} = Chat.create_conversation(attrs)
 
     socket
-    |> assign(conversation: conversation, conversations: Chat.list_conversations())
+    |> assign(conversation: conversation)
+    |> stream_insert(:conversations, conversation, at: 0)
     |> push_patch(to: ~p"/conversations/#{conversation.id}")
   end
 
@@ -332,10 +338,11 @@ defmodule EquuleusWeb.ChatLive do
         # from this turn is already committed to the DB, even though it was
         # never streamed to this LiveView, so re-fetching is the only way
         # to pick up citations for what this exact answer is about to cite.
-        assign(
-          socket,
-          citations: collect_citations(Chat.list_messages(socket.assigns.conversation.id))
-        )
+        citations = Chat.collect_citations(Chat.list_messages(socket.assigns.conversation.id))
+
+        socket
+        |> assign(citations: citations)
+        |> maybe_redecorate_assistant_message(message, citations)
       else
         socket
         |> stream_insert(:messages, tool_call_indicator(iteration, tool_calls))
@@ -354,7 +361,9 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_info({:agent_done, ref}, %{assigns: %{agent_ref: ref}} = socket) do
     {:noreply,
-     assign(socket, streaming: false, agent_ref: nil, conversations: Chat.list_conversations())}
+     socket
+     |> bump_conversation_in_sidebar()
+     |> assign(streaming: false, agent_ref: nil)}
   end
 
   def handle_info({:agent_done, _ref}, socket), do: {:noreply, socket}
@@ -363,7 +372,8 @@ defmodule EquuleusWeb.ChatLive do
     {:noreply,
      socket
      |> stream_insert(:messages, stop_reason_notice(reason))
-     |> assign(streaming: false, agent_ref: nil, conversations: Chat.list_conversations())}
+     |> bump_conversation_in_sidebar()
+     |> assign(streaming: false, agent_ref: nil)}
   end
 
   def handle_info({:agent_stopped, _ref, _reason}, socket), do: {:noreply, socket}
@@ -381,8 +391,17 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_info({:agent_error, _ref, _reason}, socket), do: {:noreply, socket}
 
+  defp bump_conversation_in_sidebar(%{assigns: %{conversation: %{id: id}}} = socket) do
+    case Chat.get_conversation(id) do
+      nil -> socket
+      conversation -> stream_insert(socket, :conversations, conversation, at: 0)
+    end
+  end
+
+  defp bump_conversation_in_sidebar(socket), do: socket
+
   defp clear_streaming_placeholders(socket) do
-    Enum.reduce(0..8, socket, fn iteration, sock ->
+    Enum.reduce(0..Agent.max_iterations(), socket, fn iteration, sock ->
       stream_delete(sock, :messages, streaming_placeholder(iteration, ""))
     end)
   end
@@ -468,12 +487,6 @@ defmodule EquuleusWeb.ChatLive do
 
   defp message_dom_id(%{id: id}), do: "message-#{id}"
 
-  defp streaming_placeholder(iteration, ""),
-    do: %{id: "turn-#{iteration}", role: :thinking, content: ""}
-
-  defp streaming_placeholder(iteration, text),
-    do: %{id: "turn-#{iteration}", role: :assistant, content: text}
-
   defp tool_call_indicator(iteration, tool_calls) do
     labels = Enum.map_join(tool_calls, " · ", &tool_status_label(&1.name))
     %{id: "tool-#{iteration}", role: :tool, content: labels}
@@ -505,7 +518,17 @@ defmodule EquuleusWeb.ChatLive do
     if blank_content?(message.content) do
       socket
     else
-      stream_insert(socket, :messages, message)
+      stream_insert(socket, :messages, decorate_message(message, socket.assigns.citations))
+    end
+  end
+
+  # Final answer often arrives before citations are refreshed; re-insert with
+  # the updated citation map so [source:N] markers linkify correctly.
+  defp maybe_redecorate_assistant_message(socket, message, citations) do
+    if blank_content?(message.content) do
+      socket
+    else
+      stream_insert(socket, :messages, decorate_message(message, citations))
     end
   end
 
@@ -518,11 +541,33 @@ defmodule EquuleusWeb.ChatLive do
   defp active?(nil, _id), do: false
   defp active?(%{id: current_id}, id), do: current_id == id
 
-  defp render_markdown(nil, _citations), do: ""
-  defp render_markdown("", _citations), do: ""
+  defp decorate_messages(messages, citations),
+    do: Enum.map(messages, &decorate_message(&1, citations))
 
-  defp render_markdown(text, citations) do
-    text |> linkify_citations(citations) |> MDEx.to_html!() |> Phoenix.HTML.raw()
+  defp decorate_message(%{role: role} = message, citations)
+       when role in [:assistant, :user] do
+    Map.put(message, :rendered_html, render_markdown_html(message.content, citations))
+  end
+
+  defp decorate_message(message, _citations), do: message
+
+  defp streaming_placeholder(iteration, ""),
+    do: %{id: "turn-#{iteration}", role: :thinking, content: "", rendered_html: nil}
+
+  defp streaming_placeholder(iteration, text) do
+    %{
+      id: "turn-#{iteration}",
+      role: :assistant,
+      content: text,
+      rendered_html: render_markdown_html(text, %{})
+    }
+  end
+
+  defp render_markdown_html(nil, _citations), do: ""
+  defp render_markdown_html("", _citations), do: ""
+
+  defp render_markdown_html(text, citations) do
+    text |> linkify_citations(citations) |> MDEx.to_html!()
   end
 
   @citation_pattern ~r/\[source:(\d+)\]/
@@ -547,9 +592,6 @@ defmodule EquuleusWeb.ChatLive do
     end)
   end
 
-  # The regex only ever captures digits, so this can't actually fail today,
-  # but parsing defensively rather than with `String.to_integer/1` keeps it
-  # that way even if the pattern above changes later.
   defp citation_lookup(citations, n_str) do
     case Integer.parse(n_str) do
       {n, ""} -> Map.get(citations, n)
@@ -559,32 +601,11 @@ defmodule EquuleusWeb.ChatLive do
 
   defp markdown_safe(text), do: String.replace(text || "", ["\"", "[", "]", "(", ")"], "")
 
-  # Builds a source-index => %{title, url} map from every search tool
-  # result in the conversation so far (search_knowledge_base and
-  # search_materials both return %{sources: [%{source: N, title:, url:}]}).
-  # Scoped to the whole conversation rather than just the turn that's
-  # citing them — [source:N] markers are only ever reused within the same
-  # turn in practice, and tracking "which turn's tool result goes with
-  # which final answer" isn't worth the complexity for this MVP.
-  defp collect_citations(messages) do
-    messages
-    |> Enum.filter(&(&1.role == :tool))
-    |> Enum.reduce(%{}, fn message, acc ->
-      Enum.reduce(message.content_blocks, acc, &merge_citation_block/2)
-    end)
-  end
+  defp message_body(%{rendered_html: html}) when is_binary(html) and html != "",
+    do: Phoenix.HTML.raw(html)
 
-  defp merge_citation_block(block, acc) do
-    case block["content"] && Jason.decode(block["content"]) do
-      {:ok, %{"sources" => sources}} ->
-        Enum.reduce(sources, acc, fn source, acc2 ->
-          Map.put(acc2, source["source"], %{title: source["title"], url: source["url"]})
-        end)
-
-      _ ->
-        acc
-    end
-  end
+  defp message_body(%{content: content}), do: content
+  defp message_body(_), do: ""
 
   defp upload_error_messages(upload) do
     general = Enum.map(upload.errors, &upload_error_to_string/1)
@@ -616,8 +637,8 @@ defmodule EquuleusWeb.ChatLive do
             <.icon name="hero-plus" class="size-4" /> New chat
           </.link>
 
-          <ul id="conversations" class="space-y-1 flex-1 min-h-0 overflow-y-auto">
-            <li :for={conversation <- @conversations} id={"conversation-#{conversation.id}"}>
+          <ul id="conversations" phx-update="stream" class="space-y-1 flex-1 min-h-0 overflow-y-auto">
+            <li :for={{dom_id, conversation} <- @streams.conversations} id={dom_id}>
               <.list_nav_item
                 patch={~p"/conversations/#{conversation.id}"}
                 active={active?(@conversation, conversation.id)}
@@ -700,7 +721,7 @@ defmodule EquuleusWeb.ChatLive do
               id={dom_id}
               role={message.role}
             >
-              {render_markdown(message.content, @citations)}
+              {message_body(message)}
             </.chat_message>
           </div>
 

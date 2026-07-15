@@ -63,4 +63,28 @@ defmodule Equuleus.EdgarTest do
     assert byte_size(body) < 10_000
     assert body =~ "truncated"
   end
+
+  test "fetch_document/2 rejects bodies larger than :max_bytes" do
+    huge_body = String.duplicate("x", 1_000)
+
+    Req.Test.stub(Edgar, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("text/html")
+      |> Plug.Conn.send_resp(200, huge_body)
+    end)
+
+    assert {:error, {:body_too_large, 1000}} =
+             Edgar.fetch_document("https://www.sec.gov/Archives/example.htm", max_bytes: 100)
+  end
+
+  test "fetch_document/2 returns an in-budget body" do
+    Req.Test.stub(Edgar, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("text/html")
+      |> Plug.Conn.send_resp(200, "<html>ok</html>")
+    end)
+
+    assert {:ok, "<html>ok</html>"} =
+             Edgar.fetch_document("https://www.sec.gov/Archives/example.htm", max_bytes: 100)
+  end
 end

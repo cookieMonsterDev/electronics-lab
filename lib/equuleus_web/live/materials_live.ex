@@ -2,6 +2,7 @@ defmodule EquuleusWeb.MaterialsLive do
   use EquuleusWeb, :live_view
 
   alias Equuleus.Materials
+  alias Equuleus.Materials.Labels
   alias Equuleus.Workers.MaterialIngest
 
   @accepted_extensions ~w(.pdf .epub .txt .md)
@@ -170,10 +171,6 @@ defmodule EquuleusWeb.MaterialsLive do
     end
   end
 
-  defp presence(nil), do: nil
-  defp presence(""), do: nil
-  defp presence(value), do: String.trim(value)
-
   defp build_path(socket, overrides) do
     params =
       %{
@@ -194,37 +191,10 @@ defmodule EquuleusWeb.MaterialsLive do
   defp parse_sort_by("inserted_at"), do: :inserted_at
   defp parse_sort_by(_other), do: :title
 
-  defp parse_sort_dir("asc"), do: :asc
-  defp parse_sort_dir(_other), do: :desc
+  defp parse_sort_dir(value), do: EquuleusWeb.LiveHelpers.parse_sort_dir(value, :desc)
 
-  defp error_summary(changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
-    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
-  end
-
-  defp sort_indicator(assigns_sort_by, assigns_sort_dir, field) do
-    cond do
-      assigns_sort_by != field -> ""
-      assigns_sort_dir == :asc -> "▲"
-      true -> "▼"
-    end
-  end
-
-  defp material_status_tone(:pending), do: :ghost
-  defp material_status_tone(:processing), do: :info
-  defp material_status_tone(:ready), do: :success
-  defp material_status_tone(:error), do: :error
-  defp material_status_tone(_), do: :ghost
-
-  defp kind_label(:book), do: "Book"
-  defp kind_label(:article), do: "Article"
-  defp kind_label(:note), do: "Note"
-  defp kind_label(:url), do: "URL"
+  defp kind_label(kind), do: Labels.kind_label(kind)
+  defp material_status_tone(status), do: Labels.status_tone(status)
 
   defp upload_error_messages(upload) do
     general = Enum.map(upload.errors, &error_to_string/1)
@@ -294,28 +264,21 @@ defmodule EquuleusWeb.MaterialsLive do
       <table :if={@materials_count > 0} class="table table-zebra">
         <thead>
           <tr>
-            <th :for={
-              {field, label} <- [
-                {"title", "Title"},
-                {"kind", "Kind"},
-                {"author", "Author"},
-                {"status", "Status"},
-                {"inserted_at", "Added"}
-              ]
-            }>
-              <button
-                class="inline-flex items-center gap-1 font-semibold cursor-pointer"
-                phx-click="toggle_sort"
-                phx-value-field={field}
-              >
-                {label}
-                <span class="text-xs">{sort_indicator(
-                  @sort_by,
-                  @sort_dir,
-                  String.to_existing_atom(field)
-                )}</span>
-              </button>
-            </th>
+            <.sortable_th
+              :for={
+                {field, label} <- [
+                  {:title, "Title"},
+                  {:kind, "Kind"},
+                  {:author, "Author"},
+                  {:status, "Status"},
+                  {:inserted_at, "Added"}
+                ]
+              }
+              field={field}
+              label={label}
+              sort_by={@sort_by}
+              sort_dir={@sort_dir}
+            />
             <th><span class="sr-only">Actions</span></th>
           </tr>
         </thead>

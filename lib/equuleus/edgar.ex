@@ -17,6 +17,11 @@ defmodule Equuleus.Edgar do
 
   alias Equuleus.Edgar.RateLimiter
 
+  # Filing HTML can be multi-MB; refuse pathological responses rather than
+  # materializing them into the Beam. Override with `:max_bytes` on
+  # `fetch_document/2` when a caller needs a larger cap.
+  @default_max_document_bytes 25_000_000
+
   @doc "Zero-pads a CIK (numeric or string) to SEC's 10-digit format."
   def pad_cik(cik) do
     cik |> to_string() |> String.pad_leading(10, "0")
@@ -43,14 +48,19 @@ defmodule Equuleus.Edgar do
   endpoints above, `url` is already absolute; the body is returned as-is
   (Req only auto-decodes JSON responses, and SEC serves filings as
   `text/html`).
+
+  Rejects responses larger than `:max_bytes` (default 25 MB) with
+  `{:error, {:body_too_large, byte_size}}`.
   """
   def fetch_document(url, opts \\ []) do
     RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
+    max_bytes = Keyword.get(opts, :max_bytes, @default_max_document_bytes)
 
-    [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
+    [url: url, headers: [{"user-agent", user_agent(opts)}]]
+    |> Keyword.merge(retry_options())
     |> Keyword.merge(req_options(opts))
     |> Req.request()
-    |> handle_response()
+    |> handle_document_response(max_bytes)
   end
 
   defp get(base_url, path, opts) do
@@ -59,13 +69,26 @@ defmodule Equuleus.Edgar do
     [
       base_url: base_url,
       url: path,
-      headers: [{"user-agent", user_agent(opts)}],
-      retry: :safe_transient
+      headers: [{"user-agent", user_agent(opts)}]
     ]
+    |> Keyword.merge(retry_options())
     |> Keyword.merge(req_options(opts))
     |> Req.request()
     |> handle_response()
   end
+
+  # `:safe_transient` already retries 408/429/5xx + transport errors; pin a
+  # longer backoff so a burst of 429s from SEC doesn't exhaust attempts in
+  # under a second.
+  defp retry_options do
+    [
+      retry: :safe_transient,
+      max_retries: 5,
+      retry_delay: &edgar_retry_delay/1
+    ]
+  end
+
+  defp edgar_retry_delay(n), do: trunc(:math.pow(2, n) * 400)
 
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}
 
@@ -73,6 +96,22 @@ defmodule Equuleus.Edgar do
     do: {:error, {:http_error, status, Equuleus.HttpUtils.truncate_body(body)}}
 
   defp handle_response({:error, reason}), do: {:error, reason}
+
+  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}}, max_bytes)
+       when is_binary(body) do
+    size = byte_size(body)
+
+    if size > max_bytes do
+      {:error, {:body_too_large, size}}
+    else
+      {:ok, body}
+    end
+  end
+
+  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}}, _max_bytes),
+    do: {:ok, body}
+
+  defp handle_document_response(other, _max_bytes), do: handle_response(other)
 
   defp user_agent(opts),
     do: Keyword.get(opts, :user_agent, Equuleus.Config.fetch!(__MODULE__, :user_agent))

@@ -7,6 +7,10 @@ defmodule Equuleus.Companies.TickerCache do
   Refreshed weekly by `Equuleus.Workers.RefreshTickerCache` (see the Oban
   Cron config); if the cache has never been populated (e.g. a fresh install
   before the first cron run), `search/2` warms it on demand.
+
+  HTTP fetch runs *outside* the GenServer `handle_call` so concurrent
+  `search/2` lookups are not blocked for the duration of the network round-
+  trip — only the brief ETS replace is synchronized.
   """
 
   use GenServer
@@ -23,7 +27,14 @@ defmodule Equuleus.Companies.TickerCache do
 
   @doc "Fetch and store the latest ticker -> CIK map from SEC."
   def refresh(server \\ __MODULE__) do
-    GenServer.call(server, :refresh, 30_000)
+    case Edgar.company_tickers() do
+      {:ok, raw} ->
+        entries = Enum.map(Map.values(raw), &to_entry/1)
+        GenServer.call(server, {:replace, entries})
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   @doc "Whether the cache has been successfully populated at least once."
@@ -71,17 +82,10 @@ defmodule Equuleus.Companies.TickerCache do
   end
 
   @impl true
-  def handle_call(:refresh, _from, state) do
-    case Edgar.company_tickers() do
-      {:ok, raw} ->
-        entries = Enum.map(Map.values(raw), &to_entry/1)
-        :ets.delete_all_objects(@table)
-        :ets.insert(@table, entries)
-        {:reply, :ok, state}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
+  def handle_call({:replace, entries}, _from, state) do
+    :ets.delete_all_objects(@table)
+    :ets.insert(@table, entries)
+    {:reply, :ok, state}
   end
 
   defp to_entry(%{"cik_str" => cik, "ticker" => ticker, "title" => title}) do

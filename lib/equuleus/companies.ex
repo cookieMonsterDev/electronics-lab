@@ -107,7 +107,7 @@ defmodule Equuleus.Companies do
       `profile_attrs` is an atom-keyed map and `filings` is a list of
       normalized filing maps (`Equuleus.DataSource` shapes), or
     * a legacy raw SEC `submissions` map — `sync_profile(company, submissions)` —
-      which is normalized through `Equuleus.DataSource.Edgar` so existing
+      which is normalized through the registered EDGAR data source so existing
       fixtures/tests keep working.
   """
   def sync_profile(%Company{} = company, profile_attrs, filings)
@@ -124,19 +124,12 @@ defmodule Equuleus.Companies do
     end)
   end
 
-  def sync_profile(%Company{} = company, %{"name" => _} = submissions) do
-    alias Equuleus.DataSource.Edgar, as: EdgarSource
-
-    profile = EdgarSource.normalize_profile(submissions)
-    filings = EdgarSource.normalize_filings(submissions, company.cik)
-    sync_profile(company, profile, filings)
-  end
-
+  # Legacy raw SEC `submissions` map — normalized at the DataSource boundary
+  # so contexts only see atom-keyed `Equuleus.DataSource` shapes.
   def sync_profile(%Company{} = company, submissions) when is_map(submissions) do
-    alias Equuleus.DataSource.Edgar, as: EdgarSource
-
-    profile = EdgarSource.normalize_profile(submissions)
-    filings = EdgarSource.normalize_filings(submissions, company.cik)
+    source = Equuleus.DataSources.fetch!("edgar")
+    profile = source.normalize_profile(submissions)
+    filings = source.normalize_filings(submissions, company.cik)
     sync_profile(company, profile, filings)
   end
 
@@ -145,14 +138,14 @@ defmodule Equuleus.Companies do
       Enum.map(filings, fn filing ->
         %{
           company_id: company_id,
-          accession_number: filing[:accession_number] || filing["accession_number"],
-          form: filing[:form] || filing["form"],
-          filing_date: filing[:filing_date] || filing["filing_date"],
-          report_date: filing[:report_date] || filing["report_date"],
-          primary_document: filing[:primary_document] || filing["primary_document"],
-          primary_doc_url: filing[:primary_doc_url] || filing["primary_doc_url"],
-          size: filing[:size] || filing["size"],
-          is_xbrl: filing[:is_xbrl] || filing["is_xbrl"] || false
+          accession_number: Map.fetch!(filing, :accession_number),
+          form: Map.get(filing, :form),
+          filing_date: Map.get(filing, :filing_date),
+          report_date: Map.get(filing, :report_date),
+          primary_document: Map.get(filing, :primary_document),
+          primary_doc_url: Map.get(filing, :primary_doc_url),
+          size: Map.get(filing, :size),
+          is_xbrl: Map.get(filing, :is_xbrl, false)
         }
       end)
 
@@ -173,13 +166,35 @@ defmodule Equuleus.Companies do
     )
   end
 
-  @doc "Lists filings for a company, most recent first."
-  def list_filings(company_id) do
+  @doc """
+  Lists filings for a company, most recent first.
+
+  Options:
+
+    * `:limit` — max rows (omit for all)
+    * `:form` — restrict to a filing form (e.g. `"10-K"`)
+  """
+  def list_filings(company_id, opts \\ []) do
     Filing
     |> where([f], f.company_id == ^company_id)
+    |> filter_filing_form(opts[:form])
     |> order_by([f], desc: f.filing_date)
+    |> maybe_limit(opts[:limit])
     |> Repo.all()
   end
+
+  @doc "The most recent filing of `form` for `company_id`, or `nil`."
+  def get_latest_filing(company_id, form) when is_binary(form) do
+    company_id
+    |> list_filings(form: form, limit: 1)
+    |> List.first()
+  end
+
+  defp filter_filing_form(query, nil), do: query
+  defp filter_filing_form(query, form), do: where(query, [f], f.form == ^form)
+
+  defp maybe_limit(query, nil), do: query
+  defp maybe_limit(query, limit) when is_integer(limit) and limit > 0, do: limit(query, ^limit)
 
   @doc """
   Lists the most recent filings across all tracked companies (most recent

@@ -33,26 +33,26 @@ defmodule Equuleus.Financials do
 
   Accepts either a list of already-normalized fact maps (from
   `Equuleus.DataSource.fetch_financials/1`) or a legacy raw companyfacts
-  payload (`%{"facts" => ...}`), which is normalized through
-  `Equuleus.DataSource.Edgar`. Returns `{:ok, inserted_count}`.
+  payload (`%{"facts" => ...}`), which is normalized through the registered
+  EDGAR data source. Returns `{:ok, inserted_count}`.
   """
   def sync_facts(company_id, facts) when is_list(facts) do
     rows =
       Enum.map(facts, fn fact ->
         Map.put(
           %{
-            taxonomy: fact[:taxonomy] || fact["taxonomy"],
-            tag: fact[:tag] || fact["tag"],
-            unit: fact[:unit] || fact["unit"],
-            value: fact[:value] || fact["value"],
-            start_date: fact[:start_date] || fact["start_date"],
-            end_date: fact[:end_date] || fact["end_date"],
-            fiscal_year: fact[:fiscal_year] || fact["fiscal_year"],
-            fiscal_period: fact[:fiscal_period] || fact["fiscal_period"],
-            form: fact[:form] || fact["form"],
-            filed_date: fact[:filed_date] || fact["filed_date"],
-            accession_number: fact[:accession_number] || fact["accession_number"],
-            frame: fact[:frame] || fact["frame"]
+            taxonomy: Map.fetch!(fact, :taxonomy),
+            tag: Map.fetch!(fact, :tag),
+            unit: Map.fetch!(fact, :unit),
+            value: Map.get(fact, :value),
+            start_date: Map.get(fact, :start_date),
+            end_date: Map.get(fact, :end_date),
+            fiscal_year: Map.get(fact, :fiscal_year),
+            fiscal_period: Map.get(fact, :fiscal_period),
+            form: Map.get(fact, :form),
+            filed_date: Map.get(fact, :filed_date),
+            accession_number: Map.get(fact, :accession_number),
+            frame: Map.get(fact, :frame)
           },
           :company_id,
           company_id
@@ -63,7 +63,8 @@ defmodule Equuleus.Financials do
   end
 
   def sync_facts(company_id, %{"facts" => _} = payload) do
-    sync_facts(company_id, Equuleus.DataSource.Edgar.normalize_financials(payload))
+    source = Equuleus.DataSources.fetch!("edgar")
+    sync_facts(company_id, source.normalize_financials(payload))
   end
 
   def sync_facts(_company_id, _payload), do: {:ok, 0}

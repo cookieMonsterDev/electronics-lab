@@ -223,26 +223,7 @@ defmodule EquuleusWeb.CompaniesLive do
   defp parse_sort_by("status"), do: :status
   defp parse_sort_by(_other), do: :name
 
-  defp parse_sort_dir("desc"), do: :desc
-  defp parse_sort_dir(_other), do: :asc
-
-  defp error_summary(changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
-    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
-  end
-
-  defp sort_indicator(assigns_sort_by, assigns_sort_dir, field) do
-    cond do
-      assigns_sort_by != field -> ""
-      assigns_sort_dir == :asc -> "▲"
-      true -> "▼"
-    end
-  end
+  defp parse_sort_dir(value), do: EquuleusWeb.LiveHelpers.parse_sort_dir(value, :asc)
 
   defp company_status_tone("active"), do: :success
   defp company_status_tone("archived"), do: :ghost
@@ -324,28 +305,21 @@ defmodule EquuleusWeb.CompaniesLive do
       <table :if={@companies_count > 0} class="table table-zebra">
         <thead>
           <tr>
-            <th :for={
-              {field, label} <- [
-                {"ticker", "Ticker"},
-                {"name", "Name"},
-                {"exchange", "Exchange"},
-                {"status", "Status"},
-                {"last_synced_at", "Last synced"}
-              ]
-            }>
-              <button
-                class="inline-flex items-center gap-1 font-semibold cursor-pointer"
-                phx-click="toggle_sort"
-                phx-value-field={field}
-              >
-                {label}
-                <span class="text-xs">{sort_indicator(
-                  @sort_by,
-                  @sort_dir,
-                  String.to_existing_atom(field)
-                )}</span>
-              </button>
-            </th>
+            <.sortable_th
+              :for={
+                {field, label} <- [
+                  {:ticker, "Ticker"},
+                  {:name, "Name"},
+                  {:exchange, "Exchange"},
+                  {:status, "Status"},
+                  {:last_synced_at, "Last synced"}
+                ]
+              }
+              field={field}
+              label={label}
+              sort_by={@sort_by}
+              sort_dir={@sort_dir}
+            />
             <th><span class="sr-only">Actions</span></th>
           </tr>
         </thead>

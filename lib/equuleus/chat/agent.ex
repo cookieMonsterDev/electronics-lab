@@ -40,6 +40,13 @@ defmodule Equuleus.Chat.Agent do
   # Local models (and follow-up turns with large tool payloads) often need
   # far longer than a cloud API call — give the stream room before aborting.
   @stream_timeout :timer.minutes(10)
+  # Soft cap on reconstructed history sent to the model each iteration.
+  # Prefer persisted token counts; fall back to a rough char/4 estimate.
+  @context_token_budget 100_000
+
+  @doc "Maximum tool/answer iterations per `run/2` (also used by the chat UI)."
+  @spec max_iterations() :: pos_integer()
+  def max_iterations, do: @max_iterations
 
   @system_prompt """
   You are Equuleus, a financial research assistant grounded in the user's
@@ -243,7 +250,38 @@ defmodule Equuleus.Chat.Agent do
   defp build_messages(conversation) do
     conversation.id
     |> Chat.list_messages()
+    |> trim_to_context_budget()
     |> Enum.map(&to_backend_message(&1, conversation.backend))
+  end
+
+  defp trim_to_context_budget(messages) do
+    {kept, _tokens} =
+      messages
+      |> Enum.reverse()
+      |> Enum.reduce({[], 0}, fn message, {acc, tokens} ->
+        cost = message_token_cost(message)
+
+        if tokens + cost > @context_token_budget and acc != [] do
+          {acc, tokens}
+        else
+          {[message | acc], tokens + cost}
+        end
+      end)
+
+    kept
+  end
+
+  defp message_token_cost(message) do
+    input = message.input_tokens || 0
+    output = message.output_tokens || 0
+
+    if input + output > 0 do
+      input + output
+    else
+      content_chars = byte_size(message.content || "")
+      blocks_chars = Jason.encode!(message.content_blocks || []) |> byte_size()
+      div(content_chars + blocks_chars, 4) + 1
+    end
   end
 
   defp to_backend_message(%{role: :user} = message, _backend),

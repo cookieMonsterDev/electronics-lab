@@ -201,4 +201,32 @@ defmodule Equuleus.ChatTest do
       match?([%{id: _id}], defaults) and hd(defaults).id == expected.id
     end
   end
+
+  test "collect_citations/1 indexes search tool sources by [source:N] number" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama"})
+
+    {:ok, _tool} =
+      Chat.create_message(conversation.id, %{
+        role: :tool,
+        content_blocks: [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => "t1",
+            "name" => "search_knowledge_base",
+            "content" =>
+              Jason.encode!(%{
+                sources: [
+                  %{source: 1, title: "10-K", url: "https://example.com/a"},
+                  %{source: 2, title: "Note", url: nil}
+                ]
+              })
+          }
+        ]
+      })
+
+    assert %{
+             1 => %{title: "10-K", url: "https://example.com/a"},
+             2 => %{title: "Note", url: nil}
+           } = Chat.collect_citations(Chat.list_messages(conversation.id))
+  end
 end

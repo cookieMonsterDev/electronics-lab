@@ -64,6 +64,47 @@ defmodule Equuleus.Database do
   end
 
   @doc """
+  Human-readable explanation of a `validate_candidate/1` error atom/tuple,
+  for flash messages in Settings / onboarding.
+  """
+  @spec describe_error(term()) :: String.t()
+  def describe_error(:not_sqlite), do: "it isn't a SQLite database file"
+  def describe_error(:unreadable), do: "the file couldn't be read"
+  def describe_error(:integrity_check_failed), do: "it failed SQLite's integrity check"
+  def describe_error({:cannot_open, _reason}), do: "SQLite couldn't open it"
+
+  def describe_error({:missing_tables, tables}),
+    do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
+
+  def describe_error(other), do: inspect(other)
+
+  @doc """
+  Flash copy when `switch_to/1` / `create_new/1` persists the new path but
+  can't restart Persistence in-process — caller should ask the user to
+  relaunch the app.
+  """
+  @spec restart_failed_message(Path.t()) :: String.t()
+  def restart_failed_message(path) do
+    "Couldn't finish switching automatically. Please restart the app to load #{Path.basename(path)}."
+  end
+
+  @doc """
+  Validates `path` and either switches immediately (no pending migrations)
+  or returns `{:needs_migration, pending}` so the UI can confirm first.
+  """
+  @spec open(Path.t()) ::
+          :ok
+          | {:needs_migration, [integer()]}
+          | {:error, term()}
+  def open(path) do
+    case validate_candidate(path) do
+      {:ok, %{pending_migrations: []}} -> switch_to(path)
+      {:ok, %{pending_migrations: pending}} -> {:needs_migration, pending}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
   Validates a candidate database file without touching the running `Repo`.
   See the moduledoc for the full pipeline and return shape.
   """

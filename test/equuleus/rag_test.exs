@@ -470,6 +470,19 @@ defmodule Equuleus.RAGTest do
     assert {:ok, []} = RAG.search("GPUs", company_id: other_company.id)
   end
 
+  test "search/2 retries with a wider KNN pool when company filters under-fill", %{
+    company: company,
+    filing: filing
+  } do
+    html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+    {:ok, _} = RAG.ingest_filing(filing, html)
+
+    # Only one matching chunk exists, so limit: 3 under-fills after the first
+    # KNN pass and should trigger the adaptive widen path.
+    assert {:ok, results} = RAG.search("GPUs", company_id: company.id, limit: 3)
+    assert length(results) == 1
+  end
+
   test "ingest_material/2 stores a material document with no company scope" do
     {:ok, material} =
       Materials.create_material(%{kind: :book, title: "The Intelligent Investor"})

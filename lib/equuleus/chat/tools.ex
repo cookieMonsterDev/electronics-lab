@@ -204,8 +204,7 @@ defmodule Equuleus.Chat.Tools do
     with_company(ticker, fn company ->
       filings =
         company.id
-        |> Companies.list_filings()
-        |> Enum.take(5)
+        |> Companies.list_filings(limit: 5)
         |> Enum.map(&%{form: &1.form, filed: &1.filing_date, period: &1.report_date})
 
       {:ok,
@@ -288,10 +287,7 @@ defmodule Equuleus.Chat.Tools do
   defp get_filing_section(%{"ticker" => ticker, "form" => form, "section" => section}) do
     with {:ok, section_atom} <- fetch_section_atom(section) do
       with_company(ticker, fn company ->
-        company.id
-        |> Companies.list_filings()
-        |> Enum.find(&(&1.form == form))
-        |> case do
+        case Companies.get_latest_filing(company.id, form) do
           nil ->
             {:error, "No #{form} filing found for #{ticker}"}
 

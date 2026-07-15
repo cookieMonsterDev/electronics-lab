@@ -386,19 +386,12 @@ defmodule EquuleusWeb.SettingsLive do
   # Probe the new backend's embed dimension before switching — a mismatch
   # with `chunk_embeddings` would corrupt vector search.
   defp attempt_embed_backend_switch(backend, socket) do
-    case RAG.probe_embedding_dimension(backend) do
-      {:ok, dimension} ->
-        {:ok, module} = LLM.backend_module(backend)
-        model = Config.get(module, :embed_model)
+    case RAG.evaluate_embedding_switch(backend) do
+      {:ok, :no_conflict, %{model: model, dimension: dimension}} ->
+        {:noreply, commit_embed_backend_switch(backend, model, dimension, socket)}
 
-        case RAG.compare_embedding_dimension(dimension) do
-          :ok ->
-            {:noreply, commit_embed_backend_switch(backend, model, dimension, socket)}
-
-          {:needs_reembed, info} ->
-            pending = %{backend: backend, model: model, dimension: dimension, info: info}
-            {:noreply, assign(socket, pending_embed_switch: pending)}
-        end
+      {:ok, :needs_reembed, pending} ->
+        {:noreply, assign(socket, pending_embed_switch: pending)}
 
       {:error, reason} ->
         {:noreply,
@@ -452,7 +445,7 @@ defmodule EquuleusWeb.SettingsLive do
         {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
 
       {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, restart_failed_message(path))}
+        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Couldn't create the database: #{inspect(reason)}.")}
@@ -460,16 +453,23 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   defp do_open_database(path, socket) do
-    case Database.validate_candidate(path) do
-      {:ok, %{pending_migrations: []}} ->
-        {:noreply, commit_database_switch(socket, path)}
+    case Database.open(path) do
+      :ok ->
+        {:noreply, put_flash(socket, :info, "Switched to #{Path.basename(path)}.")}
 
-      {:ok, %{pending_migrations: pending}} ->
+      {:needs_migration, pending} ->
         {:noreply, assign(socket, pending_db_migration: %{path: path, count: length(pending)})}
+
+      {:error, {:restart_failed, _reason}} ->
+        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
 
       {:error, reason} ->
         {:noreply,
-         put_flash(socket, :error, "Can't open that database: #{describe_db_error(reason)}.")}
+         put_flash(
+           socket,
+           :error,
+           "Can't open that database: #{Database.describe_error(reason)}."
+         )}
     end
   end
 
@@ -479,66 +479,33 @@ defmodule EquuleusWeb.SettingsLive do
         put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
 
       {:error, {:restart_failed, _reason}} ->
-        put_flash(socket, :error, restart_failed_message(path))
+        put_flash(socket, :error, Database.restart_failed_message(path))
     end
   end
 
   # After a DB switch, offer re-embed if committed dimension conflicts with
   # the active embedding backend.
   defp check_embedding_conflict(socket) do
-    if RAG.chunk_count() > 0 and not is_nil(RAG.committed_embedding()) do
-      backend = LLM.embed_backend_name()
+    case RAG.check_database_embedding_conflict() do
+      :ok ->
+        socket
 
-      case RAG.probe_embedding_dimension(backend) do
-        {:ok, dimension} ->
-          case RAG.compare_embedding_dimension(dimension) do
-            :ok ->
-              socket
+      {:needs_reembed, pending} ->
+        assign(socket, pending_db_reembed: pending)
 
-            {:needs_reembed, info} ->
-              {:ok, module} = LLM.backend_module(backend)
-              model = Config.get(module, :embed_model)
-
-              assign(socket,
-                pending_db_reembed: %{
-                  backend: backend,
-                  model: model,
-                  dimension: dimension,
-                  info: info
-                }
-              )
-          end
-
-        {:error, reason} ->
-          put_flash(
-            socket,
-            :error,
-            "Switched database, but couldn't verify its embedding dimension (#{inspect(reason)}). " <>
-              "Vector search may be inconsistent until you re-embed."
-          )
-      end
-    else
-      socket
+      {:error, reason} ->
+        put_flash(
+          socket,
+          :error,
+          "Switched database, but couldn't verify its embedding dimension (#{inspect(reason)}). " <>
+            "Vector search may be inconsistent until you re-embed."
+        )
     end
   end
 
   defp dialog_error(socket, reason) do
     put_flash(socket, :error, "Couldn't open the file dialog: #{inspect(reason)}.")
   end
-
-  defp restart_failed_message(path) do
-    "Couldn't finish switching automatically. Please restart the app to load #{Path.basename(path)}."
-  end
-
-  defp describe_db_error(:not_sqlite), do: "it isn't a SQLite database file"
-  defp describe_db_error(:unreadable), do: "the file couldn't be read"
-  defp describe_db_error(:integrity_check_failed), do: "it failed SQLite's integrity check"
-  defp describe_db_error({:cannot_open, _reason}), do: "SQLite couldn't open it"
-
-  defp describe_db_error({:missing_tables, tables}),
-    do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
-
-  defp describe_db_error(other), do: inspect(other)
 
   defp set_pending_materials_dir(socket, path) do
     new_dir = Path.expand(String.trim(path))
@@ -564,20 +531,6 @@ defmodule EquuleusWeb.SettingsLive do
 
   defp save_provider_field(module, field, value) do
     Settings.put(Config.settings_key(module, field.key), String.trim(value))
-  end
-
-  defp presence(nil), do: nil
-  defp presence(""), do: nil
-  defp presence(value), do: String.trim(value)
-
-  defp error_summary(changeset) do
-    changeset
-    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
-    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
   end
 
   @impl true

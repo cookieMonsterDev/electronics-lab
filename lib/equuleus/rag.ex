@@ -445,6 +445,57 @@ defmodule Equuleus.RAG do
   end
 
   @doc """
+  Probes `backend`'s embedding dimension and decides whether switching is
+  immediate or needs a re-embed confirmation. Returns:
+
+    * `{:ok, :no_conflict, %{backend:, model:, dimension:}}`
+    * `{:ok, :needs_reembed, %{backend:, model:, dimension:, info:}}`
+    * `{:error, reason}` when the probe fails
+  """
+  @spec evaluate_embedding_switch(String.t()) ::
+          {:ok, :no_conflict, map()}
+          | {:ok, :needs_reembed, map()}
+          | {:error, term()}
+  def evaluate_embedding_switch(backend) when is_binary(backend) do
+    with {:ok, dimension} <- probe_embedding_dimension(backend),
+         {:ok, module} <- LLM.backend_module(backend) do
+      model = Config.get(module, :embed_model)
+      decision = %{backend: backend, model: model, dimension: dimension}
+
+      case compare_embedding_dimension(dimension) do
+        :ok ->
+          {:ok, :no_conflict, decision}
+
+        {:needs_reembed, info} ->
+          {:ok, :needs_reembed, Map.put(decision, :info, info)}
+      end
+    end
+  end
+
+  @doc """
+  After opening another database, checks whether the active embedding
+  backend conflicts with the DB's committed dimension. Used by Settings
+  to offer a re-embed prompt.
+  """
+  @spec check_database_embedding_conflict() ::
+          :ok
+          | {:needs_reembed, map()}
+          | {:error, term()}
+  def check_database_embedding_conflict do
+    if chunk_count() > 0 and not is_nil(committed_embedding()) do
+      backend = LLM.embed_backend_name()
+
+      case evaluate_embedding_switch(backend) do
+        {:ok, :no_conflict, _decision} -> :ok
+        {:ok, :needs_reembed, decision} -> {:needs_reembed, decision}
+        {:error, _reason} = error -> error
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc """
   Applies a new embedding backend/model/dimension: if `dimension` differs
   from what's currently committed, drops and recreates the
   `chunk_embeddings` vec0 table at the new width (raw DDL — the width is
@@ -636,17 +687,42 @@ defmodule Equuleus.RAG do
     * `:company_id` — restrict to one company's documents
     * `:source_type` — restrict to `:filing` | `:material` | `:chat_upload`
     * `:keyword` — additionally require this substring in the chunk text
+
+  When relational filters are set and the first pass under-fills `:limit`,
+  the candidate pool is widened once (up to `min(k * 5, 500)`) so a
+  scoped search across many companies still returns a full page of hits
+  when enough matching vectors exist.
   """
   def search(query_text, opts \\ []) do
     limit = Keyword.get(opts, :limit, 8)
-    k = Keyword.get(opts, :k, limit * 3)
+    default_k = limit * 3
+    k = Keyword.get(opts, :k, default_k)
+    explicit_k? = Keyword.has_key?(opts, :k)
 
     with {:ok, embeddings} <- LLM.embed([query_text], opts),
          {:ok, query_embedding} <- first_embedding(embeddings),
          {:ok, chunk_ids} <- knn_chunk_ids(query_embedding, k) do
-      {:ok, load_ranked_chunks(chunk_ids, limit, opts)}
+      results = load_ranked_chunks(chunk_ids, limit, opts)
+
+      if length(results) < limit and filtered_search?(opts) and not explicit_k? do
+        wider_k = min(k * 5, 500)
+
+        if wider_k > k do
+          case knn_chunk_ids(query_embedding, wider_k) do
+            {:ok, more_ids} -> {:ok, load_ranked_chunks(more_ids, limit, opts)}
+            {:error, _reason} = error -> error
+          end
+        else
+          {:ok, results}
+        end
+      else
+        {:ok, results}
+      end
     end
   end
+
+  defp filtered_search?(opts),
+    do: opts[:company_id] != nil or opts[:source_type] != nil or opts[:keyword] != nil
 
   defp knn_chunk_ids(_query_embedding, k) when k <= 0, do: {:ok, []}
 

@@ -423,7 +423,7 @@ defmodule EquuleusWeb.OnboardingLive do
         {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
 
       {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, restart_failed_message(path))}
+        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Couldn't create the database: #{inspect(reason)}.")}
@@ -431,16 +431,23 @@ defmodule EquuleusWeb.OnboardingLive do
   end
 
   defp do_open_database(path, socket) do
-    case Database.validate_candidate(path) do
-      {:ok, %{pending_migrations: []}} ->
-        {:noreply, commit_database_switch(socket, path)}
+    case Database.open(path) do
+      :ok ->
+        {:noreply, put_flash(socket, :info, "Switched to #{Path.basename(path)}.")}
 
-      {:ok, %{pending_migrations: pending}} ->
+      {:needs_migration, pending} ->
         {:noreply, assign(socket, pending_db_migration: %{path: path, count: length(pending)})}
+
+      {:error, {:restart_failed, _reason}} ->
+        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
 
       {:error, reason} ->
         {:noreply,
-         put_flash(socket, :error, "Can't open that database: #{describe_db_error(reason)}.")}
+         put_flash(
+           socket,
+           :error,
+           "Can't open that database: #{Database.describe_error(reason)}."
+         )}
     end
   end
 
@@ -450,27 +457,13 @@ defmodule EquuleusWeb.OnboardingLive do
         put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
 
       {:error, {:restart_failed, _reason}} ->
-        put_flash(socket, :error, restart_failed_message(path))
+        put_flash(socket, :error, Database.restart_failed_message(path))
     end
   end
 
   defp dialog_error(socket, reason) do
     put_flash(socket, :error, "Couldn't open the file dialog: #{inspect(reason)}.")
   end
-
-  defp restart_failed_message(path) do
-    "Couldn't finish switching automatically. Please restart the app to load #{Path.basename(path)}."
-  end
-
-  defp describe_db_error(:not_sqlite), do: "it isn't a SQLite database file"
-  defp describe_db_error(:unreadable), do: "the file couldn't be read"
-  defp describe_db_error(:integrity_check_failed), do: "it failed SQLite's integrity check"
-  defp describe_db_error({:cannot_open, _reason}), do: "SQLite couldn't open it"
-
-  defp describe_db_error({:missing_tables, tables}),
-    do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
-
-  defp describe_db_error(other), do: inspect(other)
 
   defp next_step(step) do
     idx = Enum.find_index(@steps, &(&1 == step))

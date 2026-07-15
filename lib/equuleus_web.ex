@@ -87,6 +87,7 @@ defmodule EquuleusWeb do
       # Core UI components
       import EquuleusWeb.CoreComponents
       import EquuleusWeb.ChatComponents
+      import EquuleusWeb.LiveHelpers, only: [error_summary: 1, presence: 1, sort_indicator: 3]
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

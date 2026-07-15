@@ -2,6 +2,7 @@ defmodule EquuleusWeb.MaterialLive do
   use EquuleusWeb, :live_view
 
   alias Equuleus.Materials
+  alias Equuleus.Materials.Labels
   alias Equuleus.RAG
   alias Equuleus.Workers.MaterialIngest
 
@@ -102,16 +103,8 @@ defmodule EquuleusWeb.MaterialLive do
 
   defp processing?(material), do: material.status == :processing
 
-  defp material_status_tone(:pending), do: :ghost
-  defp material_status_tone(:processing), do: :info
-  defp material_status_tone(:ready), do: :success
-  defp material_status_tone(:error), do: :error
-  defp material_status_tone(_), do: :ghost
-
-  defp kind_label(:book), do: "Book"
-  defp kind_label(:article), do: "Article"
-  defp kind_label(:note), do: "Note"
-  defp kind_label(:url), do: "URL"
+  defp material_status_tone(status), do: Labels.status_tone(status)
+  defp kind_label(kind), do: Labels.kind_label(kind)
 
   @impl true
   def render(assigns) do
