@@ -171,6 +171,28 @@ defmodule EquuleusWeb.CompaniesLiveTest do
     assert has_element?(view, "#company-#{apple.id}-sync", "queued")
   end
 
+  test "Update data does not insert active rows into an archived-only filter", %{conn: conn} do
+    active = create_company!(%{})
+
+    archived =
+      create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+      |> then(fn c ->
+        {:ok, c} = Companies.archive_company(c)
+        c
+      end)
+
+    {:ok, view, _html} = live(conn, ~p"/companies?status=archived")
+
+    assert has_element?(view, "#companies-#{archived.id}")
+    refute has_element?(view, "#companies-#{active.id}")
+
+    view |> element("#update-data-button") |> render_click()
+
+    assert_enqueued(worker: Equuleus.Workers.CompanySync, args: %{"company_id" => active.id})
+    refute has_element?(view, "#companies-#{active.id}")
+    assert has_element?(view, "#companies-#{archived.id}")
+  end
+
   test "live-updates a row sync badge when the worker broadcasts progress", %{conn: conn} do
     company = create_company!(%{})
 

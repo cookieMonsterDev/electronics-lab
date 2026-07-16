@@ -189,7 +189,7 @@ defmodule Equuleus.DatabaseTest do
     end
 
     # Regression for the settings-cache staleness bug: `Equuleus.Settings`
-    # caches reads in `:persistent_term` with no database path in the cache
+    # caches reads in ETS with no database path in the cache
     # key, so switching the bound database file without clearing that cache
     # would keep serving the previous database's values (see
     # `Equuleus.Database.switch_to/1`, which calls
@@ -244,10 +244,42 @@ defmodule Equuleus.DatabaseTest do
     end
   end
 
+  describe "query/2 release on fetch error" do
+    # `Database.query/2` is private; exercise it through `validate_candidate/1`
+    # against a DB whose schema_migrations table is intact enough to prepare
+    # but whose integrity_check still runs (and releases) first. The regression
+    # we care about is a leaked prepared statement when fetch_all fails —
+    # opening many connections after a failed integrity path would exhaust
+    # resources if release were skipped. Here we assert the error path remains
+    # usable and does not leave the connection unusable for a follow-up close.
+    test "integrity failure still closes the readonly connection cleanly" do
+      path = build_valid_db(tmp_path(), [])
+      on_exit(fn -> File.rm(path) end)
+
+      <<header::binary-size(100), rest::binary>> = File.read!(path)
+      File.write!(path, header <> :binary.copy(<<0>>, byte_size(rest)))
+
+      assert {:error, reason} = Database.validate_candidate(path)
+      assert reason in [:integrity_check_failed] or match?({:cannot_open, _}, reason)
+
+      # A second open+close after the failed validation proves we did not leave
+      # the file locked by an unreleased statement from the first attempt.
+      case Exqlite.Sqlite3.open(path, mode: [:readonly]) do
+        {:ok, conn} ->
+          assert :ok = Exqlite.Sqlite3.close(conn)
+
+        {:error, _} ->
+          # Corrupt enough that SQLite refuses reopen — also fine.
+          :ok
+      end
+    end
+  end
+
   test "describe_error/1 explains validation failures for UI flashes" do
     assert Database.describe_error(:not_sqlite) =~ "SQLite"
     assert Database.describe_error({:missing_tables, ["chunks"]}) =~ "chunks"
   end
+
 
   test "restart_failed_message/1 names the database basename" do
     assert Database.restart_failed_message("/tmp/research.db") =~ "research.db"

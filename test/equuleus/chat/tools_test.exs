@@ -138,6 +138,9 @@ defmodule Equuleus.Chat.ToolsTest do
        %{
          company: company
        } do
+    {:ok, amd} =
+      Companies.create_company(%{cik: "0000002488", name: "Advanced Micro Devices", ticker: "AMD"})
+
     Financials.sync_facts(company.id, %{
       "facts" => %{
         "us-gaap" => %{
@@ -160,18 +163,46 @@ defmodule Equuleus.Chat.ToolsTest do
       }
     })
 
-    assert {:ok, %{comparison: [nvda, amd]}} =
+    Financials.sync_facts(amd.id, %{
+      "facts" => %{
+        "us-gaap" => %{
+          "Revenues" => %{
+            "units" => %{
+              "USD" => [
+                %{
+                  "end" => "2025-12-28",
+                  "val" => 25_785_000_000,
+                  "accn" => "acc2",
+                  "fy" => 2025,
+                  "fp" => "FY",
+                  "form" => "10-K",
+                  "filed" => "2026-02-01"
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+
+    assert {:ok, %{comparison: [nvda, amd_row, nope]}} =
              Tools.execute("compare_companies", %{
-               "tickers" => ["NVDA", "AMD"],
+               "tickers" => ["NVDA", "AMD", "NOPE"],
                "tag" => "Revenues"
              })
 
     assert nvda.ticker == "NVDA"
+    assert nvda.name == "NVIDIA Corp"
     assert [%{value: _}] = nvda.facts
 
-    assert amd.ticker == "AMD"
-    assert amd.error =~ "AMD"
+    assert amd_row.ticker == "AMD"
+    assert amd_row.name == "Advanced Micro Devices"
+    assert [%{value: _}] = amd_row.facts
+
+    assert nope.ticker == "NOPE"
+    assert nope.error =~ "NOPE"
   end
+
 
   test "execute/2 get_filing_section fetches a named section's full text", %{company: company} do
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->

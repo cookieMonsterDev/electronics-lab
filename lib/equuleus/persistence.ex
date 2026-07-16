@@ -1,11 +1,13 @@
 defmodule Equuleus.Persistence do
   @moduledoc """
   Supervises database-backed parts of Equuleus as one restartable subtree:
-  `Equuleus.Repo`, migrator, `Oban`, and `Equuleus.Companies.TickerCache`.
+  `Equuleus.Repo`, migrator, `Oban`, `Equuleus.Companies.TickerCache`, and
+  `Equuleus.Settings.Cache`.
 
   Grouped so a database switch can restart this subtree (after writing the
   new path to the bootstrap file) without restarting the desktop window or
-  Phoenix endpoint.
+  Phoenix endpoint. Restarting this subtree also drops the settings ETS
+  cache (its owner lives here).
   """
 
   use Supervisor
@@ -21,7 +23,8 @@ defmodule Equuleus.Persistence do
       {Ecto.Migrator,
        repos: Application.fetch_env!(:equuleus, :ecto_repos), skip: skip_migrations?()},
       {Oban, Application.fetch_env!(:equuleus, Oban)},
-      Equuleus.Companies.TickerCache
+      Equuleus.Companies.TickerCache,
+      Equuleus.Settings.Cache
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

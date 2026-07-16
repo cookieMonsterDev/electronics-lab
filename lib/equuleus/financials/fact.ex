@@ -9,10 +9,12 @@ defmodule Equuleus.Financials.Fact do
     field :start_date, :date
     field :end_date, :date
     field :fiscal_year, :integer
-    field :fiscal_period, :string
+    # Empty string (not NULL) so the unique index can dedupe — SQLite treats
+    # each NULL as distinct in UNIQUE indexes.
+    field :fiscal_period, :string, default: ""
     field :form, :string
     field :filed_date, :date
-    field :accession_number, :string
+    field :accession_number, :string, default: ""
     field :frame, :string
 
     belongs_to :company, Equuleus.Companies.Company

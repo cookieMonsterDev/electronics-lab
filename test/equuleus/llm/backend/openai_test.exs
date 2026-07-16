@@ -100,6 +100,20 @@ defmodule Equuleus.LLM.Backend.OpenAITest do
              OpenAI.chat([%{role: "user", content: "hi"}], api_key: nil)
   end
 
+  test "chat/2 returns unexpected_response for an unrecognized 200 body" do
+    Req.Test.stub(OpenAI, fn conn ->
+      Req.Test.json(conn, %{"unexpected" => true})
+    end)
+
+    assert {:error, {:unexpected_response, %{"unexpected" => true}}} =
+             OpenAI.chat([%{role: "user", content: "hi"}])
+  end
+
+  test "chat/2 returns missing_config when no chat model is configured" do
+    assert {:error, :missing_config} =
+             OpenAI.chat([%{role: "user", content: "hi"}], model: nil)
+  end
+
   test "chat/2 reports a decode error instead of crashing on malformed tool call arguments" do
     Req.Test.stub(OpenAI, fn conn ->
       Req.Test.json(conn, %{

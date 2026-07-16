@@ -199,10 +199,16 @@ defmodule Equuleus.Database do
   end
 
   defp query(conn, sql) do
-    with {:ok, stmt} <- Exqlite.Sqlite3.prepare(conn, sql),
-         {:ok, rows} <- Exqlite.Sqlite3.fetch_all(conn, stmt) do
-      Exqlite.Sqlite3.release(conn, stmt)
-      {:ok, rows}
+    case Exqlite.Sqlite3.prepare(conn, sql) do
+      {:ok, stmt} ->
+        try do
+          Exqlite.Sqlite3.fetch_all(conn, stmt)
+        after
+          Exqlite.Sqlite3.release(conn, stmt)
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

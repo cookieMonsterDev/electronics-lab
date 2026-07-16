@@ -126,4 +126,32 @@ defmodule Equuleus.Workers.CompanySyncTest do
     assert updated.sync_state == "error"
     assert updated.sync_error != nil
   end
+
+  test "perform/1 returns {:error, :unknown_source} without raising for a bad source", %{
+    company: company
+  } do
+    {:ok, company} =
+      company
+      |> Ecto.Changeset.change(%{source: "not-a-real-source"})
+      |> Equuleus.Repo.update()
+
+    assert {:error, :unknown_source} =
+             perform_job(CompanySync, %{"company_id" => company.id})
+
+    updated = Companies.get_company!(company.id)
+    assert updated.sync_state == "error"
+  end
+
+  test "perform/1 resets sync_state to error when a phase raises", %{company: company} do
+    Req.Test.stub(Equuleus.Edgar, fn _conn ->
+      raise "forced sync failure"
+    end)
+
+    assert {:error, {:exception, %RuntimeError{message: "forced sync failure"}}} =
+             perform_job(CompanySync, %{"company_id" => company.id})
+
+    updated = Companies.get_company!(company.id)
+    assert updated.sync_state == "error"
+    assert updated.sync_error =~ "forced sync failure"
+  end
 end

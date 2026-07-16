@@ -152,12 +152,27 @@ defmodule Equuleus.Companies do
     insert_filing_rows(rows)
   end
 
+  # Refresh mutable filing fields on re-sync; leave `processed_at` alone so
+  # an already-ingested filing is not re-queued for RAG solely because SEC
+  # corrected metadata. `accession_number` is the conflict key (NOT NULL).
+  @filing_replace_fields [
+    :company_id,
+    :form,
+    :filing_date,
+    :report_date,
+    :primary_document,
+    :primary_doc_url,
+    :size,
+    :is_xbrl,
+    :updated_at
+  ]
+
   defp insert_filing_rows(rows) do
     EctoHelpers.insert_in_batches(
       rows,
       fn batch ->
         Repo.insert_all(Filing, batch,
-          on_conflict: :nothing,
+          on_conflict: {:replace, @filing_replace_fields},
           conflict_target: [:accession_number]
         )
       end,
@@ -236,8 +251,9 @@ defmodule Equuleus.Companies do
 
   @doc """
   Enqueues one `CompanySync` job per company via `Oban.insert_all/1` and
-  marks each `"queued"`. Empty lists are a no-op. Callers typically pass
-  only active companies (e.g. the current list view without archived).
+  marks each `"queued"` in a single `update_all`. Empty lists are a no-op.
+  Callers typically pass only active companies (e.g. the current list view
+  without archived).
   """
   def enqueue_sync_all(companies) when is_list(companies) do
     case companies do
@@ -245,13 +261,14 @@ defmodule Equuleus.Companies do
         :ok
 
       companies ->
+        ids = Enum.map(companies, & &1.id)
+
         companies
         |> Enum.map(&Equuleus.Workers.CompanySync.new(%{"company_id" => &1.id}))
         |> Oban.insert_all()
 
-        Enum.each(companies, fn company ->
-          {:ok, _} = update_sync_state(company, "queued")
-        end)
+        from(c in Company, where: c.id in ^ids)
+        |> Repo.update_all(set: [sync_state: "queued"])
 
         :ok
     end
@@ -262,6 +279,11 @@ defmodule Equuleus.Companies do
 
   def subscribe_to_sync(company_id), do: Phoenix.PubSub.subscribe(@pubsub, sync_topic(company_id))
 
+  @doc "Undoes `subscribe_to_sync/1` for `company_id`."
+  def unsubscribe_from_sync(company_id),
+    do: Phoenix.PubSub.unsubscribe(@pubsub, sync_topic(company_id))
+
   def broadcast_sync(company_id, message),
     do: Phoenix.PubSub.broadcast(@pubsub, sync_topic(company_id), message)
 end
+

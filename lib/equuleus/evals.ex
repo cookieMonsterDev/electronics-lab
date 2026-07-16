@@ -105,7 +105,7 @@ defmodule Equuleus.Evals do
   defp run_case(eval_case, conversation) do
     with {:ok, _user_message} <-
            Chat.create_message(conversation.id, %{role: :user, content: eval_case.question}),
-         {:ok, ref} <- Agent.run(conversation, self()),
+         {:ok, ref, _task_pid} <- Agent.run(conversation, self()),
          :ok <- await_agent(ref) do
       answer = final_answer(conversation.id) || ""
       used_tools = used_tools(conversation.id)

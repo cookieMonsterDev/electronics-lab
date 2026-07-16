@@ -59,16 +59,22 @@ defmodule Equuleus.Chat.Agent do
   buy or sell — say so if asked to make one.
   """
 
-  @doc "Starts the agent loop for `conversation` in a supervised task, returning `{:ok, ref}` immediately."
+  @doc """
+  Starts the agent loop for `conversation` in a supervised task, returning
+  `{:ok, ref, task_pid}` immediately. Callers (e.g. ChatLive) should store
+  `task_pid` and cancel via `Task.Supervisor.terminate_child/2` on navigate
+  away, LiveView `terminate/2`, or a "stop generating" action.
+  """
+  @spec run(map(), pid()) :: {:ok, reference(), pid()}
   def run(conversation, pid) do
     ref = make_ref()
 
-    {:ok, _task_pid} =
+    {:ok, task_pid} =
       Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
         run_loop(conversation, ref, pid)
       end)
 
-    {:ok, ref}
+    {:ok, ref, task_pid}
   end
 
   # `Task.Supervisor.start_child/2` is deliberately unlinked from the
@@ -96,8 +102,10 @@ defmodule Equuleus.Chat.Agent do
       opts = [model: conversation.model, system: system_prompt(conversation)]
 
       case LLM.stream_chat(conversation.backend, messages, tools, opts, self()) do
-        {:ok, stream_ref, task_pid} ->
-          case await_stream(stream_ref, task_pid, ref, iteration, pid) do
+        {:ok, stream_ref, stream_pid} ->
+          case with_stream_cleanup(stream_pid, fn ->
+                 await_stream(stream_ref, stream_pid, ref, iteration, pid)
+               end) do
             {:ok, response} -> handle_turn(conversation, response, ref, pid, iteration)
             {:error, reason} -> send(pid, {:agent_error, ref, reason})
           end
@@ -112,6 +120,34 @@ defmodule Equuleus.Chat.Agent do
 
   defp loop(_conversation, ref, pid, _iteration) do
     send(pid, {:agent_error, ref, :max_iterations_reached})
+  end
+
+  # A reaper monitors this agent task and kills `stream_pid` if we are
+  # brutally killed (Task.Supervisor children use `:brutal_kill`, so
+  # `try/after` would not run). On a normal return we kill the reaper and
+  # terminate any still-alive stream child ourselves.
+  defp with_stream_cleanup(stream_pid, fun) when is_pid(stream_pid) and is_function(fun, 0) do
+    agent_pid = self()
+
+    reaper =
+      spawn(fn ->
+        ref = Process.monitor(agent_pid)
+
+        receive do
+          {:DOWN, ^ref, :process, ^agent_pid, _reason} ->
+            _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, stream_pid)
+        end
+      end)
+
+    try do
+      fun.()
+    after
+      Process.exit(reaper, :kill)
+
+      if Process.alive?(stream_pid) do
+        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, stream_pid)
+      end
+    end
   end
 
   defp await_stream(stream_ref, task_pid, ref, iteration, pid) do
@@ -130,8 +166,9 @@ defmodule Equuleus.Chat.Agent do
         # The backend's own task is still running the HTTP request (or
         # stuck waiting on one) — abandoning it here without cancelling
         # would leak it and let it keep sending stream messages nobody's
-        # listening for anymore.
-        Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, task_pid)
+        # listening for anymore. `with_stream_cleanup/2`'s `after` also
+        # terminates, but killing here fails fast so we don't wait on it.
+        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, task_pid)
         {:error, :timeout}
     end
   end
@@ -254,22 +291,48 @@ defmodule Equuleus.Chat.Agent do
     |> Enum.map(&to_backend_message(&1, conversation.backend))
   end
 
+  # Trim oldest units first until under budget. An assistant `tool_use`
+  # turn and all of its following `:tool` results are one unit so we never
+  # keep an orphaned `tool_result` after dropping its `tool_use`.
   defp trim_to_context_budget(messages) do
-    {kept, _tokens} =
+    {kept_units, _tokens} =
       messages
+      |> group_into_trim_units()
       |> Enum.reverse()
-      |> Enum.reduce({[], 0}, fn message, {acc, tokens} ->
-        cost = message_token_cost(message)
+      |> Enum.reduce({[], 0}, fn unit, {acc, tokens} ->
+        cost = Enum.reduce(unit, 0, fn message, sum -> sum + message_token_cost(message) end)
 
         if tokens + cost > @context_token_budget and acc != [] do
           {acc, tokens}
         else
-          {[message | acc], tokens + cost}
+          {[unit | acc], tokens + cost}
         end
       end)
 
-    kept
+    Enum.flat_map(kept_units, & &1)
   end
+
+  defp group_into_trim_units([]), do: []
+
+  # Orphaned tool results at the head (no preceding tool_use) must not be
+  # sent to providers — drop them rather than emitting a broken pair.
+  defp group_into_trim_units([%{role: :tool} | rest]), do: group_into_trim_units(rest)
+
+  defp group_into_trim_units([%{role: :assistant, content_blocks: blocks} = assistant | rest])
+       when is_list(blocks) and blocks != [] do
+    if Enum.any?(blocks, &tool_use_block?/1) do
+      {tools, rest} = Enum.split_while(rest, &(&1.role == :tool))
+      [[assistant | tools] | group_into_trim_units(rest)]
+    else
+      [[assistant] | group_into_trim_units(rest)]
+    end
+  end
+
+  defp group_into_trim_units([message | rest]), do: [[message] | group_into_trim_units(rest)]
+
+  defp tool_use_block?(%{"type" => "tool_use"}), do: true
+  defp tool_use_block?(%{type: "tool_use"}), do: true
+  defp tool_use_block?(_), do: false
 
   defp message_token_cost(message) do
     input = message.input_tokens || 0

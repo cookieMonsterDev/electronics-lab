@@ -1,11 +1,10 @@
 defmodule EquuleusWeb.SettingsLiveTest do
-  # `Equuleus.Settings`' `:persistent_term` cache is genuinely global to the
-  # BEAM (see `Equuleus.Settings`'s moduledoc and `Equuleus.SettingsTest`) —
-  # tests here that persist a real backend/module setting restore the
-  # pre-test effective value via `on_exit` so they don't leak into other
-  # test files. SQLite's Sandbox also doesn't isolate concurrent
-  # transactions the way Postgres does, so this runs serialized like the
-  # other ConnCase LiveView tests.
+  # `Equuleus.Settings`' ETS cache is process-global (see its moduledoc and
+  # `Equuleus.SettingsTest`) — tests here that persist a real backend/module
+  # setting restore the pre-test effective value via `on_exit` so they don't
+  # leak into other test files. SQLite's Sandbox also doesn't isolate
+  # concurrent transactions the way Postgres does, so this runs serialized
+  # like the other ConnCase LiveView tests.
   use EquuleusWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -180,7 +179,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
         "field" => %{
           "api_key" => "sk-new-test-key",
           "base_url" => "https://api.anthropic.com",
-          "default_model" => "claude-opus-4-8",
+          "chat_model" => "claude-opus-4-8",
           "max_tokens" => "16000"
         }
       })
@@ -205,7 +204,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
         "field" => %{
           "api_key" => "",
           "base_url" => "https://api.anthropic.com",
-          "default_model" => "claude-opus-4-8",
+          "chat_model" => "claude-opus-4-8",
           "max_tokens" => "16000"
         }
       })
@@ -520,12 +519,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
   end
 
   defp clear_materials_cache do
-    for key <- [
-          Config.settings_key(Materials, :materials_dir),
-          Config.settings_key(Materials, :legacy_dirs)
-        ] do
-      :persistent_term.erase({Equuleus.Settings, Equuleus.Settings.Setting, key})
-    end
+    Settings.clear_cache()
   end
 
   describe "Prompts section" do

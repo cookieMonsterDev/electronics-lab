@@ -10,9 +10,14 @@ defmodule Equuleus.Chat.Tools do
   meant to win over `search_knowledge_base` for anything numeric.
   """
 
+  import Ecto.Query, warn: false
+
   alias Equuleus.Companies
+  alias Equuleus.Companies.Company
   alias Equuleus.Financials
+  alias Equuleus.Financials.Fact
   alias Equuleus.RAG
+  alias Equuleus.Repo
 
   @tools [
     %{
@@ -251,30 +256,61 @@ defmodule Equuleus.Chat.Tools do
   end
 
   defp compare_companies(%{"tickers" => tickers, "tag" => tag}) do
+    companies_by_ticker = load_companies_by_ticker(Enum.uniq(tickers))
+
+    facts_by_company_id =
+      companies_by_ticker
+      |> Map.values()
+      |> Enum.map(& &1.id)
+      |> load_facts_by_company_ids(tag)
+
     comparison =
       Enum.map(tickers, fn ticker ->
-        case Companies.get_by_ticker(ticker) do
+        case Map.get(companies_by_ticker, ticker) do
           nil ->
             %{ticker: ticker, error: "No tracked company with ticker #{ticker}"}
 
           company ->
             facts =
-              Enum.map(Financials.list_facts(company.id, tag: tag), fn f ->
-                %{
-                  value: f.value,
-                  unit: f.unit,
-                  fiscal_period: f.fiscal_period,
-                  fiscal_year: f.fiscal_year,
-                  form: f.form,
-                  filed_date: f.filed_date
-                }
-              end)
+              facts_by_company_id
+              |> Map.get(company.id, [])
+              |> Enum.map(&format_comparison_fact/1)
 
             %{ticker: ticker, name: company.name, tag: tag, facts: facts}
         end
       end)
 
     {:ok, %{comparison: comparison}}
+  end
+
+  defp load_companies_by_ticker([]), do: %{}
+
+  defp load_companies_by_ticker(tickers) do
+    from(c in Company, where: c.ticker in ^tickers)
+    |> Repo.all()
+    |> Map.new(&{&1.ticker, &1})
+  end
+
+  defp load_facts_by_company_ids([], _tag), do: %{}
+
+  defp load_facts_by_company_ids(company_ids, tag) do
+    from(f in Fact,
+      where: f.company_id in ^company_ids and f.tag == ^tag,
+      order_by: [desc: f.end_date]
+    )
+    |> Repo.all()
+    |> Enum.group_by(& &1.company_id)
+  end
+
+  defp format_comparison_fact(f) do
+    %{
+      value: f.value,
+      unit: f.unit,
+      fiscal_period: f.fiscal_period,
+      fiscal_year: f.fiscal_year,
+      form: f.form,
+      filed_date: f.filed_date
+    }
   end
 
   @filing_sections %{

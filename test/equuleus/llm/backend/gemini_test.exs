@@ -134,6 +134,11 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
              Gemini.chat([%{role: "user", parts: [%{text: "hi"}]}], api_key: nil)
   end
 
+  test "chat/2 returns missing_config when no chat model is configured" do
+    assert {:error, :missing_config} =
+             Gemini.chat([%{role: "user", parts: [%{text: "hi"}]}], model: nil)
+  end
+
   test "embed/2 returns one vector per input in order" do
     Req.Test.stub(Gemini, fn conn ->
       assert conn.request_path == "/v1beta/models/gemini-embedding-001:batchEmbedContents"

@@ -158,6 +158,19 @@ defmodule Equuleus.ChatTest do
       assert "can't be blank" in errors.content
     end
 
+    test "create_prompt_preset/1 with is_default true returns a changeset error when one already exists" do
+      assert Chat.default_prompt_preset()
+
+      assert {:error, changeset} =
+               Chat.create_prompt_preset(%{
+                 name: "Second default",
+                 content: "x",
+                 is_default: true
+               })
+
+      assert "has already been taken" in errors_on(changeset).is_default
+    end
+
     test "list_prompt_presets/0 orders alphabetically by name" do
       {:ok, _zebra} = Chat.create_prompt_preset(%{name: "Zebra", content: "z"})
       {:ok, _apple} = Chat.create_prompt_preset(%{name: "Apple", content: "a"})

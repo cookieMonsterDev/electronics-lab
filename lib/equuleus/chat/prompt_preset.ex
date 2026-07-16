@@ -24,5 +24,11 @@ defmodule Equuleus.Chat.PromptPreset do
     prompt_preset
     |> cast(attrs, [:name, :description, :content, :is_default])
     |> validate_required([:name, :content])
+    # Partial unique index `prompt_presets_only_one_default` (where is_default).
+    # SQLite reports unique violations as `table.column` → ecto_sqlite3 hacks
+    # that to `prompt_presets_is_default_index`; keep both names so either
+    # surface as a changeset error instead of a raw ConstraintError.
+    |> unique_constraint(:is_default, name: :prompt_presets_only_one_default)
+    |> unique_constraint(:is_default, name: :prompt_presets_is_default_index)
   end
 end

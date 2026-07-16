@@ -95,4 +95,51 @@ defmodule Equuleus.ScraperTest do
     assert byte_size(body) < 10_000
     assert body =~ "truncated"
   end
+
+  test "fetch_article/2 rejects bodies larger than :max_bytes" do
+    huge_body = String.duplicate("x", 1_000)
+
+    Req.Test.stub(Scraper, fn conn ->
+      if String.ends_with?(conn.request_path, "robots.txt") do
+        Plug.Conn.send_resp(conn, 404, "not found")
+      else
+        conn
+        |> Plug.Conn.put_resp_content_type("text/html")
+        |> Plug.Conn.send_resp(200, huge_body)
+      end
+    end)
+
+    assert {:error, {:body_too_large, 1000}} =
+             Scraper.fetch_article("https://example.com/article", max_bytes: 100)
+  end
+
+  test "fetch_article/2 matches robots.txt disallow paths case-insensitively" do
+    Req.Test.stub(Scraper, fn conn ->
+      if String.ends_with?(conn.request_path, "robots.txt") do
+        Plug.Conn.send_resp(conn, 200, "User-agent: *\nDisallow: /Private\n")
+      else
+        conn
+        |> Plug.Conn.put_resp_content_type("text/html")
+        |> Plug.Conn.send_resp(200, article_html())
+      end
+    end)
+
+    assert {:error, :disallowed_by_robots_txt} =
+             Scraper.fetch_article("https://example.com/private/secret")
+  end
+
+  test "fetch_article/2 does not raise on quirky HTML (keeps {:ok,_}|{:error,_} contract)" do
+    Req.Test.stub(Scraper, fn conn ->
+      if String.ends_with?(conn.request_path, "robots.txt") do
+        Plug.Conn.send_resp(conn, 404, "not found")
+      else
+        conn
+        |> Plug.Conn.put_resp_content_type("text/html")
+        |> Plug.Conn.send_resp(200, "<<<not really html&&&")
+      end
+    end)
+
+    assert {:ok, text} = Scraper.fetch_article("https://example.com/quirky")
+    assert is_binary(text)
+  end
 end

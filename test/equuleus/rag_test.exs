@@ -613,6 +613,26 @@ defmodule Equuleus.RAGTest do
     assert chunk.text =~ "Attached file contents."
   end
 
+  test "identical text ingested as material and chat upload stays as two documents" do
+    text = "Shared notes about margin of safety."
+
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "Shared notes"})
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "see attached"})
+
+    assert {:ok, {material_document, :inserted}} = RAG.ingest_material(material, text)
+
+    assert {:ok, {chat_document, :inserted}} =
+             RAG.ingest_chat_upload(message, "notes.txt", text)
+
+    assert material_document.id != chat_document.id
+    assert material_document.source_type == :material
+    assert material_document.source_id == material.id
+    assert chat_document.source_type == :chat_upload
+    assert chat_document.source_id == message.id
+    assert material_document.content_hash == chat_document.content_hash
+  end
+
   test "filing_section/2 returns a section's full text across all its chunks", %{filing: filing} do
     html = """
     <html><body>

@@ -1,10 +1,10 @@
 defmodule Equuleus.Materials.TextExtractor do
   @moduledoc """
   Extracts plain text from an uploaded material file, dispatching on
-  extension. `.txt`/`.md` are read as-is; `.epub` is unzipped in memory
-  (Erlang's built-in `:zip`, no extra dependency) and its XHTML content
-  pages are concatenated via Floki; `.pdf` shells out to `pdftotext`
-  (poppler — not a hex dependency, must be installed separately).
+  extension. `.txt`/`.md` are read as-is; `.epub` is unzipped to a temp
+  directory (Erlang's built-in `:zip`, no extra dependency) and its XHTML
+  content pages are processed one at a time via Floki; `.pdf` shells out to
+  `pdftotext` (poppler — not a hex dependency, must be installed separately).
   """
 
   @doc "Extracts text from `file_path`, dispatching on its extension. Returns `{:ok, text} | {:error, reason}`."
@@ -60,23 +60,49 @@ defmodule Equuleus.Materials.TextExtractor do
       end
   end
 
+  # Unzip to a temp dir and read HTML entries one at a time so a large EPUB
+  # never materializes every entry as binaries in the BEAM heap at once
+  # (`:zip.unzip(..., [:memory])` + `map_join`).
   defp extract_epub(file_path) do
-    case :zip.unzip(String.to_charlist(file_path), [:memory]) do
-      {:ok, entries} ->
-        {:ok,
-         entries
-         |> Enum.filter(&html_entry?/1)
-         |> Enum.sort_by(fn {name, _content} -> name end)
-         |> Enum.map_join("\n\n", fn {_name, content} ->
-           content |> Floki.parse_document!() |> Floki.text(sep: "\n")
-         end)}
+    tmp_dir =
+      Path.join(
+        System.tmp_dir!(),
+        "equuleus-epub-#{System.unique_integer([:positive])}"
+      )
 
-      {:error, reason} ->
-        {:error, "Couldn't read EPUB: #{inspect(reason)}"}
+    File.mkdir_p!(tmp_dir)
+
+    try do
+      case :zip.unzip(String.to_charlist(file_path), cwd: String.to_charlist(tmp_dir)) do
+        {:ok, entries} ->
+          {:ok,
+           entries
+           |> Enum.map(&List.to_string/1)
+           |> Enum.filter(&html_path?/1)
+           |> Enum.sort()
+           |> Enum.map_join("\n\n", &extract_html_file(tmp_dir, &1))}
+
+        {:error, reason} ->
+          {:error, "Couldn't read EPUB: #{inspect(reason)}"}
+      end
+    after
+      File.rm_rf(tmp_dir)
     end
   end
 
-  defp html_entry?({name, _content}) do
-    name |> to_string() |> String.downcase() |> String.ends_with?([".xhtml", ".html", ".htm"])
+  defp html_path?(path) do
+    path |> String.downcase() |> String.ends_with?([".xhtml", ".html", ".htm"])
+  end
+
+  # `:zip.unzip/2` with `cwd:` may return absolute or cwd-relative paths
+  # depending on OTP — normalize before reading.
+  defp extract_html_file(tmp_dir, path) do
+    absolute =
+      if Path.type(path) == :absolute, do: path, else: Path.join(tmp_dir, path)
+
+    absolute
+    |> File.read!()
+    |> Floki.parse_document!()
+    |> Floki.text(sep: "\n")
   end
 end

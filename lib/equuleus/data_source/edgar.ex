@@ -6,6 +6,7 @@ defmodule Equuleus.DataSource.Edgar do
   """
   @behaviour Equuleus.DataSource
 
+  alias Equuleus.Companies.TickerCache
   alias Equuleus.EctoHelpers
   alias Equuleus.Edgar
   alias Equuleus.Financials
@@ -21,27 +22,9 @@ defmodule Equuleus.DataSource.Edgar do
 
   @impl true
   def lookup_identifier(query) when is_binary(query) do
-    case Edgar.company_tickers() do
-      {:ok, raw} ->
-        downcased = String.downcase(query)
-
-        results =
-          raw
-          |> Map.values()
-          |> Enum.map(&ticker_entry/1)
-          |> Enum.filter(fn %{ticker: ticker, name: name} ->
-            String.contains?(String.downcase(ticker), downcased) or
-              String.contains?(String.downcase(name), downcased)
-          end)
-          |> Enum.sort_by(& &1.ticker)
-          |> Enum.take(10)
-
-        {:ok, results}
-
-      error ->
-        error
-    end
+    {:ok, TickerCache.search(query)}
   end
+
 
   @impl true
   def fetch_profile(cik) do
@@ -140,18 +123,6 @@ defmodule Equuleus.DataSource.Edgar do
   end
 
   def normalize_financials(_payload), do: []
-
-  defp ticker_entry(%{"cik_str" => cik, "ticker" => ticker, "title" => name}) do
-    %{cik: Edgar.pad_cik(cik), ticker: ticker, name: name}
-  end
-
-  defp ticker_entry(other) when is_map(other) do
-    %{
-      cik: Edgar.pad_cik(other["cik_str"] || other[:cik_str] || ""),
-      ticker: to_string(other["ticker"] || other[:ticker] || ""),
-      name: to_string(other["title"] || other[:title] || "")
-    }
-  end
 
   defp truthy?(1), do: true
   defp truthy?(true), do: true

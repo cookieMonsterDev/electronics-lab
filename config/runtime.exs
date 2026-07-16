@@ -103,7 +103,7 @@ config :equuleus, Equuleus.LLM.Backend.Ollama,
 
 config :equuleus, Equuleus.LLM.Backend.Anthropic,
   base_url: "https://api.anthropic.com",
-  default_model: "claude-opus-4-8",
+  chat_model: "claude-opus-4-8",
   max_tokens: 16_000
 
 config :equuleus, Equuleus.LLM.Backend.OpenAI,
@@ -174,10 +174,12 @@ unless config_env() == :test do
 
   config :equuleus, Equuleus.Repo,
     database: database_path,
-    # SQLite has a single writer regardless of pool size; a bigger pool here
-    # only buys more readers and multiplies lock-contention retries. 2 is
-    # enough for concurrent reads alongside the one active writer.
-    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "2")
+    # SQLite still has a single writer regardless of pool size — a bigger
+    # pool only buys concurrent readers and more lock-contention retries
+    # under `busy_timeout`. Oban alone can run up to 6 workers (sync /
+    # ingest / embed queues at 2 each) plus LiveView reads, so default 8
+    # covers peak checkout demand without chasing every possible reader.
+    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "8")
 
   config :equuleus, EquuleusWeb.Endpoint, secret_key_base: bootstrap.secret_key_base
 

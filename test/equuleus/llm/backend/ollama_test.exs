@@ -53,6 +53,20 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
              Ollama.chat([%{role: "user", content: "hi"}])
   end
 
+  test "chat/2 returns unexpected_response for an unrecognized 200 body" do
+    Req.Test.stub(Ollama, fn conn ->
+      Req.Test.json(conn, %{"unexpected" => true})
+    end)
+
+    assert {:error, {:unexpected_response, %{"unexpected" => true}}} =
+             Ollama.chat([%{role: "user", content: "hi"}])
+  end
+
+  test "chat/2 returns missing_config when no chat model is configured" do
+    assert {:error, :missing_config} =
+             Ollama.chat([%{role: "user", content: "hi"}], model: nil)
+  end
+
   test "available?/1 returns ok with model names when Ollama is reachable" do
     Req.Test.stub(Ollama, fn conn ->
       assert conn.request_path == "/api/tags"

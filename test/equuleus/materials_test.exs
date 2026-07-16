@@ -7,23 +7,13 @@ defmodule Equuleus.MaterialsTest do
   alias Equuleus.Materials
   alias Equuleus.RAG
 
-  # `materials_dir`/`legacy_dirs` are stored under fixed keys, so the global
-  # `:persistent_term` settings cache (see `Equuleus.SettingsTest`) leaks
-  # across tests unless we erase it. DB writes are rolled back by the
-  # sandbox; the cache is not.
+  # `materials_dir`/`legacy_dirs` are stored under fixed keys, so the Settings
+  # ETS cache leaks across tests unless we clear it. DB writes are rolled
+  # back by the sandbox; the cache is not.
   setup do
-    clear_materials_settings_cache()
-    on_exit(&clear_materials_settings_cache/0)
+    Equuleus.Settings.clear_cache()
+    on_exit(&Equuleus.Settings.clear_cache/0)
     :ok
-  end
-
-  defp clear_materials_settings_cache do
-    for key <- [
-          Config.settings_key(Materials, :materials_dir),
-          Config.settings_key(Materials, :legacy_dirs)
-        ] do
-      :persistent_term.erase({Equuleus.Settings, Equuleus.Settings.Setting, key})
-    end
   end
 
   defp material_attrs(attrs) do
@@ -102,6 +92,43 @@ defmodule Equuleus.MaterialsTest do
     assert_raise Ecto.NoResultsError, fn -> Materials.get_material!(material.id) end
     refute File.exists?(tmp_path)
     refute RAG.material_document(material.id)
+  end
+
+  test "delete_material/1 succeeds when the upload file is already gone" do
+    missing = Path.join(System.tmp_dir!(), "missing-#{System.unique_integer([:positive])}.txt")
+
+    {:ok, material} =
+      Materials.create_material(material_attrs(%{title: "Gone file", file_path: missing}))
+
+    assert {:ok, _} = Materials.delete_material(material)
+    assert_raise Ecto.NoResultsError, fn -> Materials.get_material!(material.id) end
+  end
+
+  test "enqueue_ingest/1 inserts a MaterialIngest job" do
+    {:ok, material} = Materials.create_material(material_attrs(%{}))
+
+    assert {:ok, job, ^material} = Materials.enqueue_ingest(material)
+    assert job.worker == "Equuleus.Workers.MaterialIngest"
+    assert job.args["material_id"] == material.id
+    assert_enqueued(
+      worker: Equuleus.Workers.MaterialIngest,
+      args: %{"material_id" => material.id}
+    )
+  end
+
+  describe "move_file/2 stream-hash verification" do
+    @tag :tmp_dir
+    test "copies, verifies via streamed SHA-256, and removes the source", %{tmp_dir: tmp_dir} do
+      src = Path.join(tmp_dir, "src.bin")
+      dest = Path.join(tmp_dir, "dest.bin")
+      # Large enough to exercise multi-chunk hashing (chunk size is 64KiB).
+      contents = :crypto.strong_rand_bytes(70_000)
+      File.write!(src, contents)
+
+      assert :ok = Materials.move_file(src, dest)
+      refute File.exists?(src)
+      assert File.read!(dest) == contents
+    end
   end
 
   describe "materials_dir/0" do

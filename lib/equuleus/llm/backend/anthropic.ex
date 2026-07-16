@@ -4,10 +4,10 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   no official Elixir SDK).
 
   Configured under `config :equuleus, Equuleus.LLM.Backend.Anthropic` with
-  `:base_url`, `:default_model`, `:max_tokens`, `:api_key` (from
-  `ANTHROPIC_API_KEY`, never checked into the repo), and optional
-  `:req_options` (merged into every request; used in tests to inject a
-  `Req.Test` plug).
+  `:base_url`, `:chat_model` (legacy alias `:default_model` still read),
+  `:max_tokens`, `:api_key` (from `ANTHROPIC_API_KEY`, never checked into the
+  repo), and optional `:req_options` (merged into every request; used in
+  tests to inject a `Req.Test` plug).
 
   Anthropic has no embeddings endpoint, so `embed/2` always errors —
   embeddings come from a local backend instead (see `Equuleus.LLM.Backend.Ollama`).
@@ -15,6 +15,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   @behaviour Equuleus.LLM.Backend
 
+  alias Equuleus.LLM.Backend.Shared
   alias Equuleus.LLM.StreamParser
 
   @anthropic_version "2023-06-01"
@@ -22,32 +23,26 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   @impl true
   def chat(messages, opts \\ []) do
-    case api_key(opts) do
-      nil ->
-        {:error, :missing_api_key}
-
-      api_key ->
-        opts
-        |> request(api_key)
-        |> Req.post(url: "/v1/messages", json: build_body(messages, opts))
-        |> handle_chat_response()
+    with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
+         {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- request(opts, api_key) do
+      req
+      |> Req.post(url: "/v1/messages", json: build_body(messages, opts, model))
+      |> Shared.handle_chat_response(&normalize_chat/1)
     end
   end
 
   @impl true
   def stream_chat(messages, tools, opts, pid) do
-    case api_key(opts) do
-      nil ->
-        {:error, :missing_api_key}
+    with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
+         {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- request(opts, api_key) do
+      body =
+        messages
+        |> build_body(Keyword.put(opts, :tools, tools), model)
+        |> Map.put(:stream, true)
 
-      api_key ->
-        body =
-          messages
-          |> build_body(Keyword.put(opts, :tools, tools))
-          |> Map.put(:stream, true)
-
-        req = request(opts, api_key)
-        StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
+      StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
     end
   end
 
@@ -61,7 +56,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     [
       %{key: :api_key, type: :secret, label: "API Key", required: true},
       %{key: :base_url, type: :string, label: "Base URL", required: false},
-      %{key: :default_model, type: :string, label: "Chat model", required: true},
+      %{key: :chat_model, type: :string, label: "Chat model", required: true},
       %{key: :max_tokens, type: :string, label: "Max tokens", required: false}
     ]
   end
@@ -71,10 +66,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   @impl true
   def test_connection(opts \\ []) do
-    case chat([%{role: "user", content: "ping"}], Keyword.put_new(opts, :max_tokens, 1)) do
-      {:ok, _response} -> {:ok, %{}}
-      {:error, reason} -> {:error, reason}
-    end
+    Shared.test_chat_connection(__MODULE__, opts, %{role: "user", content: "ping"})
   end
 
   defp run_stream(req, body, pid, ref) do
@@ -204,9 +196,9 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     end
   end
 
-  defp build_body(messages, opts) do
+  defp build_body(messages, opts, model) do
     %{
-      model: Keyword.get(opts, :model, Equuleus.Config.fetch!(__MODULE__, :default_model)),
+      model: model,
       max_tokens:
         Keyword.get(
           opts,
@@ -217,7 +209,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
       thinking: %{type: "adaptive"}
     }
     |> maybe_put_system(opts[:system])
-    |> maybe_put_tools(opts[:tools])
+    |> Shared.maybe_put_tools(opts[:tools])
   end
 
   defp maybe_put_system(body, nil), do: body
@@ -225,19 +217,6 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   defp maybe_put_system(body, system) do
     Map.put(body, :system, [%{type: "text", text: system, cache_control: %{type: "ephemeral"}}])
   end
-
-  defp maybe_put_tools(body, tools) when tools in [nil, []], do: body
-  defp maybe_put_tools(body, tools), do: Map.put(body, :tools, tools)
-
-  defp handle_chat_response({:ok, %Req.Response{status: 200, body: body}}) do
-    {:ok, normalize_chat(body)}
-  end
-
-  defp handle_chat_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
-  end
-
-  defp handle_chat_response({:error, reason}), do: {:error, reason}
 
   defp normalize_chat(%{"content" => content, "stop_reason" => stop_reason, "usage" => usage}) do
     %{
@@ -248,6 +227,8 @@ defmodule Equuleus.LLM.Backend.Anthropic do
       output_tokens: usage["output_tokens"]
     }
   end
+
+  defp normalize_chat(body), do: Shared.unexpected_response(body)
 
   defp extract_text(content) do
     case Enum.filter(content, &(&1["type"] == "text")) do
@@ -270,21 +251,11 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   defp normalize_stop_reason(_other), do: :error
 
   defp request(opts, api_key) do
-    Req.new(
-      [
-        base_url: base_url(opts),
-        headers: [
-          {"x-api-key", api_key},
-          {"anthropic-version", @anthropic_version}
-        ]
-      ] ++ req_options(opts)
+    Shared.new_request(__MODULE__, opts,
+      headers: [
+        {"x-api-key", api_key},
+        {"anthropic-version", @anthropic_version}
+      ]
     )
   end
-
-  defp base_url(opts),
-    do: Keyword.get(opts, :base_url, Equuleus.Config.get(__MODULE__, :base_url))
-
-  defp api_key(opts), do: Keyword.get(opts, :api_key, Equuleus.Config.get(__MODULE__, :api_key))
-
-  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
 end

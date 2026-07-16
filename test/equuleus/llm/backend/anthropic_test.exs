@@ -114,8 +114,24 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
 
   test "config_spec/0 and capabilities/0 describe the backend" do
     assert [%{key: :api_key, type: :secret} | _] = Anthropic.config_spec()
+    assert Enum.any?(Anthropic.config_spec(), &(&1.key == :chat_model))
+    refute Enum.any?(Anthropic.config_spec(), &(&1.key == :default_model))
     assert :chat in Anthropic.capabilities()
     refute :embeddings in Anthropic.capabilities()
+  end
+
+  test "chat/2 returns unexpected_response for an unrecognized 200 body" do
+    Req.Test.stub(Anthropic, fn conn ->
+      Req.Test.json(conn, %{"unexpected" => true})
+    end)
+
+    assert {:error, {:unexpected_response, %{"unexpected" => true}}} =
+             Anthropic.chat([%{role: "user", content: "hi"}])
+  end
+
+  test "chat/2 returns missing_config when no chat model is configured" do
+    assert {:error, :missing_config} =
+             Anthropic.chat([%{role: "user", content: "hi"}], model: nil)
   end
 
   test "test_connection/1 succeeds when the configured credentials work" do

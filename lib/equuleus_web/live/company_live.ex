@@ -7,19 +7,25 @@ defmodule EquuleusWeb.CompanyLive do
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
-    company = Companies.get_company!(id)
+    case Companies.get_company(id) do
+      nil ->
+        {:ok,
+         socket
+         |> put_flash(:error, "That company could not be found.")
+         |> push_navigate(to: ~p"/companies")}
 
-    if connected?(socket), do: Companies.subscribe_to_sync(company.id)
-
-    {:ok, assign_company_data(socket, company)}
+      company ->
+        if connected?(socket), do: Companies.subscribe_to_sync(company.id)
+        {:ok, assign_company_data(socket, company)}
+    end
   end
 
   @impl true
   def handle_event("sync", _params, socket) do
-    company = socket.assigns.company
-    {:ok, _job, company} = Companies.enqueue_sync(company)
-
-    {:noreply, assign(socket, company: company, syncing_step: :queued)}
+    case Companies.enqueue_sync(socket.assigns.company) do
+      {:ok, _job, company} ->
+        {:noreply, assign(socket, company: company, syncing_step: :queued)}
+    end
   end
 
   @impl true
@@ -29,6 +35,8 @@ defmodule EquuleusWeb.CompanyLive do
 
   def handle_info({:company_sync, _other_id, _message}, socket), do: {:noreply, socket}
 
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
   defp apply_sync_message(socket, {:running, step}) do
     assign(socket, syncing_step: step)
   end
@@ -36,28 +44,45 @@ defmodule EquuleusWeb.CompanyLive do
   defp apply_sync_message(socket, {:done, _step}), do: socket
 
   defp apply_sync_message(socket, :done) do
-    socket
-    |> assign_company_data(Companies.get_company!(socket.assigns.company.id))
-    |> assign(syncing_step: nil)
-    |> put_flash(:info, "Sync complete.")
+    case Companies.get_company(socket.assigns.company.id) do
+      nil ->
+        socket
+        |> put_flash(:error, "That company could not be found.")
+        |> push_navigate(to: ~p"/companies")
+
+      company ->
+        socket
+        |> assign_company_data(company)
+        |> assign(syncing_step: nil)
+        |> put_flash(:info, "Sync complete.")
+    end
   end
 
   defp apply_sync_message(socket, {:error, _reason}) do
-    socket
-    |> assign_company_data(Companies.get_company!(socket.assigns.company.id))
-    |> assign(syncing_step: nil)
-    |> put_flash(:error, "Sync failed. See the error below.")
+    case Companies.get_company(socket.assigns.company.id) do
+      nil ->
+        socket
+        |> put_flash(:error, "That company could not be found.")
+        |> push_navigate(to: ~p"/companies")
+
+      company ->
+        socket
+        |> assign_company_data(company)
+        |> assign(syncing_step: nil)
+        |> put_flash(:error, "Sync failed. See the error below.")
+    end
   end
 
   defp assign_company_data(socket, company) do
     filings = Companies.list_filings(company.id)
+    facts = Financials.list_facts(company.id, limit: :all)
 
     assign(socket,
       page_title: company.name,
       meta_description: company_meta_description(company),
       company: company,
-      facts: Enum.uniq_by(Financials.list_facts(company.id), & &1.tag),
-      revenue_history: revenue_history(company.id),
+      facts: Enum.uniq_by(facts, & &1.tag),
+      revenue_history: Financials.revenue_history(facts),
       filings: filings,
       ingested_filing_ids: RAG.ingested_filing_ids(Enum.map(filings, & &1.id)),
       knowledge_base_document_count: RAG.filing_document_count(company.id),
@@ -73,18 +98,6 @@ defmodule EquuleusWeb.CompanyLive do
       "" -> "#{company.name} on Equuleus."
       details -> "#{company.name} (#{details}) on Equuleus."
     end
-  end
-
-  # Annual (FY) Revenues facts, oldest to newest, one per fiscal year, capped
-  # to the most recent 8 — enough for a compact trend chart without the bars
-  # getting too thin.
-  defp revenue_history(company_id) do
-    company_id
-    |> Financials.list_facts(tag: "Revenues")
-    |> Enum.filter(&(&1.fiscal_period == "FY"))
-    |> Enum.uniq_by(& &1.fiscal_year)
-    |> Enum.sort_by(& &1.fiscal_year)
-    |> Enum.take(-8)
   end
 
   defp syncing?(company), do: company.sync_state in ["queued", "running"]

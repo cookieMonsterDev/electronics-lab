@@ -77,6 +77,23 @@ defmodule Equuleus.EdgarTest do
              Edgar.fetch_document("https://www.sec.gov/Archives/example.htm", max_bytes: 100)
   end
 
+  test "fetch_document/2 aborts via into: when a streamed body exceeds :max_bytes" do
+    # Chunked response exercises the streaming into: path (not a single
+    # send_resp buffer). Req.Test still delivers one into: callback with the
+    # accumulated body, but the capped helper must reject without returning
+    # the oversized binary to the caller.
+    Req.Test.stub(Edgar, fn conn ->
+      conn = Plug.Conn.put_resp_content_type(conn, "text/html")
+      conn = Plug.Conn.send_chunked(conn, 200)
+      {:ok, conn} = Plug.Conn.chunk(conn, String.duplicate("a", 80))
+      {:ok, conn} = Plug.Conn.chunk(conn, String.duplicate("b", 80))
+      conn
+    end)
+
+    assert {:error, {:body_too_large, 160}} =
+             Edgar.fetch_document("https://www.sec.gov/Archives/example.htm", max_bytes: 100)
+  end
+
   test "fetch_document/2 returns an in-budget body" do
     Req.Test.stub(Edgar, fn conn ->
       conn

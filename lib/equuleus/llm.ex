@@ -62,7 +62,7 @@ defmodule Equuleus.LLM do
   def default_model(backend) do
     case backend_module(backend) do
       {:ok, module} ->
-        Equuleus.Config.get(module, :default_model) || Equuleus.Config.get(module, :chat_model)
+        Equuleus.Config.get(module, :chat_model) || Equuleus.Config.get(module, :default_model)
 
       {:error, :unknown_backend} ->
         nil

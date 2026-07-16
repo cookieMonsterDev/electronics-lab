@@ -57,7 +57,10 @@ defmodule Equuleus.LLM.StreamParser do
         |> report_result(pid, ref, flush_fun, finalize_fun)
 
       {:ok, %Req.Response{status: status} = response} ->
-        send(pid, {:llm_stream_error, ref, {:http_error, status, drain(response.body)}})
+        send(
+          pid,
+          {:llm_stream_error, ref, {:http_error, status, drain(response.body)}}
+        )
 
       {:error, reason} ->
         send(pid, {:llm_stream_error, ref, reason})
@@ -83,18 +86,26 @@ defmodule Equuleus.LLM.StreamParser do
   defp as_result(value), do: {:ok, value}
 
   @doc """
-  Reduces an async response body's chunks into one binary and decodes it
+  Reduces an async response body's chunks into one binary (via iodata, so
+  large proxy error pages don't reallocate on every chunk) and decodes it
   as JSON, falling back to the raw string when the body isn't JSON (e.g. a
   plain-text error page from a proxy) — used to render a useful message
-  for `run/8`'s non-200 branch.
+  for `run/8`'s non-200 branch. The result is truncated via
+  `HttpUtils.truncate_body/1` before it lands in an error tuple.
   """
   def drain(async) do
-    body = Enum.reduce(async, "", fn chunk, acc -> acc <> chunk end)
+    body =
+      async
+      |> Enum.reduce([], fn chunk, acc -> [acc, chunk] end)
+      |> IO.iodata_to_binary()
 
-    case Jason.decode(body) do
-      {:ok, decoded} -> decoded
-      {:error, _} -> body
-    end
+    decoded =
+      case Jason.decode(body) do
+        {:ok, decoded} -> decoded
+        {:error, _} -> body
+      end
+
+    Equuleus.HttpUtils.truncate_body(decoded)
   end
 
   @doc """

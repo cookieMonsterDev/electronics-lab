@@ -30,17 +30,24 @@ defmodule Equuleus.RAG do
   @probe_text "equuleus embedding dimension probe"
 
   @doc """
-  Ingests one filing's raw HTML: dedupes by content hash, splits it into
-  sections, chunks, embeds, and stores the result. Returns
-  `{:ok, {document, :inserted | :unchanged}}` — `:unchanged` when a
-  document with the same `content_hash` already exists (the filing's HTML
-  hasn't changed since the last ingest, so re-embedding is skipped).
+  Ingests one filing's raw HTML: dedupes by `{source_type, source_id,
+  content_hash}`, splits it into sections, chunks, embeds, and stores the
+  result. Returns `{:ok, {document, :inserted | :unchanged}}` —
+  `:unchanged` when a document for this filing with the same `content_hash`
+  already exists (the filing's HTML hasn't changed since the last ingest,
+  so re-embedding is skipped).
   """
   def ingest_filing(filing, html, opts \\ []) do
-    ingest(html, opts, fn -> FilingExtractor.extract_sections(html) end, fn content_hash,
-                                                                            chunks ->
-      filing_document_attrs(filing, content_hash, chunks)
-    end)
+    ingest(
+      html,
+      :filing,
+      filing.id,
+      opts,
+      fn -> FilingExtractor.extract_sections(html) end,
+      fn content_hash, chunks ->
+        filing_document_attrs(filing, content_hash, chunks)
+      end
+    )
   end
 
   @doc """
@@ -50,9 +57,16 @@ defmodule Equuleus.RAG do
   filing's named sections.
   """
   def ingest_material(material, text, opts \\ []) do
-    ingest(text, opts, fn -> [%{section: nil, text: text}] end, fn content_hash, chunks ->
-      material_document_attrs(material, content_hash, chunks)
-    end)
+    ingest(
+      text,
+      :material,
+      material.id,
+      opts,
+      fn -> [%{section: nil, text: text}] end,
+      fn content_hash, chunks ->
+        material_document_attrs(material, content_hash, chunks)
+      end
+    )
   end
 
   @doc """
@@ -62,15 +76,26 @@ defmodule Equuleus.RAG do
   `ingest_filing/3` and `ingest_material/3`.
   """
   def ingest_chat_upload(message, filename, text, opts \\ []) do
-    ingest(text, opts, fn -> [%{section: nil, text: text}] end, fn content_hash, chunks ->
-      chat_upload_document_attrs(message, filename, content_hash, chunks)
-    end)
+    ingest(
+      text,
+      :chat_upload,
+      message.id,
+      opts,
+      fn -> [%{section: nil, text: text}] end,
+      fn content_hash, chunks ->
+        chat_upload_document_attrs(message, filename, content_hash, chunks)
+      end
+    )
   end
 
-  defp ingest(content, opts, sections_fn, attrs_fn) do
+  defp ingest(content, source_type, source_id, opts, sections_fn, attrs_fn) do
     content_hash = hash(content)
 
-    case Repo.get_by(Document, content_hash: content_hash) do
+    case Repo.get_by(Document,
+           source_type: source_type,
+           source_id: source_id,
+           content_hash: content_hash
+         ) do
       %Document{} = document -> {:ok, {document, :unchanged}}
       nil -> insert_document(content_hash, sections_fn, attrs_fn, opts)
     end
@@ -302,10 +327,30 @@ defmodule Equuleus.RAG do
         ids = Enum.map(chunks, & &1.id)
 
         with {:ok, vectors} <- LLM.embed(texts),
-             :ok <- check_vector_count(vectors, ids),
-             {:ok, _result} <- delete_chunk_embeddings(ids) do
-          insert_embeddings(ids, vectors)
+             :ok <- check_vector_count(vectors, ids) do
+          replace_chunk_embeddings(ids, vectors)
         end
+    end
+  end
+
+  # Delete+insert must be atomic: a failed insert after a successful delete
+  # would otherwise leave the batch without vectors until the next retry.
+  defp replace_chunk_embeddings(ids, vectors) do
+    Repo.transaction(fn ->
+      case delete_chunk_embeddings(ids) do
+        {:ok, _result} ->
+          case insert_embeddings(ids, vectors) do
+            :ok -> :ok
+            {:error, reason} -> Repo.rollback(reason)
+          end
+
+        {:error, reason} ->
+          Repo.rollback(reason)
+      end
+    end)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -555,10 +600,14 @@ defmodule Equuleus.RAG do
         :ok
 
       chunk_ids ->
+        # Batch `Oban.insert_all/1` the same way `do_insert_embeddings/2`
+        # batches raw SQL — a large KB can enqueue thousands of jobs, and a
+        # single multi-row INSERT blows past SQLite's 32766 bind-var cap.
         chunk_ids
         |> Enum.chunk_every(@embed_batch_size)
         |> Enum.map(&EmbedChunk.new(%{"chunk_ids" => &1}))
-        |> Oban.insert_all()
+        |> Enum.chunk_every(@embed_insert_batch_size)
+        |> Enum.each(&Oban.insert_all/1)
 
         :ok
     end
@@ -612,15 +661,23 @@ defmodule Equuleus.RAG do
         {:error, :not_ingested}
 
       document ->
-        text =
+        section_name = Atom.to_string(section)
+
+        texts =
           Chunk
           |> where([c], c.document_id == ^document.id)
+          |> where(
+            [c],
+            fragment("json_extract(?, '$.section') = ?", c.metadata, ^section_name)
+          )
           |> order_by([c], asc: c.position)
+          |> select([c], c.text)
           |> Repo.all()
-          |> Enum.filter(&(&1.metadata["section"] == Atom.to_string(section)))
-          |> Enum.map_join(" ", & &1.text)
 
-        if text == "", do: {:error, :section_not_found}, else: {:ok, text}
+        case texts do
+          [] -> {:error, :section_not_found}
+          texts -> {:ok, Enum.join(texts, " ")}
+        end
     end
   end
 

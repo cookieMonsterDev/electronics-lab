@@ -25,6 +25,14 @@ defmodule Equuleus.LLM.StreamParserTest do
     test "falls back to the raw concatenated string for a non-JSON body" do
       assert StreamParser.drain(["not", " json"]) == "not json"
     end
+
+    test "truncates a large non-JSON body" do
+      huge = String.duplicate("x", 3_000)
+      drained = StreamParser.drain([huge])
+      assert is_binary(drained)
+      assert byte_size(drained) < byte_size(huge)
+      assert String.ends_with?(drained, "... (truncated)")
+    end
   end
 
   describe "extract_event_data/1 and DONE terminators" do

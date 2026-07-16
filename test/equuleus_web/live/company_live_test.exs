@@ -268,4 +268,27 @@ defmodule EquuleusWeb.CompanyLiveTest do
     assert has_element?(view, "#filing-#{filing.id} .badge", "Ingested")
     assert has_element?(view, "#knowledge-base-count", "1 in knowledge base")
   end
+
+  test "visiting a deleted company's page redirects to the list with a flash instead of crashing",
+       %{conn: conn, company: company} do
+    {:ok, _} = Companies.delete_company(company)
+
+    assert {:error, {:live_redirect, %{to: "/companies"}}} =
+             result = live(conn, ~p"/companies/#{company.id}")
+
+    assert {:ok, _view, html} = follow_redirect(result, conn)
+    assert html =~ "could not be found"
+  end
+
+  test "sync completion after the company was deleted redirects instead of crashing", %{
+    conn: conn,
+    company: company
+  } do
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+
+    {:ok, _} = Companies.delete_company(company)
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+
+    assert_redirect(view, ~p"/companies")
+  end
 end

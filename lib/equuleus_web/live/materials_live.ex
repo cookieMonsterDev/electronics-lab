@@ -3,7 +3,6 @@ defmodule EquuleusWeb.MaterialsLive do
 
   alias Equuleus.Materials
   alias Equuleus.Materials.Labels
-  alias Equuleus.Workers.MaterialIngest
 
   @accepted_extensions ~w(.pdf .epub .txt .md)
 
@@ -101,25 +100,46 @@ defmodule EquuleusWeb.MaterialsLive do
         %{"title" => title, "author" => author, "kind" => kind},
         socket
       ) do
-    file_paths =
+    results =
       consume_uploaded_entries(socket, :material_file, fn %{path: tmp_path}, entry ->
-        # Relative to `Materials.materials_dir/0`; absolute path via
-        # `Materials.absolute_path/1`.
+        # Create the DB row *before* copying so a failed insert never leaves
+        # an orphaned file. Relative to `Materials.materials_dir/0`; absolute
+        # path via `Materials.absolute_path/1`.
         relative = "#{System.unique_integer([:positive])}-#{entry.client_name}"
         dest = Path.join(Materials.materials_dir(), relative)
 
-        File.cp!(tmp_path, dest)
-        {:ok, relative}
-      end)
-
-    case file_paths do
-      [file_path] ->
-        create_and_enqueue(socket, %{
-          title: presence(title) || Path.basename(file_path),
+        attrs = %{
+          title: presence(title) || Path.basename(relative),
           author: presence(author),
           kind: kind,
-          file_path: file_path
-        })
+          file_path: relative
+        }
+
+        case Materials.create_material(attrs) do
+          {:ok, material} ->
+            try do
+              File.cp!(tmp_path, dest)
+              {:ok, {:created, material}}
+            rescue
+              e ->
+                # Copy failed after insert — drop the row and any partial dest.
+                _ = Materials.delete_material(material)
+                _ = File.rm(dest)
+                reraise e, __STACKTRACE__
+            end
+
+          {:error, changeset} ->
+            {:ok, {:invalid, changeset}}
+        end
+      end)
+
+    case results do
+      [{:created, material}] ->
+        finish_enqueue(socket, material)
+
+      [{:invalid, changeset}] ->
+        {:noreply,
+         put_flash(socket, :error, "Couldn't add material: #{error_summary(changeset)}")}
 
       [] ->
         {:noreply, put_flash(socket, :error, "Choose a file to upload.")}
@@ -131,12 +151,19 @@ defmodule EquuleusWeb.MaterialsLive do
         %{"title" => title, "author" => author, "source_url" => url},
         socket
       ) do
-    create_and_enqueue(socket, %{
-      title: presence(title) || url,
-      author: presence(author),
-      kind: :url,
-      source_url: url
-    })
+    case Materials.create_material(%{
+           title: presence(title) || url,
+           author: presence(author),
+           kind: :url,
+           source_url: url
+         }) do
+      {:ok, material} ->
+        finish_enqueue(socket, material)
+
+      {:error, changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Couldn't add material: #{error_summary(changeset)}")}
+    end
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
@@ -145,29 +172,37 @@ defmodule EquuleusWeb.MaterialsLive do
         {:noreply, put_flash(socket, :error, "That material no longer exists.")}
 
       material ->
-        {:ok, _} = Materials.delete_material(material)
+        case Materials.delete_material(material) do
+          {:ok, _} ->
+            {:noreply,
+             socket
+             |> assign(materials_count: socket.assigns.materials_count - 1)
+             |> stream_delete(:materials, material)}
 
-        {:noreply,
-         socket
-         |> assign(materials_count: socket.assigns.materials_count - 1)
-         |> stream_delete(:materials, material)}
+          {:error, _reason} ->
+            {:noreply, put_flash(socket, :error, "Couldn't delete #{material.title}.")}
+        end
     end
   end
 
-  defp create_and_enqueue(socket, attrs) do
-    case Materials.create_material(attrs) do
-      {:ok, material} ->
-        {:ok, _job} = Oban.insert(MaterialIngest.new(%{"material_id" => material.id}))
-
+  defp finish_enqueue(socket, material) do
+    case Materials.enqueue_ingest(material) do
+      {:ok, _job, material} ->
         {:noreply,
          socket
          |> assign(show_add_modal: false, materials_count: socket.assigns.materials_count + 1)
          |> stream_insert(:materials, material, at: 0)
          |> put_flash(:info, "Added #{material.title}.")}
 
-      {:error, changeset} ->
+      {:error, _reason} ->
         {:noreply,
-         put_flash(socket, :error, "Couldn't add material: #{error_summary(changeset)}")}
+         socket
+         |> assign(show_add_modal: false, materials_count: socket.assigns.materials_count + 1)
+         |> stream_insert(:materials, material, at: 0)
+         |> put_flash(
+           :error,
+           "Added #{material.title}, but couldn't start ingestion. Try again from the material page."
+         )}
     end
   end
 

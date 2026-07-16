@@ -13,8 +13,12 @@ defmodule Equuleus.Materials do
   alias Equuleus.RAG
   alias Equuleus.Repo
   alias Equuleus.Settings
+  alias Equuleus.Workers.MaterialIngest
 
   @pubsub Equuleus.PubSub
+
+  # Chunk size for stream-hashing material files during verified moves.
+  @hash_chunk_bytes 64 * 1024
 
   @doc """
   Lists materials, optionally filtered by `:search` (title/author
@@ -80,15 +84,46 @@ defmodule Equuleus.Materials do
   Hard-deletes a material along with its upload file (if any) and any
   ingested knowledge-base document — `documents.source_id` isn't a real
   foreign key, so it isn't cleaned up by cascade.
+
+  Ordering: drop the knowledge-base document and DB row first, then
+  best-effort remove the file. That way a failed `File.rm` cannot leave a
+  live material pointing at a deleted path; an orphaned file is preferable
+  to a dangling row. Missing files (`:enoent`) are treated as success.
   """
   def delete_material(%Material{} = material) do
-    with :ok <- RAG.delete_source_document(:material, material.id) do
-      case absolute_path(material.file_path) do
-        nil -> :ok
-        path -> File.rm(path)
-      end
+    path = absolute_path(material.file_path)
 
-      Repo.delete(material)
+    with :ok <- RAG.delete_source_document(:material, material.id),
+         {:ok, deleted} <- Repo.delete(material) do
+      :ok = remove_material_file(path)
+      {:ok, deleted}
+    end
+  end
+
+  defp remove_material_file(nil), do: :ok
+
+  defp remove_material_file(path) do
+    case File.rm(path) do
+      :ok -> :ok
+      # Already gone (e.g. user moved it) — the row is what mattered.
+      {:error, :enoent} -> :ok
+      # DB row is already gone; don't fail the whole delete over a stuck file.
+      {:error, _reason} -> :ok
+    end
+  end
+
+  @doc """
+  Enqueues `Equuleus.Workers.MaterialIngest` for one material. Parallels
+  `Equuleus.Companies.enqueue_sync/1` so LiveViews don't call `Oban.insert`
+  directly. Oban's unique constraint (per `material_id`, ~10 min) dedupes
+  double-clicks.
+  """
+  @spec enqueue_ingest(Material.t()) ::
+          {:ok, Oban.Job.t(), Material.t()} | {:error, Ecto.Changeset.t()}
+  def enqueue_ingest(%Material{} = material) do
+    case Oban.insert(MaterialIngest.new(%{"material_id" => material.id})) do
+      {:ok, job} -> {:ok, job, material}
+      {:error, _} = error -> error
     end
   end
 
@@ -248,7 +283,16 @@ defmodule Equuleus.Materials do
     hash(a) == hash(b)
   end
 
-  defp hash(path), do: :crypto.hash(:sha256, File.read!(path))
+  # Stream the file in chunks so verifying a multi-MB copy doesn't spike
+  # BEAM memory with two full `File.read!` binaries.
+  defp hash(path) do
+    path
+    |> File.stream!([], @hash_chunk_bytes)
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, acc ->
+      :crypto.hash_update(acc, chunk)
+    end)
+    |> :crypto.hash_final()
+  end
 
   defp push_legacy_dir(dir) do
     Settings.put(settings_key(@legacy_dirs_key), Enum.uniq([dir | legacy_dirs()]))

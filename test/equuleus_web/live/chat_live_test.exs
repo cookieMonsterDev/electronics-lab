@@ -651,6 +651,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert_receive {:anthropic_waiting, request_pid}, 2_000
     eventually(fn -> has_element?(view, "[data-role='thinking']") end)
     assert has_element?(view, "textarea[name='text'][disabled]")
+    assert has_element?(view, "#stop-generation")
     assert has_element?(view, "input[type='file'][disabled]")
     assert has_element?(view, "label[title='Attach a file'][aria-disabled]")
 
@@ -658,8 +659,55 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
     refute has_element?(view, "[data-role='thinking']")
+    refute has_element?(view, "#stop-generation")
     refute has_element?(view, "input[type='file'][disabled]")
     assert render(view) =~ "Done"
+  end
+
+  test "stop generating cancels the in-flight agent task and re-enables the composer", %{
+    conn: conn
+  } do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, _request_pid}, 2_000
+    eventually(fn -> has_element?(view, "#stop-generation") end)
+
+    view
+    |> element("#stop-generation")
+    |> render_click()
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    refute has_element?(view, "#stop-generation")
+    refute has_element?(view, "[data-role='thinking']")
+  end
+
+  test "sanitizes unsafe HTML in assistant markdown before rendering", %{conn: conn} do
+    stub_anthropic_reply(~s{Hello <script>alert("xss")</script> **world**})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hi"})
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+
+    html = render(view)
+    refute html =~ "<script>"
+    assert html =~ "Hello"
+    assert html =~ "world"
   end
 
   test "tool-only turns show the tool pill and thinking, not an empty assistant bubble", %{

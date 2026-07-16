@@ -31,8 +31,9 @@ defmodule EquuleusWeb.OnboardingLiveTest do
     restore_onboarding_flags()
     Settings.put("onboarding_completed", false)
 
-    # `Ollama.available?/0` runs on mount; test config routes that through
-    # `Req.Test`, so every onboarding mount needs a stub or it raises.
+    # `Ollama.available?/0` runs after connect via `:run_health_checks`;
+    # test config routes that through `Req.Test`, so every onboarding mount
+    # needs a stub or the async check raises.
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
       Req.Test.json(conn, %{"models" => [%{"name" => "nomic-embed-text"}]})
     end)
@@ -120,6 +121,20 @@ defmodule EquuleusWeb.OnboardingLiveTest do
     |> render_submit()
 
     assert render(view) =~ "isn&#39;t a SQLite database file"
+  end
+
+  test "AI step resolves async health checks after connect", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/welcome")
+
+    view |> element("#onboarding-next") |> render_click()
+    view |> element("#onboarding-next") |> render_click()
+    view |> element("#onboarding-next") |> render_click()
+
+    assert has_element?(view, "#onboarding-step-ai")
+    html = render(view)
+    refute html =~ "checking…"
+    assert has_element?(view, "#ollama-status")
+    assert has_element?(view, "#pdftotext-status")
   end
 
   test "Settings General section can re-open the setup guide", %{conn: conn} do

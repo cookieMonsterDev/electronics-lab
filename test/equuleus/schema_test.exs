@@ -98,6 +98,32 @@ defmodule Equuleus.SchemaTest do
     assert is_integer(document_id)
   end
 
+  test "documents unique key is scoped to source_type, source_id, and content_hash" do
+    hash = "shared-content-hash"
+
+    assert {1, nil} =
+             query(
+               "INSERT INTO documents (source_type, source_id, content_hash, inserted_at, updated_at) " <>
+                 "VALUES ('material', 1, '#{hash}', datetime('now'), datetime('now'))"
+             )
+
+    # Same text under a different source is allowed.
+    assert {1, nil} =
+             query(
+               "INSERT INTO documents (source_type, source_id, content_hash, inserted_at, updated_at) " <>
+                 "VALUES ('chat_upload', 1, '#{hash}', datetime('now'), datetime('now'))"
+             )
+
+    # Same source + hash is rejected.
+    assert {:error, %Exqlite.Error{message: message}} =
+             query(
+               "INSERT INTO documents (source_type, source_id, content_hash, inserted_at, updated_at) " <>
+                 "VALUES ('material', 1, '#{hash}', datetime('now'), datetime('now'))"
+             )
+
+    assert message =~ "UNIQUE constraint failed"
+  end
+
   test "chunk_embeddings vec0 virtual table stores vectors and answers KNN search" do
     document_id = insert_document!()
     chunk_a = insert_chunk!(document_id, 0)

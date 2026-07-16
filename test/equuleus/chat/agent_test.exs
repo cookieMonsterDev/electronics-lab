@@ -29,7 +29,7 @@ defmodule Equuleus.Chat.AgentTest do
 
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_turn_delta, ^ref, 0, "Hello"}
     assert_receive {:agent_turn_delta, ^ref, 0, " there"}
@@ -92,7 +92,7 @@ defmodule Equuleus.Chat.AgentTest do
       Plug.Conn.send_resp(conn, 200, response_body)
     end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
     assert_receive {:agent_turn_result, ^ref, 0, message, []}
     assert_receive {:agent_done, ^ref}
     assert message.content == "Hello!"
@@ -159,7 +159,7 @@ defmodule Equuleus.Chat.AgentTest do
       Plug.Conn.send_resp(conn, 200, body)
     end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_turn_result, ^ref, 0, tool_turn_message, tool_calls}, 1000
     assert [%{name: "get_financials", input: %{"ticker" => "NVDA"}, id: nil}] = tool_calls
@@ -196,7 +196,7 @@ defmodule Equuleus.Chat.AgentTest do
       conn |> Plug.Conn.put_status(500) |> Req.Test.json(%{"error" => "boom"})
     end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_error, ^ref, {:http_error, 500, %{"error" => "boom"}}}
   end
@@ -213,7 +213,7 @@ defmodule Equuleus.Chat.AgentTest do
     # on `backend_tool_defs/1`'s missing function clause.
     conversation = %{conversation | backend: "made-up"}
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_error, ^ref, :unknown_backend}
   end
@@ -240,7 +240,7 @@ defmodule Equuleus.Chat.AgentTest do
 
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_turn_result, ^ref, 0, message, []}
     assert_receive {:agent_done, ^ref}
@@ -266,13 +266,127 @@ defmodule Equuleus.Chat.AgentTest do
       conn
     end)
 
-    assert {:ok, ref} = Agent.run(conversation, self())
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:stream_task_pid, task_pid}, 1000
     task_monitor = Process.monitor(task_pid)
 
     assert_receive {:agent_error, ^ref, :timeout}, 1000
     assert_receive {:DOWN, ^task_monitor, :process, ^task_pid, _reason}, 1000
+  end
+
+  test "run/2 returns task_pid and terminating it cancels the backend stream task" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    test_pid = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      send(test_pid, {:stream_task_pid, self()})
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    assert {:ok, ref, agent_pid} = Agent.run(conversation, self())
+    assert is_pid(agent_pid)
+
+    assert_receive {:stream_task_pid, stream_pid}, 1000
+    agent_monitor = Process.monitor(agent_pid)
+    stream_monitor = Process.monitor(stream_pid)
+
+    assert :ok = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, agent_pid)
+
+    assert_receive {:DOWN, ^agent_monitor, :process, ^agent_pid, _reason}, 1000
+    assert_receive {:DOWN, ^stream_monitor, :process, ^stream_pid, _reason}, 1000
+    refute_receive {:agent_done, ^ref}
+    refute_receive {:agent_error, ^ref, _reason}
+  end
+
+  test "trim_to_context_budget drops a tool_use turn with its tool results, never orphaning tool_result" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+    {:ok, _old_user} =
+      Chat.create_message(conversation.id, %{
+        role: :user,
+        content: "old question",
+        input_tokens: 1,
+        output_tokens: 0
+      })
+
+    {:ok, _old_tool_use} =
+      Chat.create_message(conversation.id, %{
+        role: :assistant,
+        content: "",
+        content_blocks: [
+          %{
+            "type" => "tool_use",
+            "id" => "call_old",
+            "name" => "list_companies",
+            "input" => %{}
+          }
+        ],
+        # Large enough that keeping this unit alone would exceed the 100k budget
+        # once the recent turn is already kept.
+        input_tokens: 60_000,
+        output_tokens: 40_000
+      })
+
+    {:ok, _old_tool_result} =
+      Chat.create_message(conversation.id, %{
+        role: :tool,
+        content_blocks: [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => "call_old",
+            "name" => "list_companies",
+            "content" => ~s({"companies":[]})
+          }
+        ],
+        input_tokens: 50_000,
+        output_tokens: 0
+      })
+
+    {:ok, _recent_user} =
+      Chat.create_message(conversation.id, %{
+        role: :user,
+        content: "recent question",
+        input_tokens: 10,
+        output_tokens: 0
+      })
+
+    body =
+      ndjson([
+        %{
+          message: %{role: "assistant", content: "ok"},
+          done: true,
+          done_reason: "stop"
+        }
+      ])
+
+    test_pid = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      request_body = Jason.decode!(raw_body)
+      send(test_pid, {:captured_messages, request_body["messages"]})
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_done, ^ref}
+    assert_receive {:captured_messages, messages}
+
+    # Old tool pair must be dropped entirely; recent user message kept.
+    roles = Enum.map(messages, & &1["role"])
+    assert "tool" not in roles
+    refute Enum.any?(messages, fn msg ->
+             get_in(msg, ["tool_calls"]) != nil or
+               (is_list(msg["content"]) and
+                  Enum.any?(List.wrap(msg["content"]), &(&1["type"] == "tool_result")))
+           end)
+
+    assert List.last(messages)["role"] == "user"
+    assert List.last(messages)["content"] == "recent question"
   end
 
   describe "stop-reason handling" do
@@ -293,7 +407,7 @@ defmodule Equuleus.Chat.AgentTest do
         Plug.Conn.send_resp(conn, 200, body)
       end)
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
       assert_receive {:agent_turn_result, ^ref, 0, message, []}
       assert_receive {:agent_stopped, ^ref, :max_tokens}
@@ -323,7 +437,7 @@ defmodule Equuleus.Chat.AgentTest do
         Plug.Conn.send_resp(conn, 200, body)
       end)
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
       assert_receive {:agent_turn_result, ^ref, 0, _message, []}
       assert_receive {:agent_stopped, ^ref, :refusal}
@@ -352,7 +466,7 @@ defmodule Equuleus.Chat.AgentTest do
         Plug.Conn.send_resp(conn, 200, body)
       end)
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
       assert_receive {:agent_turn_result, ^ref, 0, _message, []}
       assert_receive {:agent_stopped, ^ref, :error}
@@ -414,7 +528,7 @@ defmodule Equuleus.Chat.AgentTest do
 
       stub_anthropic_and_capture_system(self())
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
       assert_receive {:agent_done, ^ref}
       assert_receive {:captured_system_prompt, "You are a pirate-themed assistant."}
     end
@@ -436,7 +550,7 @@ defmodule Equuleus.Chat.AgentTest do
 
       stub_anthropic_and_capture_system(self())
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
       assert_receive {:agent_done, ^ref}
       assert_receive {:captured_system_prompt, "You are a casual chat buddy."}
     end
@@ -452,7 +566,7 @@ defmodule Equuleus.Chat.AgentTest do
 
       stub_anthropic_and_capture_system(self())
 
-      assert {:ok, ref} = Agent.run(conversation, self())
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
       assert_receive {:agent_done, ^ref}
       assert_receive {:captured_system_prompt, @hardcoded_fallback}
     end

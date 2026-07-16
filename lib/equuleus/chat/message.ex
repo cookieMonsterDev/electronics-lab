@@ -32,5 +32,7 @@ defmodule Equuleus.Chat.Message do
       :output_tokens
     ])
     |> validate_required([:conversation_id, :role])
+    |> assoc_constraint(:conversation)
+    |> foreign_key_constraint(:conversation_id)
   end
 end

@@ -16,11 +16,7 @@ defmodule Equuleus.Edgar do
   """
 
   alias Equuleus.Edgar.RateLimiter
-
-  # Filing HTML can be multi-MB; refuse pathological responses rather than
-  # materializing them into the Beam. Override with `:max_bytes` on
-  # `fetch_document/2` when a caller needs a larger cap.
-  @default_max_document_bytes 25_000_000
+  alias Equuleus.HttpUtils
 
   @doc "Zero-pads a CIK (numeric or string) to SEC's 10-digit format."
   def pad_cik(cik) do
@@ -49,42 +45,59 @@ defmodule Equuleus.Edgar do
   (Req only auto-decodes JSON responses, and SEC serves filings as
   `text/html`).
 
-  Rejects responses larger than `:max_bytes` (default 25 MB) with
-  `{:error, {:body_too_large, byte_size}}`.
+  Streams the response and aborts mid-stream once `:max_bytes` (default
+  25 MB) is exceeded, returning `{:error, {:body_too_large, bytes_seen}}`
+  without buffering the full body.
   """
   def fetch_document(url, opts \\ []) do
-    RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
-    max_bytes = Keyword.get(opts, :max_bytes, @default_max_document_bytes)
+    throttle(opts)
+    # Filing HTML can be multi-MB; stream + abort rather than buffering first.
+    max_bytes = Keyword.get(opts, :max_bytes, HttpUtils.default_max_body_bytes())
 
     [url: url, headers: [{"user-agent", user_agent(opts)}]]
-    |> Keyword.merge(retry_options())
+    |> Keyword.merge(retry_options(opts))
     |> Keyword.merge(req_options(opts))
-    |> Req.request()
-    |> handle_document_response(max_bytes)
+    |> HttpUtils.request_capped(max_bytes)
+    |> handle_document_response()
   end
 
   defp get(base_url, path, opts) do
-    RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
+    throttle(opts)
 
     [
       base_url: base_url,
       url: path,
       headers: [{"user-agent", user_agent(opts)}]
     ]
-    |> Keyword.merge(retry_options())
+    |> Keyword.merge(retry_options(opts))
     |> Keyword.merge(req_options(opts))
     |> Req.request()
     |> handle_response()
   end
 
+  # RateLimiter replies with wait_ms immediately; sleep here so the GenServer
+  # mailbox never blocks on Process.sleep.
+  defp throttle(opts) do
+    wait_ms = RateLimiter.throttle(Keyword.get(opts, :rate_limiter, RateLimiter))
+    if wait_ms > 0, do: Process.sleep(wait_ms)
+    :ok
+  end
+
   # `:safe_transient` already retries 408/429/5xx + transport errors; pin a
   # longer backoff so a burst of 429s from SEC doesn't exhaust attempts in
-  # under a second.
-  defp retry_options do
+  # under a second. Re-enter the rate limiter before each retry so transient
+  # backoffs don't burst past the fair-access ceiling.
+  defp retry_options(opts) do
+    rate_limiter = Keyword.get(opts, :rate_limiter, RateLimiter)
+
     [
       retry: :safe_transient,
       max_retries: 5,
-      retry_delay: &edgar_retry_delay/1
+      retry_delay: fn n ->
+        wait_ms = RateLimiter.throttle(rate_limiter)
+        if wait_ms > 0, do: Process.sleep(wait_ms)
+        edgar_retry_delay(n)
+      end
     ]
   end
 
@@ -93,25 +106,20 @@ defmodule Equuleus.Edgar do
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}
 
   defp handle_response({:ok, %Req.Response{status: status, body: body}}),
-    do: {:error, {:http_error, status, Equuleus.HttpUtils.truncate_body(body)}}
+    do: {:error, {:http_error, status, HttpUtils.truncate_body(body)}}
 
   defp handle_response({:error, reason}), do: {:error, reason}
 
-  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}}, max_bytes)
-       when is_binary(body) do
-    size = byte_size(body)
+  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}})
+       when is_binary(body),
+       do: {:ok, body}
 
-    if size > max_bytes do
-      {:error, {:body_too_large, size}}
-    else
-      {:ok, body}
-    end
-  end
-
-  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}}, _max_bytes),
+  defp handle_document_response({:ok, %Req.Response{status: 200, body: body}}),
     do: {:ok, body}
 
-  defp handle_document_response(other, _max_bytes), do: handle_response(other)
+  defp handle_document_response({:error, {:body_too_large, _size}} = error), do: error
+
+  defp handle_document_response(other), do: handle_response(other)
 
   defp user_agent(opts),
     do: Keyword.get(opts, :user_agent, Equuleus.Config.fetch!(__MODULE__, :user_agent))

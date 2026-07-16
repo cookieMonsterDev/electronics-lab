@@ -1,11 +1,11 @@
 defmodule Equuleus.SettingsTest do
-  # `:persistent_term` caching is genuinely global to the BEAM (not
-  # transactional like the DB writes DataCase rolls back), so every test
-  # here uses its own unique key to avoid cross-test cache pollution within
-  # the same suite run.
+  # The settings ETS cache is global to the BEAM (not transactional like the
+  # DB writes DataCase rolls back), so every test here uses its own unique
+  # key to avoid cross-test cache pollution within the same suite run.
   use Equuleus.DataCase, async: false
 
   alias Equuleus.Settings
+  alias Equuleus.Settings.Cache
 
   defp unique_key(prefix), do: "#{prefix}-#{System.unique_integer([:positive, :monotonic])}"
 
@@ -56,6 +56,25 @@ defmodule Equuleus.SettingsTest do
 
       assert Settings.get(key) == "second"
       assert Repo.aggregate(from(s in "settings", where: s.key == ^key), :count) == 1
+    end
+
+    test "caches a confirmed miss so a direct DB insert stays invisible until clear_cache/0" do
+      key = unique_key("cached-miss")
+
+      assert Settings.get(key, :fallback) == :fallback
+
+      %Equuleus.Settings.Setting{}
+      |> Equuleus.Settings.Setting.changeset(%{
+        key: key,
+        value: Jason.encode!("inserted-underneath")
+      })
+      |> Repo.insert!()
+
+      # Confirmed :not_found was cached — still the default until cleared.
+      assert Settings.get(key, :fallback) == :fallback
+
+      assert :ok = Settings.clear_cache()
+      assert Settings.get(key, :fallback) == "inserted-underneath"
     end
   end
 
@@ -146,6 +165,88 @@ defmodule Equuleus.SettingsTest do
       # future direct DB change.
       assert :ok = Settings.clear_cache()
       assert Settings.get_secret(key) == "v2"
+    end
+
+    test "only invalidates the settings ETS table, not unrelated ETS tables" do
+      other = :equuleus_settings_test_unrelated
+      # Owned by this test process; dies with it (no on_exit needed).
+      ^other = :ets.new(other, [:named_table, :public])
+      :ets.insert(other, {:keep_me, true})
+
+      key = unique_key("scoped-clear")
+      Settings.put(key, "value")
+      assert Settings.get(key) == "value"
+
+      assert :ok = Settings.clear_cache()
+
+      assert [{:keep_me, true}] = :ets.lookup(other, :keep_me)
+      assert Settings.get(key) == "value"
+    end
+  end
+
+  describe "negative-cache poisoning (0.3)" do
+    test "does not cache a transient fetch failure; recovers once the row is readable again" do
+      key = unique_key("transient-fail")
+      cache_key = {Equuleus.Settings.Setting, key}
+
+      assert :ok = Settings.put(key, "persisted")
+      assert Settings.get(key) == "persisted"
+      assert :ok = Settings.clear_cache()
+
+      # Corrupt the stored JSON so the next fetch raises in Jason.decode!
+      # and takes the rescue path (same path as a mid-restart DB error).
+      Repo.update_all(
+        from(s in "settings", where: s.key == ^key),
+        set: [value: "not-valid-json{{{"]
+      )
+
+      assert Settings.get(key, :fallback) == :fallback
+      # Must not have written :not_found into the cache.
+      assert :miss = Cache.lookup(cache_key)
+
+      # Repair the row (as a recovered DB would). Without the poison fix,
+      # a cached :not_found would keep returning :fallback forever.
+      Repo.update_all(
+        from(s in "settings", where: s.key == ^key),
+        set: [value: Jason.encode!("persisted")]
+      )
+
+      assert Settings.get(key, :fallback) == "persisted"
+    end
+
+    test "does not cache a transient fetch failure for secrets either" do
+      key = unique_key("transient-fail-secret")
+      cache_key = {Equuleus.Settings.SecretSetting, key}
+
+      assert :ok = Settings.put_secret(key, "sk-persisted")
+      assert Settings.get_secret(key) == "sk-persisted"
+      assert :ok = Settings.clear_cache()
+
+      # Overwrite ciphertext with garbage so Encrypted.load/1 fails on read.
+      Repo.update_all(
+        from(s in "settings", where: s.key == ^key),
+        set: [value: "not-valid-ciphertext"]
+      )
+
+      assert Settings.get_secret(key, :fallback) == :fallback
+      assert :miss = Cache.lookup(cache_key)
+
+      # Restore a readable secret without clear_cache — proves the error
+      # was never cached as :not_found.
+      assert :ok = Settings.put_secret(key, "sk-recovered")
+      assert Settings.get_secret(key, :fallback) == "sk-recovered"
+    end
+  end
+
+  describe "ETS cache owner" do
+    test "Cache is supervised and serves lookups used by Settings" do
+      assert Process.whereis(Cache) != nil
+
+      key = unique_key("ets-owner")
+      Settings.put(key, "via-ets")
+
+      assert {:ok, {:ok, "via-ets"}} =
+               Cache.lookup({Equuleus.Settings.Setting, key})
     end
   end
 end

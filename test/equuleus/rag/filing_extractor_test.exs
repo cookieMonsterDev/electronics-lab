@@ -51,4 +51,12 @@ defmodule Equuleus.RAG.FilingExtractorTest do
 
     assert [%{section: nil, text: "Actual filing text."}] = FilingExtractor.extract_sections(html)
   end
+
+  test "raises when HTML exceeds the shared download size cap" do
+    html = String.duplicate("x", 101)
+
+    assert_raise ArgumentError, ~r/filing HTML is 101 bytes/, fn ->
+      FilingExtractor.extract_sections(html, max_bytes: 100)
+    end
+  end
 end

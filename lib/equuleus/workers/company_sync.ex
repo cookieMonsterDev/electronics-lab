@@ -26,30 +26,69 @@ defmodule Equuleus.Workers.CompanySync do
 
   @impl true
   def perform(%Oban.Job{args: %{"company_id" => company_id}}) do
+    try do
+      do_perform(company_id)
+    rescue
+      exception ->
+        mark_error(company_id, Exception.message(exception))
+        {:error, {:exception, exception}}
+    end
+  end
+
+  defp do_perform(company_id) do
     company = Companies.get_company!(company_id)
 
     with {:ok, company} <- Companies.update_sync_state(company, "running"),
-         source = DataSources.fetch!(company.source),
-         {:ok, profile} <-
-           step(company_id, :profile, fn -> source.fetch_profile(company.cik) end),
-         {:ok, filings} <-
-           step(company_id, :profile, fn -> source.fetch_filings(company.cik) end),
-         {:ok, company} <-
-           step(company_id, :profile, fn -> Companies.sync_profile(company, profile, filings) end),
-         {:ok, facts} <-
-           step(company_id, :facts, fn -> source.fetch_financials(company.cik) end),
-         {:ok, _count} <-
-           step(company_id, :facts, fn -> Financials.sync_facts(company.id, facts) end),
-         {:ok, _count} <-
-           step(company_id, :filings, fn -> ingest_filings(company, source) end),
+         {:ok, source} <- DataSources.source_module(company.source),
+         {:ok, company} <- sync_profile_phase(company, source),
+         {:ok, company} <- sync_facts_phase(company, source),
+         {:ok, _count} <- sync_filings_phase(company, source),
          {:ok, _company} <- Companies.update_sync_state(company, "idle") do
       Companies.broadcast_sync(company_id, {:company_sync, company_id, :done})
       :ok
     else
-      {:error, reason} ->
+      {:error, reason} = error ->
+        mark_error(company_id, reason)
+        error
+    end
+  end
+
+  defp sync_profile_phase(company, source) do
+    company_id = company.id
+
+    with {:ok, profile} <-
+           step(company_id, :profile, fn -> source.fetch_profile(company.cik) end),
+         {:ok, filings} <-
+           step(company_id, :profile, fn -> source.fetch_filings(company.cik) end),
+         {:ok, company} <-
+           step(company_id, :profile, fn -> Companies.sync_profile(company, profile, filings) end) do
+      {:ok, company}
+    end
+  end
+
+  defp sync_facts_phase(company, source) do
+    company_id = company.id
+
+    with {:ok, facts} <-
+           step(company_id, :facts, fn -> source.fetch_financials(company.cik) end),
+         {:ok, _count} <-
+           step(company_id, :facts, fn -> Financials.sync_facts(company.id, facts) end) do
+      {:ok, company}
+    end
+  end
+
+  defp sync_filings_phase(company, source) do
+    step(company.id, :filings, fn -> ingest_filings(company, source) end)
+  end
+
+  defp mark_error(company_id, reason) do
+    case Companies.get_company(company_id) do
+      nil ->
+        :ok
+
+      company ->
         Companies.update_sync_state(company, "error", inspect(reason))
         Companies.broadcast_sync(company_id, {:company_sync, company_id, {:error, reason}})
-        {:error, reason}
     end
   end
 

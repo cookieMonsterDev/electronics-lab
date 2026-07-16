@@ -9,25 +9,34 @@ defmodule Equuleus.LLM.Backend.Ollama do
 
   @behaviour Equuleus.LLM.Backend
 
+  alias Equuleus.HttpUtils
+  alias Equuleus.LLM.Backend.Shared
   alias Equuleus.LLM.StreamParser
 
   @impl true
   def chat(messages, opts \\ []) do
-    body = %{model: model(opts), messages: messages, stream: false}
-    body = maybe_put_tools(body, opts[:tools])
+    with {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- Shared.new_request(__MODULE__, opts) do
+      body =
+        %{model: model, messages: messages, stream: false}
+        |> Shared.maybe_put_tools(opts[:tools])
 
-    opts
-    |> request()
-    |> Req.post(url: "/api/chat", json: body)
-    |> handle_chat_response()
+      req
+      |> Req.post(url: "/api/chat", json: body)
+      |> Shared.handle_chat_response(&normalize_chat/1)
+    end
   end
 
   @impl true
   def stream_chat(messages, tools, opts, pid) do
-    body = %{model: model(opts), messages: messages, stream: true}
-    body = maybe_put_tools(body, tools)
-    req = request(opts)
-    StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
+    with {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- Shared.new_request(__MODULE__, opts) do
+      body =
+        %{model: model, messages: messages, stream: true}
+        |> Shared.maybe_put_tools(tools)
+
+      StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
+    end
   end
 
   defp run_stream(req, body, pid, ref) do
@@ -119,12 +128,14 @@ defmodule Equuleus.LLM.Backend.Ollama do
 
   @impl true
   def embed(texts, opts \\ []) do
-    body = %{model: embed_model(opts), input: texts}
+    with {:ok, embed_model} <- Shared.embed_model(__MODULE__, opts),
+         {:ok, req} <- Shared.new_request(__MODULE__, opts) do
+      body = %{model: embed_model, input: texts}
 
-    opts
-    |> request()
-    |> Req.post(url: "/api/embed", json: body)
-    |> handle_embed_response()
+      req
+      |> Req.post(url: "/api/embed", json: body)
+      |> Shared.handle_embed_response(&extract_embeddings/1)
+    end
   end
 
   @impl true
@@ -160,10 +171,15 @@ defmodule Equuleus.LLM.Backend.Ollama do
   onboarding/settings screen to detect Ollama before relying on it.
   """
   def available?(opts \\ []) do
-    opts
-    |> request(receive_timeout: @availability_check_timeout, retry: false)
-    |> Req.get(url: "/api/tags")
-    |> handle_tags_response()
+    with {:ok, req} <-
+           Shared.new_request(__MODULE__, opts,
+             receive_timeout: @availability_check_timeout,
+             retry: false
+           ) do
+      req
+      |> Req.get(url: "/api/tags")
+      |> handle_tags_response()
+    end
   end
 
   defp handle_tags_response({:ok, %Req.Response{status: 200, body: %{"models" => models}}}) do
@@ -171,35 +187,10 @@ defmodule Equuleus.LLM.Backend.Ollama do
   end
 
   defp handle_tags_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
+    {:error, {:http_error, status, HttpUtils.truncate_body(body)}}
   end
 
   defp handle_tags_response({:error, reason}), do: {:error, reason}
-
-  defp maybe_put_tools(body, tools) when tools in [nil, []], do: body
-  defp maybe_put_tools(body, tools), do: Map.put(body, :tools, tools)
-
-  defp handle_chat_response({:ok, %Req.Response{status: 200, body: body}}) do
-    {:ok, normalize_chat(body)}
-  end
-
-  defp handle_chat_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
-  end
-
-  defp handle_chat_response({:error, reason}), do: {:error, reason}
-
-  defp handle_embed_response(
-         {:ok, %Req.Response{status: 200, body: %{"embeddings" => embeddings}}}
-       ) do
-    {:ok, embeddings}
-  end
-
-  defp handle_embed_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
-  end
-
-  defp handle_embed_response({:error, reason}), do: {:error, reason}
 
   defp normalize_chat(%{"message" => message} = body) do
     tool_calls = normalize_tool_calls(message["tool_calls"])
@@ -213,6 +204,11 @@ defmodule Equuleus.LLM.Backend.Ollama do
     }
   end
 
+  defp normalize_chat(body), do: Shared.unexpected_response(body)
+
+  defp extract_embeddings(%{"embeddings" => embeddings}), do: {:ok, embeddings}
+  defp extract_embeddings(_body), do: :error
+
   defp normalize_tool_calls(nil), do: []
 
   defp normalize_tool_calls(calls) do
@@ -221,29 +217,10 @@ defmodule Equuleus.LLM.Backend.Ollama do
     end)
   end
 
-  defp normalize_stop_reason([_ | _], _done_reason), do: :tool_use
-  defp normalize_stop_reason([], "length"), do: :max_tokens
-  defp normalize_stop_reason([], _done_reason), do: :end_turn
-
-  # A local model's first request after Ollama starts (or after it evicts
-  # an idle model) has to load the weights into memory before it can
-  # generate anything; prompt eval on large tool-result turns can also
-  # take several minutes with no bytes on the wire. Keep this in sync
-  # with (or above) `Equuleus.Chat.Agent`'s stream timeout so Req doesn't
-  # abort first with a less-helpful transport error.
-  @receive_timeout :timer.minutes(10)
-
-  defp request(opts, overrides \\ [receive_timeout: @receive_timeout]) do
-    Req.new([base_url: base_url(opts)] ++ overrides ++ req_options(opts))
+  defp normalize_stop_reason(tool_calls, done_reason) do
+    Shared.stop_reason(tool_calls, done_reason, &map_done_reason/1)
   end
 
-  defp base_url(opts),
-    do: Keyword.get(opts, :base_url, Equuleus.Config.fetch!(__MODULE__, :base_url))
-
-  defp model(opts), do: Keyword.get(opts, :model, Equuleus.Config.fetch!(__MODULE__, :chat_model))
-
-  defp embed_model(opts),
-    do: Keyword.get(opts, :embed_model, Equuleus.Config.fetch!(__MODULE__, :embed_model))
-
-  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
+  defp map_done_reason("length"), do: :max_tokens
+  defp map_done_reason(_done_reason), do: :end_turn
 end

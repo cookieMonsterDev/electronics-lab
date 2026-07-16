@@ -129,6 +129,28 @@ defmodule Equuleus.CompaniesTest do
     assert length(Companies.list_filings(company.id)) == 2
   end
 
+  test "sync_profile/2 refreshes mutable filing fields on conflict" do
+    {:ok, company} = Companies.create_company(company_attrs(%{}))
+    Companies.sync_profile(company, submissions_fixture())
+
+    refreshed =
+      put_in(submissions_fixture(), ["filings", "recent", "primaryDocument"], [
+        "corrected-10k.htm",
+        "nvda-20260426.htm"
+      ])
+
+    Companies.sync_profile(company, refreshed)
+
+    filings = Companies.list_filings(company.id)
+    assert length(filings) == 2
+
+    ten_k = Enum.find(filings, &(&1.form == "10-K"))
+    assert ten_k.primary_document == "corrected-10k.htm"
+
+    assert ten_k.primary_doc_url ==
+             "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/corrected-10k.htm"
+  end
+
   test "update_sync_state/3 stamps last_synced_at only when turning idle" do
     {:ok, company} = Companies.create_company(company_attrs(%{}))
 
@@ -200,5 +222,33 @@ defmodule Equuleus.CompaniesTest do
     })
 
     assert [_one] = Companies.list_recent_filings(1)
+  end
+
+  test "enqueue_sync_all/1 marks every company queued in one shot" do
+    {:ok, nvidia} = Companies.create_company(company_attrs(%{}))
+
+    {:ok, apple} =
+      Companies.create_company(
+        company_attrs(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+      )
+
+    assert :ok = Companies.enqueue_sync_all([nvidia, apple])
+
+    assert Companies.get_company!(nvidia.id).sync_state == "queued"
+    assert Companies.get_company!(apple.id).sync_state == "queued"
+  end
+
+  test "enqueue_sync_all/1 is a no-op for an empty list" do
+    assert :ok = Companies.enqueue_sync_all([])
+  end
+
+  test "unsubscribe_from_sync/1 undoes subscribe_to_sync/1" do
+    {:ok, company} = Companies.create_company(company_attrs(%{}))
+
+    assert :ok = Companies.subscribe_to_sync(company.id)
+    assert :ok = Companies.unsubscribe_from_sync(company.id)
+
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+    refute_receive {:company_sync, _, _}, 50
   end
 end

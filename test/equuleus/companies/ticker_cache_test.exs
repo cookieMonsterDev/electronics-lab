@@ -36,4 +36,51 @@ defmodule Equuleus.Companies.TickerCacheTest do
 
     assert [%{ticker: "NVDA"}] = TickerCache.search("NVDA")
   end
+
+  test "refresh/1 skips malformed rows instead of crashing on schema drift" do
+    Req.Test.stub(Equuleus.Edgar, fn conn ->
+      Req.Test.json(conn, %{
+        "0" => %{"cik_str" => 1_045_810, "ticker" => "NVDA", "title" => "NVIDIA CORP"},
+        "1" => %{"cik" => 320_193, "ticker" => "AAPL", "name" => "Apple Inc."},
+        "2" => %{"ticker" => "BAD"},
+        "3" => "not-a-map"
+      })
+    end)
+
+    assert :ok = TickerCache.refresh()
+    assert [%{ticker: "NVDA"}] = TickerCache.search("NVDA")
+    assert [%{ticker: "AAPL"}] = TickerCache.search("AAPL")
+  end
+
+  test "concurrent cold-cache searches share one refresh" do
+    TickerCache.refresh()
+    :ets.delete_all_objects(:equuleus_ticker_cache)
+
+    parent = self()
+    call_count = :counters.new(1, [])
+
+    Req.Test.stub(Equuleus.Edgar, fn conn ->
+      :counters.add(call_count, 1, 1)
+      # Hold the response briefly so overlapping search/2 callers contend.
+      Process.sleep(50)
+
+      Req.Test.json(conn, %{
+        "0" => %{"cik_str" => 1_045_810, "ticker" => "NVDA", "title" => "NVIDIA CORP"}
+      })
+    end)
+
+    tasks =
+      for i <- 1..4 do
+        Task.async(fn ->
+          Req.Test.allow(Equuleus.Edgar, parent, self())
+          result = TickerCache.search("NVDA")
+          {i, result}
+        end)
+      end
+
+    results = Task.await_many(tasks, 5_000)
+
+    assert Enum.all?(results, fn {_i, found} -> match?([%{ticker: "NVDA"}], found) end)
+    assert :counters.get(call_count, 1) == 1
+  end
 end

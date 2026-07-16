@@ -22,5 +22,9 @@ defmodule Equuleus.Chat.MessageAttachment do
     attachment
     |> cast(attrs, [:message_id, :document_id, :filename, :mime_type])
     |> validate_required([:message_id, :document_id, :filename])
+    |> assoc_constraint(:message)
+    |> assoc_constraint(:document)
+    |> foreign_key_constraint(:message_id)
+    |> foreign_key_constraint(:document_id)
   end
 end

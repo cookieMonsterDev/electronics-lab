@@ -15,6 +15,8 @@ defmodule Equuleus.RAG.FilingExtractor do
   chunk.
   """
 
+  alias Equuleus.HttpUtils
+
   @section_patterns [
     business: ~r/^Item\s*1\.?\s*Business\b/i,
     risk_factors: ~r/^Item\s*1A\.?\s*Risk\s*Factors\b/i,
@@ -27,21 +29,38 @@ defmodule Equuleus.RAG.FilingExtractor do
   @doc """
   Extracts plain text from `html` and splits it into sections, in document
   order. Returns `[%{section: atom() | nil, text: String.t()}]`.
+
+  Raises `ArgumentError` when `html` exceeds `:max_bytes` (default
+  `HttpUtils.default_max_body_bytes/0`), so Floki never builds a tree for
+  a pathological input that somehow bypassed the HTTP-layer check.
   """
-  def extract_sections(html) when is_binary(html) do
-    lines =
-      html
-      |> Floki.parse_document!()
-      |> Floki.filter_out("script, style, head")
-      |> Floki.text(sep: "\n")
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
+  def extract_sections(html, opts \\ []) when is_binary(html) do
+    size = byte_size(html)
+    max_html_bytes = Keyword.get(opts, :max_bytes, HttpUtils.default_max_body_bytes())
+
+    if size > max_html_bytes do
+      raise ArgumentError,
+            "filing HTML is #{size} bytes; max is #{max_html_bytes}"
+    end
+
+    lines = html_to_lines(html)
 
     case section_boundaries(lines) do
       [] -> [%{section: nil, text: Enum.join(lines, "\n")}]
       boundaries -> split_at_boundaries(lines, boundaries)
     end
+  end
+
+  # Parse → text → lines in one pass so the Floki tree is not retained
+  # alongside a second full copy of the document text.
+  defp html_to_lines(html) do
+    html
+    |> Floki.parse_document!()
+    |> Floki.filter_out("script, style, head")
+    |> Floki.text(sep: "\n")
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
   end
 
   defp section_boundaries(lines) do

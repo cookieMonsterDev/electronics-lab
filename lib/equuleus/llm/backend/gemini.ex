@@ -19,58 +19,45 @@ defmodule Equuleus.LLM.Backend.Gemini do
 
   @behaviour Equuleus.LLM.Backend
 
+  alias Equuleus.LLM.Backend.Shared
   alias Equuleus.LLM.StreamParser
 
   @impl true
   def chat(messages, opts \\ []) do
-    case api_key(opts) do
-      nil ->
-        {:error, :missing_api_key}
-
-      api_key ->
-        opts
-        |> request(api_key)
-        |> Req.post(
-          url: "/models/#{model(opts)}:generateContent",
-          json: build_body(messages, opts)
-        )
-        |> handle_chat_response()
+    with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
+         {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- request(opts, api_key) do
+      req
+      |> Req.post(url: "/models/#{model}:generateContent", json: build_body(messages, opts))
+      |> Shared.handle_chat_response(&normalize_chat/1)
     end
   end
 
   @impl true
   def stream_chat(messages, tools, opts, pid) do
-    case api_key(opts) do
-      nil ->
-        {:error, :missing_api_key}
-
-      api_key ->
-        body = build_body(messages, Keyword.put(opts, :tools, tools))
-        req = request(opts, api_key)
-        StreamParser.start_stream_task(fn ref -> run_stream(req, model(opts), body, pid, ref) end)
+    with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
+         {:ok, model} <- Shared.chat_model(__MODULE__, opts),
+         {:ok, req} <- request(opts, api_key) do
+      body = build_body(messages, Keyword.put(opts, :tools, tools))
+      StreamParser.start_stream_task(fn ref -> run_stream(req, model, body, pid, ref) end)
     end
   end
 
   @impl true
   def embed(texts, opts \\ []) do
-    case api_key(opts) do
-      nil ->
-        {:error, :missing_api_key}
+    with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
+         {:ok, model} <- Shared.embed_model(__MODULE__, opts),
+         {:ok, req} <- request(opts, api_key) do
+      body = %{
+        requests:
+          Enum.map(texts, fn text ->
+            %{model: "models/#{model}", content: %{parts: [%{text: text}]}}
+          end)
+      }
 
-      api_key ->
-        model = embed_model(opts)
-
-        body = %{
-          requests:
-            Enum.map(texts, fn text ->
-              %{model: "models/#{model}", content: %{parts: [%{text: text}]}}
-            end)
-        }
-
-        opts
-        |> request(api_key)
-        |> Req.post(url: "/models/#{model}:batchEmbedContents", json: body)
-        |> handle_embed_response()
+      req
+      |> Req.post(url: "/models/#{model}:batchEmbedContents", json: body)
+      |> Shared.handle_embed_response(&extract_embeddings/1)
     end
   end
 
@@ -89,12 +76,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
 
   @impl true
   def test_connection(opts \\ []) do
-    message = %{role: "user", parts: [%{text: "ping"}]}
-
-    case chat([message], Keyword.put_new(opts, :max_tokens, 1)) do
-      {:ok, _response} -> {:ok, %{}}
-      {:error, reason} -> {:error, reason}
-    end
+    Shared.test_chat_connection(__MODULE__, opts, %{role: "user", parts: [%{text: "ping"}]})
   end
 
   defp run_stream(req, model, body, pid, ref) do
@@ -171,7 +153,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
   defp build_body(messages, opts) do
     %{contents: messages}
     |> maybe_put_system(opts[:system])
-    |> maybe_put_tools(opts[:tools])
+    |> Shared.maybe_put_tools(opts[:tools])
     |> maybe_put_generation_config(opts[:max_tokens])
   end
 
@@ -180,23 +162,10 @@ defmodule Equuleus.LLM.Backend.Gemini do
   defp maybe_put_system(body, system),
     do: Map.put(body, :systemInstruction, %{parts: [%{text: system}]})
 
-  defp maybe_put_tools(body, tools) when tools in [nil, []], do: body
-  defp maybe_put_tools(body, tools), do: Map.put(body, :tools, tools)
-
   defp maybe_put_generation_config(body, nil), do: body
 
   defp maybe_put_generation_config(body, max_tokens),
     do: Map.put(body, :generationConfig, %{maxOutputTokens: max_tokens})
-
-  defp handle_chat_response({:ok, %Req.Response{status: 200, body: body}}) do
-    {:ok, normalize_chat(body)}
-  end
-
-  defp handle_chat_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
-  end
-
-  defp handle_chat_response({:error, reason}), do: {:error, reason}
 
   defp normalize_chat(%{"candidates" => [candidate | _]} = body) do
     parts = get_in(candidate, ["content", "parts"]) || []
@@ -242,46 +211,26 @@ defmodule Equuleus.LLM.Backend.Gemini do
   # `finishReason` doesn't distinguish a tool call from a normal
   # completion (both come back as "STOP") — whether `tool_calls` came back
   # non-empty is what actually tells them apart.
-  defp normalize_stop_reason(_finish_reason, [_ | _]), do: :tool_use
-  defp normalize_stop_reason("STOP", []), do: :end_turn
-  defp normalize_stop_reason("MAX_TOKENS", _tool_calls), do: :max_tokens
+  defp normalize_stop_reason(finish_reason, tool_calls) do
+    Shared.stop_reason(tool_calls, finish_reason, &map_finish_reason/1)
+  end
 
-  defp normalize_stop_reason(reason, _tool_calls)
+  defp map_finish_reason("STOP"), do: :end_turn
+  defp map_finish_reason("MAX_TOKENS"), do: :max_tokens
+
+  defp map_finish_reason(reason)
        when reason in ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"],
        do: :refusal
 
-  defp normalize_stop_reason(_other, _tool_calls), do: :error
+  defp map_finish_reason(_other), do: :error
 
-  defp handle_embed_response(
-         {:ok, %Req.Response{status: 200, body: %{"embeddings" => embeddings}}}
-       ) do
+  defp extract_embeddings(%{"embeddings" => embeddings}) do
     {:ok, Enum.map(embeddings, & &1["values"])}
   end
 
-  defp handle_embed_response({:ok, %Req.Response{status: status, body: body}}) do
-    {:error, {:http_error, status, body}}
-  end
-
-  defp handle_embed_response({:error, reason}), do: {:error, reason}
+  defp extract_embeddings(_body), do: :error
 
   defp request(opts, api_key) do
-    Req.new(
-      [
-        base_url: base_url(opts),
-        headers: [{"x-goog-api-key", api_key}]
-      ] ++ req_options(opts)
-    )
+    Shared.new_request(__MODULE__, opts, headers: [{"x-goog-api-key", api_key}])
   end
-
-  defp base_url(opts),
-    do: Keyword.get(opts, :base_url, Equuleus.Config.fetch!(__MODULE__, :base_url))
-
-  defp model(opts), do: Keyword.get(opts, :model, Equuleus.Config.fetch!(__MODULE__, :chat_model))
-
-  defp embed_model(opts),
-    do: Keyword.get(opts, :embed_model, Equuleus.Config.fetch!(__MODULE__, :embed_model))
-
-  defp api_key(opts), do: Keyword.get(opts, :api_key, Equuleus.Config.get(__MODULE__, :api_key))
-
-  defp req_options(opts), do: Equuleus.Config.req_options(__MODULE__, opts)
 end

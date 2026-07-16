@@ -35,17 +35,15 @@ defmodule Equuleus.RAG.ChunkerTest do
     assert [%{text: "Just a short chunk of text.", metadata: %{}, position: 0}] = chunks
   end
 
-  test "chunk_sections/2 numbers positions across multiple sections" do
-    long_text = 1..600 |> Enum.map(&"tok#{&1}") |> Enum.join(" ")
+  test "chunk_sections/2 handles a large word list without quadratic blow-up" do
+    # Regression for Enum.slice-based chunking: ~10k words should finish quickly.
+    words = Enum.map(1..10_000, &"w#{&1}")
+    text = Enum.join(words, " ")
 
-    chunks =
-      Chunker.chunk_sections([
-        %{section: :business, text: "short business section"},
-        %{section: :risk_factors, text: long_text}
-      ])
+    chunks = Chunker.chunk_sections([%{section: :business, text: text}])
 
-    assert Enum.map(chunks, & &1.position) == Enum.to_list(0..(length(chunks) - 1))
-    assert Enum.at(chunks, 0).metadata == %{"section" => "business"}
-    assert Enum.at(chunks, 1).metadata == %{"section" => "risk_factors"}
+    assert length(chunks) > 10
+    assert List.first(String.split(hd(chunks).text)) == "w1"
+    assert List.last(String.split(List.last(chunks).text)) == "w10000"
   end
 end

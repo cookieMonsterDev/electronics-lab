@@ -23,7 +23,10 @@ defmodule EquuleusWeb.OnboardingLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Database.subscribe()
+    if connected?(socket) do
+      Database.subscribe()
+      send(self(), :run_health_checks)
+    end
 
     {:ok,
      socket
@@ -32,11 +35,15 @@ defmodule EquuleusWeb.OnboardingLive do
      |> assign(test_results: %{})
      |> assign(pending_db_migration: nil)
      |> assign(show_welcome_on_startup: false)
+     |> assign(
+       ollama_status: :checking,
+       pdftotext_available?: :checking,
+       pdftotext_hint: TextExtractor.pdftotext_install_hint()
+     )
      |> assign_providers()
      |> assign_backend_drafts()
      |> assign_data_drafts()
-     |> assign_edgar_draft()
-     |> assign_detection()}
+     |> assign_edgar_draft()}
   end
 
   defp assign_providers(socket) do
@@ -350,6 +357,12 @@ defmodule EquuleusWeb.OnboardingLive do
      |> assign_backend_drafts()
      |> assign(materials_dir_draft: Materials.materials_dir())}
   end
+
+  def handle_info(:run_health_checks, socket) do
+    {:noreply, assign_detection(socket)}
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
 
   # --- Commit helpers ------------------------------------------------------
 
@@ -769,7 +782,7 @@ defmodule EquuleusWeb.OnboardingLive do
   attr :embed_backend, :string, required: true
   attr :embed_capable_backends, :list, required: true
   attr :ollama_status, :any, required: true
-  attr :pdftotext_available?, :boolean, required: true
+  attr :pdftotext_available?, :any, required: true
   attr :pdftotext_hint, :string, required: true
 
   defp ai_step(assigns) do
@@ -785,6 +798,8 @@ defmodule EquuleusWeb.OnboardingLive do
         <p>
           <span class="font-semibold">Ollama (local):</span>
           <%= case @ollama_status do %>
+            <% :checking -> %>
+              <span id="ollama-status" class="text-base-content/60">checking…</span>
             <% {:ok, models} -> %>
               <span id="ollama-status" class="text-success">
                 reachable ({length(models)} model(s) available)
@@ -800,10 +815,13 @@ defmodule EquuleusWeb.OnboardingLive do
         </p>
         <p>
           <span class="font-semibold">PDF extraction (pdftotext):</span>
-          <%= if @pdftotext_available? do %>
-            <span id="pdftotext-status" class="text-success">installed</span>
-          <% else %>
-            <span id="pdftotext-status" class="text-warning">not found</span> — {@pdftotext_hint}
+          <%= case @pdftotext_available? do %>
+            <% :checking -> %>
+              <span id="pdftotext-status" class="text-base-content/60">checking…</span>
+            <% true -> %>
+              <span id="pdftotext-status" class="text-success">installed</span>
+            <% false -> %>
+              <span id="pdftotext-status" class="text-warning">not found</span> — {@pdftotext_hint}
           <% end %>
         </p>
       </.panel>

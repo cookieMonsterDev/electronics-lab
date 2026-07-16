@@ -46,6 +46,43 @@ defmodule Equuleus.Materials.TextExtractorTest do
     assert String.trim(text) |> String.split("\n\n") == ["Chapter one.", "Chapter two."]
   end
 
+  test "extract/1 cleans up the EPUB temp directory after extraction" do
+    path = tmp_path(".epub")
+
+    {:ok, {_name, epub_binary}} =
+      :zip.create(
+        ~c"book.epub",
+        [{~c"OEBPS/page.xhtml", "<html><body><p>Hi.</p></body></html>"}],
+        [:memory]
+      )
+
+    File.write!(path, epub_binary)
+
+    before =
+      System.tmp_dir!()
+      |> File.ls!()
+      |> Enum.filter(&String.starts_with?(&1, "equuleus-epub-"))
+      |> MapSet.new()
+
+    assert {:ok, _} = TextExtractor.extract(path)
+
+    after_dirs =
+      System.tmp_dir!()
+      |> File.ls!()
+      |> Enum.filter(&String.starts_with?(&1, "equuleus-epub-"))
+      |> MapSet.new()
+
+    assert MapSet.equal?(before, after_dirs)
+  end
+
+  test "extract/1 returns an error for a malformed .epub" do
+    path = tmp_path(".epub")
+    File.write!(path, "not a zip archive")
+
+    assert {:error, message} = TextExtractor.extract(path)
+    assert message =~ "Couldn't read EPUB"
+  end
+
   test "extract/1 returns an error for unsupported file types" do
     path = tmp_path(".docx")
     File.write!(path, "irrelevant")

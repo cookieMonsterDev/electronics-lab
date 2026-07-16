@@ -12,6 +12,14 @@ defmodule EquuleusWeb.ChatLive do
 
   @attachment_extensions ~w(.pdf .epub .txt .md)
 
+  # Render raw HTML from LLM/filing markdown, then sanitize (ammonia defaults)
+  # before `Phoenix.HTML.raw/1`. `unsafe: true` is required so MDEx emits HTML
+  # that the sanitizer can clean; without it raw tags are omitted entirely.
+  @mdex_options [
+    render: [unsafe: true],
+    sanitize: MDEx.Document.default_sanitize_options()
+  ]
+
   @impl true
   def mount(_params, _session, socket) do
     prompt_presets = Chat.list_prompt_presets()
@@ -26,13 +34,25 @@ defmodule EquuleusWeb.ChatLive do
        conversation: nil,
        composer_key: System.unique_integer([:positive]),
        prompt_presets: prompt_presets,
-       selected_prompt_preset_id: default_prompt_preset_id(prompt_presets)
+       selected_prompt_preset_id: default_prompt_preset_id(prompt_presets),
+       streaming: false,
+       agent_ref: nil,
+       agent_task_pid: nil,
+       turn_texts: %{},
+       token_usage: token_usage([]),
+       citations: %{}
      )
      |> allow_upload(:attachment,
        accept: @attachment_extensions,
        max_entries: 5,
        max_file_size: 20_000_000
      )}
+  end
+
+  @impl true
+  def terminate(_reason, socket) do
+    cancel_agent_task(socket)
+    :ok
   end
 
   defp default_prompt_preset_id(prompt_presets) do
@@ -52,6 +72,7 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_params(_params, _uri, socket) do
     Chat.clear_remembered_conversation()
+    socket = cancel_agent_task(socket)
 
     {:noreply,
      socket
@@ -59,6 +80,7 @@ defmodule EquuleusWeb.ChatLive do
        conversation: nil,
        streaming: false,
        agent_ref: nil,
+       agent_task_pid: nil,
        turn_texts: %{},
        token_usage: token_usage([]),
        citations: %{},
@@ -81,6 +103,8 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   defp load_conversation(socket, id) do
+    socket = cancel_agent_task(socket)
+
     case Chat.get_conversation(id) do
       nil ->
         conversation_not_found(socket)
@@ -96,6 +120,7 @@ defmodule EquuleusWeb.ChatLive do
            conversation: conversation,
            streaming: false,
            agent_ref: nil,
+           agent_task_pid: nil,
            turn_texts: %{},
            token_usage: token_usage(messages),
            citations: citations,
@@ -145,7 +170,7 @@ defmodule EquuleusWeb.ChatLive do
 
       socket = ingest_attachments(socket, user_message)
 
-      {:ok, agent_ref} = Agent.run(conversation, self())
+      {:ok, agent_ref, agent_task_pid} = Agent.run(conversation, self())
 
       {:noreply,
        socket
@@ -154,9 +179,23 @@ defmodule EquuleusWeb.ChatLive do
        |> assign(
          streaming: true,
          agent_ref: agent_ref,
-         turn_texts: %{0 => ""},
+         agent_task_pid: agent_task_pid,
+         turn_texts: %{"turn-0" => ""},
          composer_key: System.unique_integer([:positive])
        )}
+    end
+  end
+
+  def handle_event("stop_generation", _params, socket) do
+    if socket.assigns.streaming do
+      socket = cancel_agent_task(socket)
+
+      {:noreply,
+       socket
+       |> clear_streaming_placeholders()
+       |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -211,6 +250,17 @@ defmodule EquuleusWeb.ChatLive do
         else
           {:noreply, socket}
         end
+    end
+  end
+
+  defp cancel_agent_task(socket) do
+    case socket.assigns[:agent_task_pid] do
+      pid when is_pid(pid) ->
+        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
+        assign(socket, agent_task_pid: nil, agent_ref: nil)
+
+      _ ->
+        socket
     end
   end
 
@@ -273,18 +323,21 @@ defmodule EquuleusWeb.ChatLive do
         extract_path = tmp_path <> Path.extname(entry.client_name)
         File.cp!(tmp_path, extract_path)
 
-        result =
-          with {:ok, text} <- TextExtractor.extract(extract_path),
-               {:ok, {document, _status}} <-
-                 RAG.ingest_chat_upload(message, entry.client_name, text) do
-            Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
-            :ok
-          else
-            {:error, reason} -> {:error, entry.client_name, reason}
-          end
+        try do
+          result =
+            with {:ok, text} <- TextExtractor.extract(extract_path),
+                 {:ok, {document, _status}} <-
+                   RAG.ingest_chat_upload(message, entry.client_name, text) do
+              Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
+              :ok
+            else
+              {:error, reason} -> {:error, entry.client_name, reason}
+            end
 
-        File.rm(extract_path)
-        {:ok, result}
+          {:ok, result}
+        after
+          _ = File.rm(extract_path)
+        end
       end)
 
     failed = Enum.filter(results, &match?({:error, _filename, _reason}, &1))
@@ -363,7 +416,7 @@ defmodule EquuleusWeb.ChatLive do
     {:noreply,
      socket
      |> bump_conversation_in_sidebar()
-     |> assign(streaming: false, agent_ref: nil)}
+     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil)}
   end
 
   def handle_info({:agent_done, _ref}, socket), do: {:noreply, socket}
@@ -373,7 +426,7 @@ defmodule EquuleusWeb.ChatLive do
      socket
      |> stream_insert(:messages, stop_reason_notice(reason))
      |> bump_conversation_in_sidebar()
-     |> assign(streaming: false, agent_ref: nil)}
+     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil)}
   end
 
   def handle_info({:agent_stopped, _ref, _reason}, socket), do: {:noreply, socket}
@@ -385,7 +438,7 @@ defmodule EquuleusWeb.ChatLive do
      socket
      |> clear_streaming_placeholders()
      |> stream_insert(:messages, error_message(error_text))
-     |> assign(streaming: false, agent_ref: nil, turn_texts: %{})
+     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})
      |> put_flash(:error, "The assistant hit an error.")}
   end
 
@@ -401,7 +454,10 @@ defmodule EquuleusWeb.ChatLive do
   defp bump_conversation_in_sidebar(socket), do: socket
 
   defp clear_streaming_placeholders(socket) do
-    Enum.reduce(0..Agent.max_iterations(), socket, fn iteration, sock ->
+    # Iterations are 0-indexed and stop before `@max_iterations`, so the
+    # last possible placeholder is `max_iterations - 1` (not inclusive of
+    # `max_iterations` itself).
+    Enum.reduce(0..(Agent.max_iterations() - 1), socket, fn iteration, sock ->
       stream_delete(sock, :messages, streaming_placeholder(iteration, ""))
     end)
   end
@@ -533,6 +589,8 @@ defmodule EquuleusWeb.ChatLive do
 
   defp decorate_message(message, _citations), do: message
 
+  # Stream deltas as plain text (escaped by HEEx) — full markdown+citation
+  # render runs once on `:agent_turn_result` via `decorate_message/2`.
   defp streaming_placeholder(iteration, ""),
     do: %{id: "turn-#{iteration}", role: :thinking, content: "", rendered_html: nil}
 
@@ -541,7 +599,7 @@ defmodule EquuleusWeb.ChatLive do
       id: "turn-#{iteration}",
       role: :assistant,
       content: text,
-      rendered_html: render_markdown_html(text, %{})
+      rendered_html: nil
     }
   end
 
@@ -549,7 +607,7 @@ defmodule EquuleusWeb.ChatLive do
   defp render_markdown_html("", _citations), do: ""
 
   defp render_markdown_html(text, citations) do
-    text |> linkify_citations(citations) |> MDEx.to_html!()
+    text |> linkify_citations(citations) |> MDEx.to_html!(@mdex_options)
   end
 
   @citation_pattern ~r/\[source:(\d+)\]/
@@ -563,7 +621,11 @@ defmodule EquuleusWeb.ChatLive do
     Regex.replace(@citation_pattern, text, fn full, n_str ->
       case citation_lookup(citations, n_str) do
         %{url: url, title: title} when is_binary(url) and url != "" ->
-          "[#{n_str}](#{url} \"#{markdown_safe(title)}\")"
+          if safe_citation_url?(url) do
+            "[#{n_str}](#{url} \"#{markdown_safe(title)}\")"
+          else
+            "**[#{n_str}: #{markdown_safe(title)}]**"
+          end
 
         %{title: title} when is_binary(title) ->
           "**[#{n_str}: #{markdown_safe(title)}]**"
@@ -580,6 +642,15 @@ defmodule EquuleusWeb.ChatLive do
       _ -> nil
     end
   end
+
+  defp safe_citation_url?(url) when is_binary(url) do
+    uri = URI.parse(url)
+    uri.scheme in ["http", "https"] and is_binary(uri.host) and uri.host != ""
+  rescue
+    _ -> false
+  end
+
+  defp safe_citation_url?(_), do: false
 
   defp markdown_safe(text), do: String.replace(text || "", ["\"", "[", "]", "(", ")"], "")
 
@@ -759,13 +830,24 @@ defmodule EquuleusWeb.ChatLive do
               </div>
               <div class="mt-1 flex flex-col gap-2">
                 <.button
+                  :if={not @streaming}
                   type="submit"
                   variant="primary"
-                  disabled={@streaming}
                   class="btn btn-sm btn-primary border-0"
                 >
                   <.icon name="hero-paper-airplane" class="size-4" />
                 </.button>
+                <button
+                  :if={@streaming}
+                  type="button"
+                  id="stop-generation"
+                  phx-click="stop_generation"
+                  class="btn btn-sm btn-ghost border border-base-content/20"
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                >
+                  <.icon name="hero-stop" class="size-4" />
+                </button>
                 <label
                   class={[
                     "btn btn-ghost btn-sm",

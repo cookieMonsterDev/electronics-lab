@@ -14,22 +14,31 @@ defmodule Equuleus.Scraper do
   request; used in tests to inject a `Req.Test` plug).
   """
 
+  alias Equuleus.HttpUtils
+
   @doc """
   Fetches `url` and extracts its readable text (drops script/style/nav/
   header/footer, keeps the rest). Returns `{:error, :disallowed_by_robots_txt}`
   if the host's robots.txt blanket-disallows the path.
+
+  Streams the page body and aborts once `:max_bytes` (default 25 MB) is
+  exceeded — `{:error, {:body_too_large, bytes_seen}}`. Malformed HTML is
+  returned as `{:error, {:html_parse_error, reason}}` rather than raising.
   """
   def fetch_article(url, opts \\ []) do
-    with :ok <- check_robots(url, opts),
-         {:ok, html} <- get(url, opts) do
-      {:ok, extract_text(html)}
+    max_bytes = Keyword.get(opts, :max_bytes, HttpUtils.default_max_body_bytes())
+
+    with :ok <- check_robots(url, opts, max_bytes),
+         {:ok, html} <- get(url, opts, max_bytes),
+         {:ok, text} <- extract_text(html) do
+      {:ok, text}
     end
   end
 
-  defp check_robots(url, opts) do
+  defp check_robots(url, opts, max_bytes) do
     uri = URI.parse(url)
 
-    case get("#{uri.scheme}://#{uri.authority}/robots.txt", opts) do
+    case get("#{uri.scheme}://#{uri.authority}/robots.txt", opts, max_bytes) do
       {:ok, robots_txt} ->
         if allowed?(robots_txt, uri.path || "/"),
           do: :ok,
@@ -44,12 +53,14 @@ defmodule Equuleus.Scraper do
   end
 
   defp allowed?(robots_txt, path) do
+    normalized_path = String.downcase(path)
+
     robots_txt
     |> String.split("\n")
     |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
     |> wildcard_disallow_rules()
     |> Enum.reject(&(&1 == ""))
-    |> Enum.all?(&(not String.starts_with?(path, &1)))
+    |> Enum.all?(&(not String.starts_with?(normalized_path, &1)))
   end
 
   defp wildcard_disallow_rules(lines) do
@@ -71,28 +82,36 @@ defmodule Equuleus.Scraper do
   end
 
   defp extract_text(html) do
-    html
-    |> Floki.parse_document!()
-    |> Floki.filter_out("script")
-    |> Floki.filter_out("style")
-    |> Floki.filter_out("nav")
-    |> Floki.filter_out("header")
-    |> Floki.filter_out("footer")
-    |> Floki.text(sep: "\n")
-    |> String.trim()
+    with {:ok, document} <- Floki.parse_document(html) do
+      text =
+        document
+        |> Floki.filter_out("script")
+        |> Floki.filter_out("style")
+        |> Floki.filter_out("nav")
+        |> Floki.filter_out("header")
+        |> Floki.filter_out("footer")
+        |> Floki.text(sep: "\n")
+        |> String.trim()
+
+      {:ok, text}
+    else
+      {:error, reason} -> {:error, {:html_parse_error, reason}}
+    end
+  rescue
+    e -> {:error, {:html_parse_error, Exception.message(e)}}
   end
 
-  defp get(url, opts) do
+  defp get(url, opts, max_bytes) do
     [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
     |> Keyword.merge(req_options(opts))
-    |> Req.request()
+    |> HttpUtils.request_capped(max_bytes)
     |> handle_response()
   end
 
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}
 
   defp handle_response({:ok, %Req.Response{status: status, body: body}}),
-    do: {:error, {:http_error, status, Equuleus.HttpUtils.truncate_body(body)}}
+    do: {:error, {:http_error, status, HttpUtils.truncate_body(body)}}
 
   defp handle_response({:error, reason}), do: {:error, reason}
 

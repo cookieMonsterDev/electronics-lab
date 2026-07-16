@@ -31,7 +31,11 @@ defmodule EquuleusWeb.CompaniesLive do
         status: status
       )
 
-    if connected?(socket), do: subscribe_to_companies(companies)
+    new_ids = MapSet.new(Enum.map(companies, & &1.id))
+
+    if connected?(socket) do
+      sync_subscriptions(socket.assigns.subscribed_company_ids, new_ids)
+    end
 
     {:noreply,
      socket
@@ -41,13 +45,14 @@ defmodule EquuleusWeb.CompaniesLive do
        sort_dir: sort_dir,
        status: status,
        companies_count: length(companies),
-       subscribed_company_ids: MapSet.new(Enum.map(companies, & &1.id))
+       subscribed_company_ids: new_ids
      )
      |> stream(:companies, companies, reset: true)}
   end
 
-  defp subscribe_to_companies(companies) do
-    Enum.each(companies, &Companies.subscribe_to_sync(&1.id))
+  defp sync_subscriptions(old_ids, new_ids) do
+    Enum.each(MapSet.difference(old_ids, new_ids), &Companies.unsubscribe_from_sync/1)
+    Enum.each(MapSet.difference(new_ids, old_ids), &Companies.subscribe_to_sync/1)
   end
 
   @impl true
@@ -73,17 +78,24 @@ defmodule EquuleusWeb.CompaniesLive do
   def handle_event("update_all", _params, socket) do
     # Always enqueue active companies only — archived rows stay frozen even
     # when the current filter shows "All".
-    companies = Companies.list_companies(status: "active")
-    :ok = Companies.enqueue_sync_all(companies)
+    active = Companies.list_companies(status: "active")
+    :ok = Companies.enqueue_sync_all(active)
+
+    # One re-query for refreshed sync_state; only stream_insert rows that
+    # match the current filter (e.g. Archived view must not gain active rows).
+    refreshed = Companies.list_companies(status: "active")
 
     socket =
-      Enum.reduce(companies, socket, fn company, acc ->
-        updated = Companies.get_company!(company.id)
-        stream_insert(acc, :companies, updated)
+      Enum.reduce(refreshed, socket, fn company, acc ->
+        if visible_in_current_filter?(company, socket.assigns) do
+          stream_insert(acc, :companies, company)
+        else
+          acc
+        end
       end)
 
     flash =
-      case length(companies) do
+      case length(active) do
         0 -> "No active companies to update."
         1 -> "Queued 1 company for update."
         n -> "Queued #{n} companies for update."
@@ -178,12 +190,17 @@ defmodule EquuleusWeb.CompaniesLive do
         {:noreply, put_flash(socket, :error, "That company no longer exists.")}
 
       company ->
-        {:ok, _} = Companies.delete_company(company)
+        case Companies.delete_company(company) do
+          {:ok, _} ->
+            {:noreply,
+             socket
+             |> assign(companies_count: socket.assigns.companies_count - 1)
+             |> stream_delete(:companies, company)}
 
-        {:noreply,
-         socket
-         |> assign(companies_count: socket.assigns.companies_count - 1)
-         |> stream_delete(:companies, company)}
+          {:error, changeset} ->
+            {:noreply,
+             put_flash(socket, :error, "Couldn't delete company: #{error_summary(changeset)}")}
+        end
     end
   end
 
@@ -200,6 +217,27 @@ defmodule EquuleusWeb.CompaniesLive do
     else
       {:noreply, socket}
     end
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
+  defp visible_in_current_filter?(company, assigns) do
+    status_ok? =
+      case assigns.status do
+        nil -> true
+        "" -> true
+        status -> company.status == status
+      end
+
+    search = assigns.search || ""
+
+    search_ok? =
+      search == "" or
+        String.contains?(String.downcase(company.name || ""), String.downcase(search)) or
+        String.contains?(String.downcase(company.ticker || ""), String.downcase(search)) or
+        String.contains?(company.cik || "", search)
+
+    status_ok? and search_ok?
   end
 
   defp build_path(socket, overrides) do

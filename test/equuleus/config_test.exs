@@ -2,7 +2,7 @@ defmodule Equuleus.ConfigTest do
   # Exercises the DB-backed `Equuleus.Settings` override, so this needs a
   # sandbox connection. Uses a fake, otherwise-unused module/key pair (not
   # a real config consumer like Equuleus.Edgar) so this can't collide with
-  # `:persistent_term` cache entries any other test in the suite touches.
+  # Settings cache entries any other test in the suite touches.
   use Equuleus.DataCase, async: false
 
   alias Equuleus.Config

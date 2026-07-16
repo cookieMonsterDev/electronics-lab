@@ -52,11 +52,21 @@ defmodule Equuleus.RAG.Chunker do
 
   defp chunk_words(words, size, overlap) do
     step = max(size - overlap, 1)
+    tuple = List.to_tuple(words)
+    len = tuple_size(tuple)
 
-    0
-    |> Stream.iterate(&(&1 + step))
-    |> Stream.map(&Enum.slice(words, &1, size))
-    |> Enum.take_while(&(&1 != []))
+    chunk_tuple(tuple, len, 0, size, step, [])
+  end
+
+  # Index into a tuple instead of repeated `Enum.slice/3` on the full list
+  # (which is O(n²) as the start offset grows).
+  defp chunk_tuple(_tuple, len, start, _size, _step, acc) when start >= len,
+    do: Enum.reverse(acc)
+
+  defp chunk_tuple(tuple, len, start, size, step, acc) do
+    take = min(size, len - start)
+    chunk = for i <- start..(start + take - 1), do: elem(tuple, i)
+    chunk_tuple(tuple, len, start + step, size, step, [chunk | acc])
   end
 
   defp section_metadata(nil), do: %{}

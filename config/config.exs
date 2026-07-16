@@ -27,6 +27,9 @@ config :equuleus, Oban,
   repo: Equuleus.Repo,
   queues: [sync: 2, ingest: 2, embed: 2],
   plugins: [
+    # Drop completed/discarded/cancelled jobs after 7 days so the SQLite
+    # oban_jobs table doesn't grow unboundedly on long-lived installs.
+    {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
     {Oban.Plugins.Cron,
      crontab: [
        # Sundays at 03:00 — SEC's own bulk ticker file rebuilds nightly.

@@ -1,9 +1,11 @@
 defmodule Equuleus.RAG.Document do
   @moduledoc """
   A unified RAG source record — one row per ingested filing/material/chat
-  upload, deduped by `content_hash` so re-running a sync doesn't re-embed
-  unchanged content. `chunks` (and their `chunk_embeddings` vectors) hang
-  off this via `document_id`.
+  upload, deduped by `{source_type, source_id, content_hash}` so re-running
+  a sync doesn't re-embed unchanged content for that source, while the same
+  text ingested under different sources (e.g. material vs chat upload) stays
+  as separate documents. `chunks` (and their `chunk_embeddings` vectors)
+  hang off this via `document_id`.
   """
   use Ecto.Schema
   import Ecto.Changeset
@@ -35,6 +37,6 @@ defmodule Equuleus.RAG.Document do
       :token_count
     ])
     |> validate_required([:source_type, :source_id, :content_hash])
-    |> unique_constraint(:content_hash)
+    |> unique_constraint([:source_type, :source_id, :content_hash])
   end
 end

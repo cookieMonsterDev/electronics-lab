@@ -12,10 +12,12 @@ defmodule Equuleus.Settings do
 
   ## Cache
 
-  Reads are cached in `:persistent_term`, populated lazily. Puts write
-  through to SQLite and update the cache so the next get sees the new
-  value with no stale window. Cache entries distinguish "found" from
-  "not set" so a stored `nil` isn't confused with a miss.
+  Reads are cached in a supervised ETS table (`Equuleus.Settings.Cache`),
+  populated lazily. Puts write through to SQLite and update the cache so
+  the next get sees the new value with no stale window. Cache entries
+  distinguish "found" from "not set" so a stored `nil` isn't confused with
+  a miss. Only confirmed DB lookups are cached — transient read failures
+  return `:not_found` without poisoning the cache.
 
   ## Resilience
 
@@ -25,7 +27,7 @@ defmodule Equuleus.Settings do
   """
 
   alias Equuleus.Repo
-  alias Equuleus.Settings.{SecretSetting, Setting}
+  alias Equuleus.Settings.{Cache, SecretSetting, Setting}
 
   @doc """
   Fetches `key`'s value, decoded from its stored JSON, or `default` when
@@ -69,7 +71,7 @@ defmodule Equuleus.Settings do
   end
 
   @doc """
-  Erases every cached read. `cache_key/2` has no database path in it, so a
+  Erases every cached read. Cache keys have no database path in them, so a
   `get`/`get_secret` cached before `Equuleus.Database.switch_to/1` rebinds
   `Equuleus.Repo` to a different file would otherwise keep serving the
   previous database's values (including decrypted secrets) until each key
@@ -77,32 +79,37 @@ defmodule Equuleus.Settings do
   """
   @spec clear_cache() :: :ok
   def clear_cache do
-    for {{__MODULE__, _schema, _key} = cache_key, _value} <- :persistent_term.get() do
-      :persistent_term.erase(cache_key)
-    end
-
-    :ok
+    Cache.clear()
   end
 
   defp fetch(schema, key) do
     key = to_string(key)
     cache_key = cache_key(schema, key)
 
-    case :persistent_term.get(cache_key, :__equuleus_settings_uncached__) do
-      :__equuleus_settings_uncached__ ->
-        result = fetch_from_db(schema, key)
-        :persistent_term.put(cache_key, result)
-        result
-
-      cached ->
+    case Cache.lookup(cache_key) do
+      {:ok, cached} ->
         cached
+
+      :miss ->
+        case fetch_from_db(schema, key) do
+          {:ok, result} ->
+            Cache.put(cache_key, result)
+            result
+
+          :not_found ->
+            # Transient DB/decode failures — do not cache.
+            :not_found
+        end
     end
   end
 
+  # Returns `{:ok, cached_result}` for confirmed lookups (`{:ok, value}` or
+  # `:not_found`), or bare `:not_found` when the read raised — callers must
+  # not cache the latter.
   defp fetch_from_db(schema, key) do
     case Repo.get_by(schema, key: key) do
-      nil -> :not_found
-      row -> {:ok, Jason.decode!(row.value)}
+      nil -> {:ok, :not_found}
+      row -> {:ok, {:ok, Jason.decode!(row.value)}}
     end
   rescue
     # The settings store is a best-effort override layer ahead of
@@ -123,10 +130,10 @@ defmodule Equuleus.Settings do
       conflict_target: :key
     )
 
-    :persistent_term.put(cache_key(schema, key), {:ok, value})
+    Cache.put(cache_key(schema, key), {:ok, value})
 
     :ok
   end
 
-  defp cache_key(schema, key), do: {__MODULE__, schema, key}
+  defp cache_key(schema, key), do: {schema, key}
 end

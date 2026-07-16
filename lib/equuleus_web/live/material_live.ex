@@ -32,7 +32,12 @@ defmodule EquuleusWeb.MaterialLive do
       {:noreply, assign(socket, material: material)}
     else
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't queue re-processing: #{inspect(reason)}")}
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Couldn't queue re-processing: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
+         )}
     end
   end
 
@@ -42,7 +47,12 @@ defmodule EquuleusWeb.MaterialLive do
         {:noreply, push_navigate(socket, to: ~p"/materials")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't delete material: #{inspect(reason)}")}
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Couldn't delete material: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
+         )}
     end
   end
 
@@ -55,6 +65,8 @@ defmodule EquuleusWeb.MaterialLive do
   end
 
   def handle_info({:material_ingest, _other_id, _message}, socket), do: {:noreply, socket}
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
 
   defp apply_ingest_message(socket, :done) do
     socket
@@ -79,12 +91,12 @@ defmodule EquuleusWeb.MaterialLive do
   end
 
   defp assign_material_data(socket, material) do
+    # Load chunks for preview only — do not keep the full document in assigns.
     document = RAG.material_document(material.id)
 
     assign(socket,
       page_title: material.title,
       material: material,
-      document: document,
       chunk_count: if(document, do: length(document.chunks), else: 0),
       preview: preview_text(document)
     )

@@ -13,13 +13,20 @@ defmodule Equuleus.BootstrapTest do
     original = if File.exists?(path), do: File.read!(path)
 
     on_exit(fn ->
+      for corrupt <- Path.wildcard(path <> ".corrupt.*"), do: File.rm(corrupt)
+
       case original do
-        nil -> File.rm(path)
-        contents -> File.write!(path, contents)
+        nil ->
+          File.rm(path)
+
+        contents ->
+          File.write!(path, contents)
+          _ = File.chmod(path, 0o600)
       end
     end)
 
     File.rm(path)
+    for corrupt <- Path.wildcard(path <> ".corrupt.*"), do: File.rm(corrupt)
 
     :ok
   end
@@ -33,6 +40,8 @@ defmodule Equuleus.BootstrapTest do
     assert is_binary(bootstrap.secret_key_base)
     assert byte_size(bootstrap.secret_key_base) > 0
     assert File.exists?(Paths.bootstrap_path())
+    assert_owner_only_permissions!(Paths.bootstrap_path())
+    assert_owner_only_dir!(Paths.data_dir())
   end
 
   test "reuses an existing bootstrap file's values instead of regenerating them" do
@@ -47,16 +56,33 @@ defmodule Equuleus.BootstrapTest do
              database_path: "/tmp/custom.db",
              secret_key_base: "abc123"
            }
+
+    assert_owner_only_permissions!(path)
   end
 
-  test "regenerates the file when its contents are missing/malformed" do
+  test "raises and backs up when the file exists but is malformed JSON" do
     path = Paths.bootstrap_path()
     File.write!(path, "not json")
 
-    bootstrap = Bootstrap.load_or_create()
+    assert_raise RuntimeError, ~r/malformed/, fn ->
+      Bootstrap.load_or_create()
+    end
 
-    assert bootstrap.database_path == Paths.default_database_path()
-    assert {:ok, %{}} = path |> File.read!() |> Jason.decode()
+    assert File.exists?(path)
+    assert File.read!(path) == "not json"
+    assert [_backup] = Path.wildcard(path <> ".corrupt.*")
+  end
+
+  test "raises and backs up when required keys are missing" do
+    path = Paths.bootstrap_path()
+    File.write!(path, Jason.encode!(%{"database_path" => "/tmp/only-path.db"}))
+
+    assert_raise RuntimeError, ~r/malformed/, fn ->
+      Bootstrap.load_or_create()
+    end
+
+    assert File.exists?(path)
+    assert [_backup] = Path.wildcard(path <> ".corrupt.*")
   end
 
   describe "put_database_path/1" do
@@ -71,6 +97,7 @@ defmodule Equuleus.BootstrapTest do
       updated = Bootstrap.put_database_path("/tmp/new.db")
 
       assert updated == %{database_path: "/tmp/new.db", secret_key_base: "keep-me-secret"}
+      assert_owner_only_permissions!(path)
 
       # Round-trips through the file, so the next boot reads the new path.
       assert Bootstrap.load_or_create() == %{
@@ -87,6 +114,17 @@ defmodule Equuleus.BootstrapTest do
       assert updated.database_path == "/tmp/fresh.db"
       assert is_binary(updated.secret_key_base) and byte_size(updated.secret_key_base) > 0
       assert File.exists?(Paths.bootstrap_path())
+      assert_owner_only_permissions!(Paths.bootstrap_path())
     end
+  end
+
+  defp assert_owner_only_permissions!(path) do
+    {:ok, %{mode: mode}} = File.stat(path)
+    assert Bitwise.band(mode, 0o777) == 0o600
+  end
+
+  defp assert_owner_only_dir!(path) do
+    {:ok, %{mode: mode}} = File.stat(path)
+    assert Bitwise.band(mode, 0o777) == 0o700
   end
 end

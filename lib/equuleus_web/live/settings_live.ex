@@ -330,7 +330,7 @@ defmodule EquuleusWeb.SettingsLive do
              |> assign(pending_db_reembed: nil)
              |> put_flash(
                :error,
-               "Couldn't switch the embedding backend: #{inspect(reason)}"
+               "Couldn't switch the embedding backend: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
              )}
         end
     end
@@ -398,7 +398,7 @@ defmodule EquuleusWeb.SettingsLive do
          put_flash(
            socket,
            :error,
-           "Couldn't determine #{backend}'s embedding dimension: #{inspect(reason)}"
+           "Couldn't determine #{backend}'s embedding dimension: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
          )}
     end
   end
@@ -415,7 +415,10 @@ defmodule EquuleusWeb.SettingsLive do
       {:error, reason} ->
         socket
         |> assign(pending_embed_switch: nil)
-        |> put_flash(:error, "Couldn't switch the embedding backend: #{inspect(reason)}")
+        |> put_flash(
+          :error,
+          "Couldn't switch the embedding backend: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
+        )
     end
   end
 
@@ -438,6 +441,8 @@ defmodule EquuleusWeb.SettingsLive do
      |> assign(current_database_path: path)
      |> check_embedding_conflict()}
   end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
 
   defp do_create_database(path, socket) do
     case Database.create_new(path) do
@@ -497,7 +502,7 @@ defmodule EquuleusWeb.SettingsLive do
         put_flash(
           socket,
           :error,
-          "Switched database, but couldn't verify its embedding dimension (#{inspect(reason)}). " <>
+          "Switched database, but couldn't verify its embedding dimension (#{EquuleusWeb.LLMErrorMessage.format(reason)}). " <>
             "Vector search may be inconsistent until you re-embed."
         )
     end
