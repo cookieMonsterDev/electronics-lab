@@ -12,6 +12,7 @@ defmodule Equuleus.Application do
         Equuleus.Vault,
         Equuleus.Persistence,
         {Task.Supervisor, name: Equuleus.TaskSupervisor},
+        Equuleus.Chat.RunTracker,
         Equuleus.Edgar.RateLimiter,
         EquuleusWeb.Endpoint
       ] ++ desktop_window_children()

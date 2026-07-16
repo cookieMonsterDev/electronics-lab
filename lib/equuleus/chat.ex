@@ -11,9 +11,12 @@ defmodule Equuleus.Chat do
   alias Equuleus.Chat.Message
   alias Equuleus.Chat.MessageAttachment
   alias Equuleus.Chat.PromptPreset
+  alias Equuleus.Chat.RunTracker
   alias Equuleus.LLM
   alias Equuleus.Repo
   alias Equuleus.Settings
+
+  @pubsub Equuleus.PubSub
 
   # Remembered across primary-nav hops so Chat → Companies → Chat restores
   # the open thread instead of landing on the empty composer.
@@ -94,7 +97,35 @@ defmodule Equuleus.Chat do
     conversation |> Conversation.changeset(attrs) |> Repo.update()
   end
 
-  def delete_conversation(%Conversation{} = conversation), do: Repo.delete(conversation)
+  def delete_conversation(%Conversation{} = conversation) do
+    # Generation is independent of ChatLive — stop it when the thread goes away.
+    _ = RunTracker.cancel(conversation.id)
+    Repo.delete(conversation)
+  end
+
+  @doc "PubSub topic for an in-flight agent run on `conversation_id`."
+  def agent_topic(conversation_id), do: "chat_agent:#{conversation_id}"
+
+  def subscribe_agent(conversation_id),
+    do: Phoenix.PubSub.subscribe(@pubsub, agent_topic(conversation_id))
+
+  def unsubscribe_agent(conversation_id),
+    do: Phoenix.PubSub.unsubscribe(@pubsub, agent_topic(conversation_id))
+
+  def broadcast_agent(conversation_id, message),
+    do: Phoenix.PubSub.broadcast(@pubsub, agent_topic(conversation_id), message)
+
+  @doc "Returns the active agent run for `conversation_id`, or `nil`."
+  @spec active_agent_run(integer()) :: RunTracker.run() | nil
+  def active_agent_run(conversation_id), do: RunTracker.get(conversation_id)
+
+  @doc "Cancels an in-flight agent run for `conversation_id`, if any."
+  @spec cancel_agent_run(integer()) :: :ok | {:ok, reference()}
+  def cancel_agent_run(conversation_id), do: RunTracker.cancel(conversation_id)
+
+  @doc "Cancels every in-flight agent run (test cleanup)."
+  @spec cancel_all_agent_runs() :: :ok
+  def cancel_all_agent_runs, do: RunTracker.cancel_all()
 
   @doc "Bumps a conversation's `updated_at` so it sorts to the top of the sidebar."
   def touch_conversation(%Conversation{id: id}) do

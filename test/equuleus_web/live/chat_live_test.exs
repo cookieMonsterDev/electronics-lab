@@ -6,25 +6,49 @@ defmodule EquuleusWeb.ChatLiveTest do
   import Phoenix.LiveViewTest
 
   alias Equuleus.Chat
+  alias Equuleus.Chat.Conversation
+  alias Equuleus.Chat.Message
   alias Equuleus.Companies
+  alias Equuleus.Config
+  alias Equuleus.LLM
+  alias Equuleus.Repo
+  alias Equuleus.Settings
+
+  setup do
+    # Agents outlive ChatLive (reattach via RunTracker). Cancel leftovers
+    # before wiping rows so orphaned tasks cannot hold the SQLite writer
+    # after the previous test's sandbox owner exits.
+    Chat.cancel_all_agent_runs()
+    on_exit(&Chat.cancel_all_agent_runs/0)
+
+    # Committed leftovers in equuleus_test.db are still visible under the
+    # SQLite sandbox owner — clear chat rows and pin the backend so stubs
+    # targeting Anthropic (the documented default) actually get hit.
+    Repo.delete_all(Message)
+    Repo.delete_all(Conversation)
+    Settings.put(Config.settings_key(LLM, :default_backend), "anthropic")
+    :ok
+  end
 
   # A brand-new conversation defaults to the "anthropic" backend (see
   # Equuleus.LLM.default_backend/0), so the "first message" flow needs an
   # Anthropic SSE stub, not an Ollama one.
+  defp anthropic_sse(events) do
+    Enum.map_join(events, "", fn {event, data} ->
+      "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
+    end)
+  end
+
   defp stub_anthropic_reply(text) do
     body =
-      Enum.map_join(
-        [
-          {"content_block_start",
-           %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
-          {"content_block_delta",
-           %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: text}}},
-          {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
-          {"message_stop", %{type: "message_stop"}}
-        ],
-        "",
-        fn {event, data} -> "event: #{event}\ndata: #{Jason.encode!(data)}\n\n" end
-      )
+      anthropic_sse([
+        {"content_block_start",
+         %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+        {"content_block_delta",
+         %{type: "content_block_delta", index: 0, delta: %{type: "text_delta", text: text}}},
+        {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
+        {"message_stop", %{type: "message_stop"}}
+      ])
 
     Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
       Plug.Conn.send_resp(conn, 200, body)
@@ -662,6 +686,174 @@ defmodule EquuleusWeb.ChatLiveTest do
     refute has_element?(view, "#stop-generation")
     refute has_element?(view, "input[type='file'][disabled]")
     assert render(view) =~ "Done"
+  end
+
+  test "keeps generation running across Chat → Companies → Chat remount", %{conn: conn} do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+
+      receive do
+        :release_stream -> :ok
+      after
+        5_000 -> raise "timed out waiting to release Anthropic stub"
+      end
+
+      body =
+        Enum.map_join(
+          [
+            {"content_block_start",
+             %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+            {"content_block_delta",
+             %{
+               type: "content_block_delta",
+               index: 0,
+               delta: %{type: "text_delta", text: "Still here"}
+             }},
+            {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
+            {"message_stop", %{type: "message_stop"}}
+          ],
+          "",
+          fn {event, data} -> "event: #{event}\ndata: #{Jason.encode!(data)}\n\n" end
+        )
+
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, request_pid}, 2_000
+    eventually(fn -> has_element?(view, "[data-role='thinking']") end)
+
+    eventually(fn -> match?([_ | _], Chat.list_conversations()) end)
+    [%{id: conversation_id} | _] = Chat.list_conversations()
+    assert Chat.active_agent_run(conversation_id)
+
+    # Simulate primary-nav hop: CompaniesLive replaces ChatLive.
+    {:ok, _companies_view, _html} = live(conn, ~p"/companies")
+    assert Chat.active_agent_run(conversation_id)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation_id}")
+    eventually(fn -> has_element?(view, "[data-role='thinking']") end)
+    assert has_element?(view, "#stop-generation")
+
+    send(request_pid, :release_stream)
+
+    eventually(fn -> render(view) =~ "Still here" end)
+    refute has_element?(view, "[data-role='thinking']")
+    refute Chat.active_agent_run(conversation_id)
+  end
+
+  test "partial streamed text survives Chat → Companies → Chat remount", %{conn: conn} do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+
+      receive do
+        :release_stream -> :ok
+      after
+        5_000 -> raise "timed out waiting to release Anthropic stub"
+      end
+
+      body =
+        anthropic_sse([
+          {"content_block_start",
+           %{type: "content_block_start", index: 0, content_block: %{type: "text", text: ""}}},
+          {"content_block_delta",
+           %{
+             type: "content_block_delta",
+             index: 0,
+             delta: %{type: "text_delta", text: "Partial answer"}
+           }},
+          {"message_delta", %{type: "message_delta", delta: %{stop_reason: "end_turn"}}},
+          {"message_stop", %{type: "message_stop"}}
+        ])
+
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, request_pid}, 2_000
+    eventually(fn -> has_element?(view, "[data-role='thinking']") end)
+
+    eventually(fn -> match?([_ | _], Chat.list_conversations()) end)
+    [%{id: conversation_id} | _] = Chat.list_conversations()
+    assert Chat.active_agent_run(conversation_id)
+
+    # Simulate deltas that landed before the LiveView remounted — the tracker
+    # is what ChatLive restores from on remount (Req.Test can't mid-stream).
+    :ok = Equuleus.Chat.RunTracker.append_delta(conversation_id, 0, "Partial")
+
+    eventually(fn ->
+      match?(%{turn_texts: %{"turn-0" => "Partial"}}, Chat.active_agent_run(conversation_id))
+    end)
+
+    {:ok, _companies_view, _html} = live(conn, ~p"/companies")
+    assert Chat.active_agent_run(conversation_id)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation_id}")
+    eventually(fn -> render(view) =~ "Partial" end)
+    assert has_element?(view, "#stop-generation")
+
+    send(request_pid, :release_stream)
+
+    # Tracker prefix is UI-only; the persisted turn is LLM text (" answer").
+    # Remount survival is asserted above — here we only need a clean finish.
+    eventually(fn ->
+      has_element?(view, "[data-role='assistant']") and render(view) =~ "answer"
+    end)
+
+    refute has_element?(view, "[data-role='thinking']")
+    refute Chat.active_agent_run(conversation_id)
+  end
+
+  test "stop generating still works after Chat → Companies → Chat remount", %{conn: conn} do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, _request_pid}, 2_000
+    eventually(fn -> has_element?(view, "#stop-generation") end)
+
+    eventually(fn -> match?([_ | _], Chat.list_conversations()) end)
+    [%{id: conversation_id} | _] = Chat.list_conversations()
+    assert Chat.active_agent_run(conversation_id)
+
+    {:ok, _companies_view, _html} = live(conn, ~p"/companies")
+    assert Chat.active_agent_run(conversation_id)
+
+    {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation_id}")
+    eventually(fn -> has_element?(view, "#stop-generation") end)
+
+    view
+    |> element("#stop-generation")
+    |> render_click()
+
+    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    refute has_element?(view, "#stop-generation")
+    refute has_element?(view, "[data-role='thinking']")
+    refute Chat.active_agent_run(conversation_id)
   end
 
   test "stop generating cancels the in-flight agent task and re-enables the composer", %{

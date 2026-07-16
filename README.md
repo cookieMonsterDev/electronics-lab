@@ -131,10 +131,14 @@ npm run e2e:install
 npm run e2e
 ```
 
-The default scenario expects **NVIDIA (NVDA)** already tracked (use
-`e2e/seed_nvidia.sh`), selects the **ollama** backend, asks a short question,
-and asserts thinking → assistant reply with no inline error. Set
-`EQUULEUS_BASE_URL` if the server is not on `http://localhost:4000`.
+The default scenarios expect **NVIDIA (NVDA)** already tracked (use
+`e2e/seed_nvidia.sh`), select the **ollama** backend, and cover:
+
+- thinking → assistant reply with no inline error
+- Chat → Companies → Chat while a reply is in flight (generation must
+  survive the LiveView remount)
+
+Set `EQUULEUS_BASE_URL` if the server is not on `http://localhost:4000`.
 
 For non-UI agent/tool grounding against a live backend, see
 `mix equuleus.eval --backend ollama`.

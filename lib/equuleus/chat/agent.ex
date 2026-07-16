@@ -33,6 +33,7 @@ defmodule Equuleus.Chat.Agent do
   require Logger
 
   alias Equuleus.Chat
+  alias Equuleus.Chat.RunTracker
   alias Equuleus.Chat.Tools
   alias Equuleus.LLM
 
@@ -61,19 +62,26 @@ defmodule Equuleus.Chat.Agent do
 
   @doc """
   Starts the agent loop for `conversation` in a supervised task, returning
-  `{:ok, ref, task_pid}` immediately. Callers (e.g. ChatLive) should store
-  `task_pid` and cancel via `Task.Supervisor.terminate_child/2` on navigate
-  away, LiveView `terminate/2`, or a "stop generating" action.
+  `{:ok, ref, task_pid}` immediately.
+
+  Progress is broadcast on `Chat.agent_topic/1` so LiveViews can reattach
+  after a remount, and optionally also sent to `notify_pid` (tests/evals).
+  Callers that want to cancel should use `Chat.cancel_agent_run/1` (or
+  `Task.Supervisor.terminate_child/2` on `task_pid`) — do **not** cancel
+  merely because ChatLive navigated away.
   """
-  @spec run(map(), pid()) :: {:ok, reference(), pid()}
-  def run(conversation, pid) do
+  @spec run(map(), pid() | nil) :: {:ok, reference(), pid()}
+  def run(conversation, notify_pid \\ nil) do
     ref = make_ref()
 
     {:ok, task_pid} =
       Task.Supervisor.start_child(Equuleus.TaskSupervisor, fn ->
-        run_loop(conversation, ref, pid)
+        run_loop(conversation, ref, notify_pid)
       end)
 
+    # Register from the caller so we never `receive` inside a LiveView
+    # GenServer callback (that handshake deadlocks the LV event loop).
+    :ok = RunTracker.register(conversation.id, ref, task_pid)
     {:ok, ref, task_pid}
   end
 
@@ -82,15 +90,15 @@ defmodule Equuleus.Chat.Agent do
   # than the bug it's supervising against), so without this rescue an
   # unhandled exception here would vanish silently and leave the UI stuck
   # on "thinking" forever instead of surfacing an error.
-  defp run_loop(conversation, ref, pid) do
-    loop(conversation, ref, pid, 0)
+  defp run_loop(conversation, ref, notify_pid) do
+    loop(conversation, ref, notify_pid, 0)
   rescue
     exception ->
-      send(pid, {:agent_error, ref, {:exception, exception}})
+      notify(conversation.id, notify_pid, {:agent_error, ref, {:exception, exception}})
       reraise exception, __STACKTRACE__
   end
 
-  defp loop(conversation, ref, pid, iteration) when iteration < @max_iterations do
+  defp loop(conversation, ref, notify_pid, iteration) when iteration < @max_iterations do
     # `backend_tool_defs/1` and `to_backend_message/2` below only match the
     # known backend names — a conversation created against a backend this
     # build no longer registers (a stale row after a backend is removed,
@@ -104,22 +112,22 @@ defmodule Equuleus.Chat.Agent do
       case LLM.stream_chat(conversation.backend, messages, tools, opts, self()) do
         {:ok, stream_ref, stream_pid} ->
           case with_stream_cleanup(stream_pid, fn ->
-                 await_stream(stream_ref, stream_pid, ref, iteration, pid)
+                 await_stream(stream_ref, stream_pid, conversation.id, ref, iteration, notify_pid)
                end) do
-            {:ok, response} -> handle_turn(conversation, response, ref, pid, iteration)
-            {:error, reason} -> send(pid, {:agent_error, ref, reason})
+            {:ok, response} -> handle_turn(conversation, response, ref, notify_pid, iteration)
+            {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
           end
 
         {:error, reason} ->
-          send(pid, {:agent_error, ref, reason})
+          notify(conversation.id, notify_pid, {:agent_error, ref, reason})
       end
     else
-      {:error, reason} -> send(pid, {:agent_error, ref, reason})
+      {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
     end
   end
 
-  defp loop(_conversation, ref, pid, _iteration) do
-    send(pid, {:agent_error, ref, :max_iterations_reached})
+  defp loop(conversation, ref, notify_pid, _iteration) do
+    notify(conversation.id, notify_pid, {:agent_error, ref, :max_iterations_reached})
   end
 
   # A reaper monitors this agent task and kills `stream_pid` if we are
@@ -150,11 +158,11 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
-  defp await_stream(stream_ref, task_pid, ref, iteration, pid) do
+  defp await_stream(stream_ref, task_pid, conversation_id, ref, iteration, notify_pid) do
     receive do
       {:llm_stream_delta, ^stream_ref, text} ->
-        send(pid, {:agent_turn_delta, ref, iteration, text})
-        await_stream(stream_ref, task_pid, ref, iteration, pid)
+        notify(conversation_id, notify_pid, {:agent_turn_delta, ref, iteration, text})
+        await_stream(stream_ref, task_pid, conversation_id, ref, iteration, notify_pid)
 
       {:llm_stream_end, ^stream_ref, response} ->
         {:ok, response}
@@ -176,15 +184,20 @@ defmodule Equuleus.Chat.Agent do
   defp stream_timeout,
     do: Application.get_env(:equuleus, __MODULE__, [])[:stream_timeout] || @stream_timeout
 
-  defp handle_turn(conversation, %{stop_reason: :tool_use} = response, ref, pid, iteration) do
+  defp handle_turn(conversation, %{stop_reason: :tool_use} = response, ref, notify_pid, iteration) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
-        send(pid, {:agent_turn_result, ref, iteration, message, response.tool_calls})
+        notify(
+          conversation.id,
+          notify_pid,
+          {:agent_turn_result, ref, iteration, message, response.tool_calls}
+        )
+
         run_tools(conversation, response.tool_calls)
-        loop(conversation, ref, pid, iteration + 1)
+        loop(conversation, ref, notify_pid, iteration + 1)
 
       {:error, changeset} ->
-        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+        notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
     end
   end
 
@@ -192,31 +205,60 @@ defmodule Equuleus.Chat.Agent do
   # (possibly partial) content persisted and shown — the message isn't
   # lost — but the loop doesn't report `:agent_done`, since that's reserved
   # for a genuine natural stop the UI can treat as a clean, complete answer.
-  defp handle_turn(conversation, %{stop_reason: reason} = response, ref, pid, iteration)
+  defp handle_turn(conversation, %{stop_reason: reason} = response, ref, notify_pid, iteration)
        when reason in [:max_tokens, :refusal, :error] do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
-        send(pid, {:agent_turn_result, ref, iteration, message, []})
+        notify(conversation.id, notify_pid, {:agent_turn_result, ref, iteration, message, []})
         Chat.touch_conversation(conversation)
-        send(pid, {:agent_stopped, ref, reason})
+        notify(conversation.id, notify_pid, {:agent_stopped, ref, reason})
 
       {:error, changeset} ->
-        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+        notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
     end
   end
 
   # :end_turn / :pause_turn — a genuine natural stop.
-  defp handle_turn(conversation, response, ref, pid, iteration) do
+  defp handle_turn(conversation, response, ref, notify_pid, iteration) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
-        send(pid, {:agent_turn_result, ref, iteration, message, []})
+        notify(conversation.id, notify_pid, {:agent_turn_result, ref, iteration, message, []})
         Chat.touch_conversation(conversation)
-        send(pid, {:agent_done, ref})
+        notify(conversation.id, notify_pid, {:agent_done, ref})
 
       {:error, changeset} ->
-        send(pid, {:agent_error, ref, {:persist_failed, changeset}})
+        notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
     end
   end
+
+  defp notify(conversation_id, notify_pid, message) do
+    track_run(conversation_id, message)
+    Chat.broadcast_agent(conversation_id, message)
+    if is_pid(notify_pid), do: send(notify_pid, message)
+    :ok
+  end
+
+  defp track_run(conversation_id, {:agent_turn_delta, _ref, iteration, text}) do
+    RunTracker.append_delta(conversation_id, iteration, text)
+  end
+
+  defp track_run(conversation_id, {:agent_turn_result, _ref, iteration, _message, tool_calls}) do
+    RunTracker.record_turn_result(conversation_id, iteration, tool_calls)
+  end
+
+  defp track_run(conversation_id, {:agent_done, ref}) do
+    RunTracker.finish(conversation_id, ref)
+  end
+
+  defp track_run(conversation_id, {:agent_stopped, ref, _reason}) do
+    RunTracker.finish(conversation_id, ref)
+  end
+
+  defp track_run(conversation_id, {:agent_error, ref, _reason}) do
+    RunTracker.finish(conversation_id, ref)
+  end
+
+  defp track_run(_conversation_id, _message), do: :ok
 
   defp persist_assistant_turn(conversation, response) do
     content_blocks =

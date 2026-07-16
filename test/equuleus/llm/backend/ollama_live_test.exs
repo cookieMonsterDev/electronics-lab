@@ -7,14 +7,19 @@ defmodule Equuleus.LLM.Backend.OllamaLiveTest do
 
   alias Equuleus.LLM.Backend.Ollama
 
+  @ollama_base "http://127.0.0.1:11434"
   @live_opts [req_options: [], receive_timeout: 60_000]
 
-  setup do
-    case Req.get("http://127.0.0.1:11434/api/tags", receive_timeout: 2_000) do
-      {:ok, %{status: 200}} -> :ok
-      _ -> {:skip, "Ollama is not running at http://127.0.0.1:11434"}
-    end
-  end
+  # `{:skip, reason}` is not a valid setup return on Elixir 1.17 — tag the
+  # module instead. `skip: nil` (Ollama up) does not skip; a binary does.
+  @ollama_skip_reason (case Req.get("#{@ollama_base}/api/tags",
+                              receive_timeout: 500,
+                              retry: false
+                            ) do
+                         {:ok, %{status: 200}} -> nil
+                         _ -> "Ollama is not running at #{@ollama_base}"
+                       end)
+  @moduletag skip: @ollama_skip_reason
 
   test "available?/1 lists installed models from the local daemon" do
     assert {:ok, models} = Ollama.available?(@live_opts)

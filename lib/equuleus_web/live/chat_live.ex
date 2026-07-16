@@ -38,6 +38,7 @@ defmodule EquuleusWeb.ChatLive do
        streaming: false,
        agent_ref: nil,
        agent_task_pid: nil,
+       agent_subscription_id: nil,
        turn_texts: %{},
        token_usage: token_usage([]),
        citations: %{}
@@ -51,7 +52,9 @@ defmodule EquuleusWeb.ChatLive do
 
   @impl true
   def terminate(_reason, socket) do
-    cancel_agent_task(socket)
+    # Leave in-flight agents running — Chat → Companies → Chat remounts this
+    # LiveView and must be able to reattach via PubSub + RunTracker.
+    unsubscribe_agent(socket)
     :ok
   end
 
@@ -72,7 +75,7 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_params(_params, _uri, socket) do
     Chat.clear_remembered_conversation()
-    socket = cancel_agent_task(socket)
+    socket = unsubscribe_agent(socket)
 
     {:noreply,
      socket
@@ -91,9 +94,9 @@ defmodule EquuleusWeb.ChatLive do
      |> stream(:messages, [], reset: true)}
   end
 
-  defp load_conversation(%{assigns: %{conversation: %{id: id}}} = socket, id) do
-    # Already loaded (e.g. we just created this conversation and patched to
-    # its URL) — avoid resetting the stream and losing in-flight state.
+  defp load_conversation(%{assigns: %{conversation: %{id: id}, streaming: true}} = socket, id) do
+    # Already loaded with an in-flight run (e.g. we just created this
+    # conversation and patched to its URL) — avoid resetting the stream.
     Chat.remember_conversation(id)
 
     {:noreply,
@@ -102,9 +105,17 @@ defmodule EquuleusWeb.ChatLive do
      |> assign_chat_nav_path()}
   end
 
-  defp load_conversation(socket, id) do
-    socket = cancel_agent_task(socket)
+  defp load_conversation(%{assigns: %{conversation: %{id: id}}} = socket, id) do
+    Chat.remember_conversation(id)
 
+    {:noreply,
+     socket
+     |> maybe_attach_active_run()
+     |> stream(:conversations, Chat.list_conversations(), reset: true)
+     |> assign_chat_nav_path()}
+  end
+
+  defp load_conversation(socket, id) do
     case Chat.get_conversation(id) do
       nil ->
         conversation_not_found(socket)
@@ -118,24 +129,23 @@ defmodule EquuleusWeb.ChatLive do
          socket
          |> assign(
            conversation: conversation,
-           streaming: false,
-           agent_ref: nil,
-           agent_task_pid: nil,
-           turn_texts: %{},
            token_usage: token_usage(messages),
            citations: citations,
            page_title: conversation.title || "Chat"
          )
-         |> assign_chat_nav_path()
+         |> subscribe_agent(conversation.id)
          |> stream(:conversations, Chat.list_conversations(), reset: true)
          |> stream(:messages, decorate_messages(visible_messages(messages), citations),
            reset: true
-         )}
+         )
+         |> attach_active_run()
+         |> assign_chat_nav_path()}
     end
   end
 
   defp conversation_not_found(socket) do
     Chat.clear_remembered_conversation()
+    socket = unsubscribe_agent(socket)
 
     {:noreply,
      socket
@@ -151,6 +161,81 @@ defmodule EquuleusWeb.ChatLive do
       end
 
     assign(socket, :chat_nav_path, path)
+  end
+
+  defp subscribe_agent(socket, conversation_id) do
+    if connected?(socket) do
+      case socket.assigns.agent_subscription_id do
+        ^conversation_id ->
+          socket
+
+        old_id ->
+          if old_id, do: Chat.unsubscribe_agent(old_id)
+          :ok = Chat.subscribe_agent(conversation_id)
+          assign(socket, agent_subscription_id: conversation_id)
+      end
+    else
+      socket
+    end
+  end
+
+  defp unsubscribe_agent(socket) do
+    case socket.assigns[:agent_subscription_id] do
+      nil ->
+        socket
+
+      conversation_id ->
+        Chat.unsubscribe_agent(conversation_id)
+        assign(socket, agent_subscription_id: nil)
+    end
+  end
+
+  defp maybe_attach_active_run(%{assigns: %{streaming: true}} = socket), do: socket
+  defp maybe_attach_active_run(socket), do: attach_active_run(socket)
+
+  defp attach_active_run(%{assigns: %{conversation: nil}} = socket) do
+    assign(socket, streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})
+  end
+
+  defp attach_active_run(socket) do
+    case Chat.active_agent_run(socket.assigns.conversation.id) do
+      nil ->
+        assign(socket, streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})
+
+      run ->
+        socket
+        |> assign(
+          streaming: true,
+          agent_ref: run.ref,
+          agent_task_pid: run.task_pid,
+          turn_texts: run.turn_texts
+        )
+        |> restore_streaming_ui(run)
+    end
+  end
+
+  defp restore_streaming_ui(socket, run) do
+    socket =
+      Enum.reduce(run.tool_indicators, socket, fn {iteration, tool_calls}, sock ->
+        stream_insert(sock, :messages, tool_call_indicator(iteration, tool_calls))
+      end)
+
+    socket =
+      Enum.reduce(run.turn_texts, socket, fn {"turn-" <> iter, text}, sock ->
+        case Integer.parse(iter) do
+          {iteration, ""} -> stream_insert(sock, :messages, streaming_placeholder(iteration, text))
+          _ -> sock
+        end
+      end)
+
+    pending = run.pending_iteration
+    pending_key = "turn-#{pending}"
+
+    if Map.has_key?(run.turn_texts, pending_key) do
+      socket
+    else
+      stream_insert(socket, :messages, streaming_placeholder(pending, ""))
+    end
   end
 
   @impl true
@@ -169,8 +254,9 @@ defmodule EquuleusWeb.ChatLive do
         Chat.create_message(conversation.id, %{role: :user, content: content})
 
       socket = ingest_attachments(socket, user_message)
+      socket = subscribe_agent(socket, conversation.id)
 
-      {:ok, agent_ref, agent_task_pid} = Agent.run(conversation, self())
+      {:ok, agent_ref, agent_task_pid} = Agent.run(conversation)
 
       {:noreply,
        socket
@@ -254,13 +340,20 @@ defmodule EquuleusWeb.ChatLive do
   end
 
   defp cancel_agent_task(socket) do
-    case socket.assigns[:agent_task_pid] do
-      pid when is_pid(pid) ->
-        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
+    case socket.assigns.conversation do
+      %{id: conversation_id} ->
+        _ = Chat.cancel_agent_run(conversation_id)
         assign(socket, agent_task_pid: nil, agent_ref: nil)
 
       _ ->
-        socket
+        case socket.assigns[:agent_task_pid] do
+          pid when is_pid(pid) ->
+            _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
+            assign(socket, agent_task_pid: nil, agent_ref: nil)
+
+          _ ->
+            socket
+        end
     end
   end
 

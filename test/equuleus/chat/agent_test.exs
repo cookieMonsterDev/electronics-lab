@@ -8,6 +8,12 @@ defmodule Equuleus.Chat.AgentTest do
   alias Equuleus.Companies
   alias Equuleus.Financials
 
+  setup do
+    Chat.cancel_all_agent_runs()
+    on_exit(&Chat.cancel_all_agent_runs/0)
+    :ok
+  end
+
   defp ndjson(lines), do: Enum.map_join(lines, "\n", &Jason.encode!/1)
 
   test "run/2 streams and persists a single text-only turn" do
@@ -379,6 +385,7 @@ defmodule Equuleus.Chat.AgentTest do
     # Old tool pair must be dropped entirely; recent user message kept.
     roles = Enum.map(messages, & &1["role"])
     assert "tool" not in roles
+
     refute Enum.any?(messages, fn msg ->
              get_in(msg, ["tool_calls"]) != nil or
                (is_list(msg["content"]) and
