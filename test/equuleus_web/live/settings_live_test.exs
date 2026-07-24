@@ -404,10 +404,15 @@ defmodule EquuleusWeb.SettingsLiveTest do
     test "renders the current EDGAR/scraper user agents and explains why they're needed", %{
       conn: conn
     } do
-      {:ok, _view, html} = live(conn, ~p"/settings")
+      {:ok, view, html} = live(conn, ~p"/settings")
+      edgar_ua = Config.get(Equuleus.Edgar, :user_agent)
+      scraper_ua = Config.get(Equuleus.Scraper, :user_agent)
 
       assert html =~ "fair-access"
-      assert html =~ "Equuleus/test (test@example.com)"
+      assert has_element?(view, "#edgar-user-agent")
+      assert has_element?(view, "#scraper-user-agent")
+      assert render(view) =~ ~s(value="#{edgar_ua}")
+      assert render(view) =~ ~s(value="#{scraper_ua}")
     end
 
     test "saving EDGAR settings persists through Equuleus.Settings", %{conn: conn} do

@@ -298,17 +298,18 @@ defmodule EquuleusWeb.CompaniesLive do
         </:actions>
       </.header>
 
-      <div class="flex flex-wrap items-center gap-3 mb-4">
+      <div class="mb-3 flex flex-wrap items-center gap-3">
         <input
           id="company-search"
-          type="text"
+          type="search"
           value={@search}
           placeholder="Search by name, ticker, or CIK…"
+          aria-label="Search companies"
           class="input input-bordered input-sm w-full max-w-xs"
           phx-keyup="search"
           phx-debounce="300"
         />
-        <div class="join">
+        <div class="join" role="group" aria-label="Filter by status">
           <button
             id="filter-status-all"
             class={["btn btn-sm join-item", is_nil(@status) && "btn-active"]}
@@ -340,7 +341,7 @@ defmodule EquuleusWeb.CompaniesLive do
         No companies yet. Add one to start building the knowledge base.
       </.empty_state>
 
-      <table :if={@companies_count > 0} class="table table-zebra">
+      <table :if={@companies_count > 0} class="table table-sm table-zebra">
         <thead>
           <tr>
             <.sortable_th

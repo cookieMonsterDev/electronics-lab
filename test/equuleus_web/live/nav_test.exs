@@ -3,37 +3,46 @@ defmodule EquuleusWeb.NavTest do
 
   import Phoenix.LiveViewTest
 
-  test "chat page renders and highlights the chat nav link", %{conn: conn} do
+  test "chat page renders and highlights chat in the pages menu", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#messages-empty")
-    assert has_element?(view, "#nav-chat.text-primary")
-    refute has_element?(view, "#nav-companies.text-primary")
+    assert has_element?(view, "#main-content")
+    assert has_element?(view, "#menu-chat.text-primary")
+    refute has_element?(view, "#menu-companies.text-primary")
+    assert has_element?(view, "#new-conversation")
+    assert has_element?(view, "#conversation-search")
+    assert has_element?(view, "#sidebar-settings")
+    refute has_element?(view, "#nav-chat")
   end
 
-  test "companies page renders and highlights the companies nav link", %{conn: conn} do
+  test "companies page highlights companies in the settings menu", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/companies")
 
     assert has_element?(view, "#add-company-button")
-    assert has_element?(view, "#nav-companies.text-primary")
+    assert has_element?(view, "#menu-companies.text-primary")
+    refute has_element?(view, "#menu-chat.text-primary")
+    assert has_element?(view, "#conversation-search")
+    assert has_element?(view, "#conversations")
   end
 
-  test "materials page renders and highlights the materials nav link", %{conn: conn} do
+  test "materials page highlights materials in the settings menu", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/materials")
 
     assert has_element?(view, "#add-material-button")
-    assert has_element?(view, "#nav-materials.text-primary")
+    assert has_element?(view, "#menu-materials.text-primary")
   end
 
-  test "nav links navigate between pages", %{conn: conn} do
+  test "settings menu links navigate between pages", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
     {:ok, view, _html} =
       view
-      |> element("#nav-companies")
+      |> element("#menu-companies")
       |> render_click()
       |> follow_redirect(conn, ~p"/companies")
 
     assert has_element?(view, "#add-company-button")
+    assert has_element?(view, "#menu-companies.text-primary")
   end
 end

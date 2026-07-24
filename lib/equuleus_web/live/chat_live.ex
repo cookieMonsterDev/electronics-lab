@@ -9,6 +9,7 @@ defmodule EquuleusWeb.ChatLive do
   alias Equuleus.LLM.Pricing
   alias Equuleus.Materials.TextExtractor
   alias Equuleus.RAG
+  alias EquuleusWeb.Components.ConversationSidebar
 
   @attachment_extensions ~w(.pdf .epub .txt .md)
 
@@ -27,9 +28,7 @@ defmodule EquuleusWeb.ChatLive do
     {:ok,
      socket
      |> stream_configure(:messages, dom_id: &message_dom_id/1)
-     |> stream_configure(:conversations, dom_id: &"conversation-#{&1.id}")
      |> stream(:messages, [])
-     |> stream(:conversations, [])
      |> assign(
        conversation: nil,
        composer_key: System.unique_integer([:positive]),
@@ -90,7 +89,6 @@ defmodule EquuleusWeb.ChatLive do
        page_title: "Chat"
      )
      |> assign_chat_nav_path()
-     |> stream(:conversations, Chat.list_conversations(), reset: true)
      |> stream(:messages, [], reset: true)}
   end
 
@@ -99,10 +97,7 @@ defmodule EquuleusWeb.ChatLive do
     # conversation and patched to its URL) — avoid resetting the stream.
     Chat.remember_conversation(id)
 
-    {:noreply,
-     socket
-     |> stream(:conversations, Chat.list_conversations(), reset: true)
-     |> assign_chat_nav_path()}
+    {:noreply, assign_chat_nav_path(socket)}
   end
 
   defp load_conversation(%{assigns: %{conversation: %{id: id}}} = socket, id) do
@@ -111,7 +106,6 @@ defmodule EquuleusWeb.ChatLive do
     {:noreply,
      socket
      |> maybe_attach_active_run()
-     |> stream(:conversations, Chat.list_conversations(), reset: true)
      |> assign_chat_nav_path()}
   end
 
@@ -134,7 +128,6 @@ defmodule EquuleusWeb.ChatLive do
            page_title: conversation.title || "Chat"
          )
          |> subscribe_agent(conversation.id)
-         |> stream(:conversations, Chat.list_conversations(), reset: true)
          |> stream(:messages, decorate_messages(visible_messages(messages), citations),
            reset: true
          )
@@ -223,8 +216,11 @@ defmodule EquuleusWeb.ChatLive do
     socket =
       Enum.reduce(run.turn_texts, socket, fn {"turn-" <> iter, text}, sock ->
         case Integer.parse(iter) do
-          {iteration, ""} -> stream_insert(sock, :messages, streaming_placeholder(iteration, text))
-          _ -> sock
+          {iteration, ""} ->
+            stream_insert(sock, :messages, streaming_placeholder(iteration, text))
+
+          _ ->
+            sock
         end
       end)
 
@@ -321,24 +317,6 @@ defmodule EquuleusWeb.ChatLive do
     end
   end
 
-  def handle_event("delete_conversation", %{"id" => id}, socket) do
-    case Chat.get_conversation(id) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "That conversation no longer exists.")}
-
-      conversation ->
-        {:ok, _} = Chat.delete_conversation(conversation)
-
-        socket = stream_delete(socket, :conversations, conversation)
-
-        if socket.assigns.conversation && socket.assigns.conversation.id == conversation.id do
-          {:noreply, push_patch(socket, to: ~p"/")}
-        else
-          {:noreply, socket}
-        end
-    end
-  end
-
   defp cancel_agent_task(socket) do
     case socket.assigns.conversation do
       %{id: conversation_id} ->
@@ -366,11 +344,20 @@ defmodule EquuleusWeb.ChatLive do
 
     socket
     |> assign(conversation: conversation)
-    |> stream_insert(:conversations, conversation, at: 0)
+    |> refresh_conversation_sidebar()
     |> push_patch(to: ~p"/conversations/#{conversation.id}")
   end
 
   defp ensure_conversation(socket, _title_source), do: socket
+
+  defp refresh_conversation_sidebar(socket) do
+    send_update(ConversationSidebar,
+      id: "conversation-sidebar",
+      refresh: System.unique_integer([:positive])
+    )
+
+    socket
+  end
 
   # Only sets `system_prompt_override` when the picker was moved off the
   # default preset — leaving it nil for the default (or an untouched
@@ -421,7 +408,13 @@ defmodule EquuleusWeb.ChatLive do
             with {:ok, text} <- TextExtractor.extract(extract_path),
                  {:ok, {document, _status}} <-
                    RAG.ingest_chat_upload(message, entry.client_name, text) do
-              Chat.create_attachment(message.id, document.id, entry.client_name, entry.client_type)
+              Chat.create_attachment(
+                message.id,
+                document.id,
+                entry.client_name,
+                entry.client_type
+              )
+
               :ok
             else
               {:error, reason} -> {:error, entry.client_name, reason}
@@ -540,7 +533,7 @@ defmodule EquuleusWeb.ChatLive do
   defp bump_conversation_in_sidebar(%{assigns: %{conversation: %{id: id}}} = socket) do
     case Chat.get_conversation(id) do
       nil -> socket
-      conversation -> stream_insert(socket, :conversations, conversation, at: 0)
+      _conversation -> refresh_conversation_sidebar(socket)
     end
   end
 
@@ -669,9 +662,6 @@ defmodule EquuleusWeb.ChatLive do
   defp blank_content?(content) when is_binary(content),
     do: String.trim(content) == ""
 
-  defp active?(nil, _id), do: false
-  defp active?(%{id: current_id}, id), do: current_id == id
-
   defp decorate_messages(messages, citations),
     do: Enum.map(messages, &decorate_message(&1, citations))
 
@@ -772,194 +762,178 @@ defmodule EquuleusWeb.ChatLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active_tab={:chat} chat_nav_path={@chat_nav_path}>
-      <div class="flex gap-4 h-[calc(100vh-8rem)]">
-        <.panel class="w-64 shrink-0 p-3 flex flex-col overflow-hidden">
-          <.link
-            patch={~p"/"}
-            id="new-conversation"
-            class="btn btn-primary btn-sm w-full mb-3 shrink-0"
-          >
-            <.icon name="hero-plus" class="size-4" /> New chat
-          </.link>
-
-          <ul id="conversations" phx-update="stream" class="space-y-1 flex-1 min-h-0 overflow-y-auto">
-            <li :for={{dom_id, conversation} <- @streams.conversations} id={dom_id}>
-              <.list_nav_item
-                patch={~p"/conversations/#{conversation.id}"}
-                active={active?(@conversation, conversation.id)}
+    <Layouts.app
+      flash={@flash}
+      active_tab={:chat}
+      chat_nav_path={@chat_nav_path}
+      active_conversation_id={@conversation && @conversation.id}
+      main_class="p-0 overflow-hidden"
+    >
+      <div class="flex h-full min-h-0 flex-col">
+        <div
+          :if={is_nil(@conversation)}
+          class="flex shrink-0 items-center gap-2 border-b border-base-200 px-3 py-2.5 sm:px-4"
+        >
+          <label for="prompt-preset-picker" class="text-xs text-base-content/60">
+            Scenario
+          </label>
+          <form phx-change="select_prompt_preset" id="prompt-preset-form">
+            <select id="prompt-preset-picker" name="prompt_preset_id" class="select select-sm">
+              <option
+                :for={preset <- @prompt_presets}
+                value={preset.id}
+                selected={preset.id == @selected_prompt_preset_id}
               >
-                {conversation.title || "New conversation"}
-                <:actions>
-                  <button
-                    type="button"
-                    phx-click="delete_conversation"
-                    phx-value-id={conversation.id}
-                    class="opacity-0 group-hover:opacity-100 text-base-content/50 hover:text-error"
-                    aria-label="Delete conversation"
-                  >
-                    <.icon name="hero-trash" class="size-3.5" />
-                  </button>
-                </:actions>
-              </.list_nav_item>
-            </li>
-          </ul>
-        </.panel>
+                {preset.name}
+              </option>
+            </select>
+          </form>
+        </div>
 
-        <.panel class="flex-1 flex flex-col p-4 min-w-0">
-          <div
-            :if={is_nil(@conversation)}
-            class="flex items-center gap-2 mb-3"
-          >
-            <label for="prompt-preset-picker" class="text-xs text-base-content/60">
-              Scenario
-            </label>
-            <form phx-change="select_prompt_preset" id="prompt-preset-form">
-              <select id="prompt-preset-picker" name="prompt_preset_id" class="select select-sm">
+        <div
+          :if={@conversation}
+          class="flex shrink-0 items-center justify-between gap-3 border-b border-base-200 px-3 py-2.5 sm:px-4"
+        >
+          <h1 class="truncate text-base font-semibold">{@conversation.title}</h1>
+          <div class="flex shrink-0 items-center gap-3">
+            <span id="token-usage" class="whitespace-nowrap text-xs text-base-content/50">
+              {@token_usage.input} in · {@token_usage.output} out
+              <span :if={cost_label(@conversation.model, @token_usage)}>
+                · {cost_label(@conversation.model, @token_usage)}
+              </span>
+            </span>
+            <.form
+              for={to_form(%{})}
+              id="backend-form"
+              phx-change="change_backend"
+              class="flex items-center gap-2"
+            >
+              <label for="backend-picker" class="sr-only">Chat backend</label>
+              <select id="backend-picker" name="backend" class="select select-sm">
                 <option
-                  :for={preset <- @prompt_presets}
-                  value={preset.id}
-                  selected={preset.id == @selected_prompt_preset_id}
+                  :for={name <- LLM.backend_names()}
+                  value={name}
+                  selected={name == @conversation.backend}
                 >
-                  {preset.name}
+                  {name}
                 </option>
               </select>
-            </form>
+            </.form>
           </div>
+        </div>
 
-          <div :if={@conversation} class="flex items-center justify-between mb-3">
-            <h1 class="text-base font-semibold truncate">{@conversation.title}</h1>
-            <div class="flex items-center gap-3">
-              <span id="token-usage" class="text-xs text-base-content/50 whitespace-nowrap">
-                {@token_usage.input} in · {@token_usage.output} out
-                <span :if={cost_label(@conversation.model, @token_usage)}>
-                  · {cost_label(@conversation.model, @token_usage)}
-                </span>
-              </span>
-              <.form
-                for={to_form(%{})}
-                id="backend-form"
-                phx-change="change_backend"
-                class="flex items-center gap-2"
-              >
-                <select id="backend-picker" name="backend" class="select select-sm">
-                  <option
-                    :for={name <- LLM.backend_names()}
-                    value={name}
-                    selected={name == @conversation.backend}
-                  >
-                    {name}
-                  </option>
-                </select>
-              </.form>
-            </div>
-          </div>
-
-          <div id="messages" phx-update="stream" class="flex-1 overflow-y-auto space-y-3 pr-1">
-            <div
-              id="messages-empty"
-              class="hidden only:flex h-full items-center justify-center text-center text-sm text-base-content/60"
-            >
-              Ask about a tracked company's financials or filings to get started.
-            </div>
-            <.chat_message
-              :for={{dom_id, message} <- @streams.messages}
-              id={dom_id}
-              role={message.role}
-            >
-              {message_body(message)}
-            </.chat_message>
-          </div>
-
-          <.form
-            for={to_form(%{})}
-            id={"composer-#{@composer_key}"}
-            phx-submit="send_message"
-            phx-change="validate"
-            phx-drop-target={@uploads.attachment.ref}
-            class="mt-3 space-y-2"
+        <div
+          id="messages"
+          phx-update="stream"
+          class="mx-auto w-full max-w-3xl flex-1 space-y-5 overflow-y-auto px-4 py-4"
+        >
+          <div
+            id="messages-empty"
+            class="hidden only:flex h-full flex-col items-center justify-center gap-2 text-center"
           >
-            <div
-              :if={@uploads.attachment.entries != [] or @uploads.attachment.errors != []}
-              class="flex flex-wrap items-center gap-2"
-            >
-              <.status_badge
-                :for={entry <- @uploads.attachment.entries}
-                id={"chat-upload-entry-#{entry.ref}"}
-                tone={:outline}
-                class="gap-1"
-              >
-                <span class="truncate max-w-40">{entry.client_name}</span>
-                <button
-                  type="button"
-                  phx-click="cancel_upload"
-                  phx-value-ref={entry.ref}
-                  aria-label="Remove attachment"
-                >
-                  <.icon name="hero-x-mark" class="size-3" />
-                </button>
-              </.status_badge>
-              <span
-                :for={msg <- upload_error_messages(@uploads.attachment)}
-                class="text-xs text-error"
-              >
-                {msg}
-              </span>
-            </div>
+            <p class="text-base font-medium text-base-content/80">Start a research conversation</p>
+            <p class="max-w-sm text-sm text-base-content/55">
+              Ask about a tracked company's financials or filings to get started.
+            </p>
+          </div>
+          <.chat_message
+            :for={{dom_id, message} <- @streams.messages}
+            id={dom_id}
+            role={message.role}
+          >
+            {message_body(message)}
+          </.chat_message>
+        </div>
 
-            <div class="flex items-start gap-2">
-              <div class="flex-1 min-w-0">
-                <div class="fieldset mb-2">
-                  <textarea
-                    name="text"
-                    id={"composer-input-#{@composer_key}"}
-                    rows="2"
-                    class="textarea w-full"
-                    placeholder="Ask about a tracked company's financials or filings…"
-                    disabled={@streaming}
-                    phx-hook="ComposerSubmit"
-                  ></textarea>
-                </div>
-              </div>
-              <div class="mt-1 flex flex-col gap-2">
-                <.button
-                  :if={not @streaming}
-                  type="submit"
-                  variant="primary"
-                  class="btn btn-sm btn-primary border-0"
-                >
-                  <.icon name="hero-paper-airplane" class="size-4" />
-                </.button>
-                <button
-                  :if={@streaming}
-                  type="button"
-                  id="stop-generation"
-                  phx-click="stop_generation"
-                  class="btn btn-sm btn-ghost border border-base-content/20"
-                  aria-label="Stop generating"
-                  title="Stop generating"
-                >
-                  <.icon name="hero-stop" class="size-4" />
-                </button>
-                <label
-                  class={[
-                    "btn btn-ghost btn-sm",
-                    if(@streaming, do: "btn-disabled pointer-events-none", else: "cursor-pointer")
-                  ]}
-                  title="Attach a file"
-                  aria-disabled={@streaming}
-                >
-                  <.icon name="hero-paper-clip" class="size-4" />
-                  <.live_file_input
-                    upload={@uploads.attachment}
-                    class="hidden"
-                    disabled={@streaming}
-                  />
-                </label>
-              </div>
+        <.form
+          for={to_form(%{})}
+          id={"composer-#{@composer_key}"}
+          phx-submit="send_message"
+          phx-change="validate"
+          phx-drop-target={@uploads.attachment.ref}
+          class="mx-auto w-full max-w-3xl shrink-0 px-4 pb-4 pt-1"
+        >
+          <div
+            :if={@uploads.attachment.entries != [] or @uploads.attachment.errors != []}
+            class="mb-2 flex flex-wrap items-center gap-2"
+          >
+            <.status_badge
+              :for={entry <- @uploads.attachment.entries}
+              id={"chat-upload-entry-#{entry.ref}"}
+              tone={:outline}
+              class="gap-1"
+            >
+              <span class="max-w-40 truncate">{entry.client_name}</span>
+              <button
+                type="button"
+                phx-click="cancel_upload"
+                phx-value-ref={entry.ref}
+                aria-label="Remove attachment"
+              >
+                <.icon name="hero-x-mark" class="size-3" />
+              </button>
+            </.status_badge>
+            <span
+              :for={msg <- upload_error_messages(@uploads.attachment)}
+              class="text-xs text-error"
+            >
+              {msg}
+            </span>
+          </div>
+
+          <div class="rounded-2xl border border-base-300 bg-base-100 shadow-sm focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/15">
+            <label for={"composer-input-#{@composer_key}"} class="sr-only">Message</label>
+            <textarea
+              name="text"
+              id={"composer-input-#{@composer_key}"}
+              rows="2"
+              class="min-h-[2.75rem] w-full resize-none border-0 bg-transparent px-3 pt-3 text-sm outline-none focus:outline-none focus:ring-0"
+              placeholder="Ask about a tracked company's financials or filings…"
+              disabled={@streaming}
+              phx-hook="ComposerSubmit"
+            ></textarea>
+
+            <div class="flex items-center justify-between gap-2 px-2 pb-2">
+              <label
+                class={[
+                  "btn btn-ghost btn-sm btn-square",
+                  if(@streaming, do: "btn-disabled pointer-events-none", else: "cursor-pointer")
+                ]}
+                title="Attach a file"
+                aria-label="Attach a file"
+                aria-disabled={@streaming}
+              >
+                <.icon name="hero-paper-clip" class="size-4" />
+                <.live_file_input
+                  upload={@uploads.attachment}
+                  class="hidden"
+                  disabled={@streaming}
+                />
+              </label>
+
+              <.button
+                :if={not @streaming}
+                type="submit"
+                variant="primary"
+                class="btn btn-sm btn-primary"
+                aria-label="Send message"
+              >
+                <.icon name="hero-paper-airplane" class="size-4" />
+              </.button>
+              <button
+                :if={@streaming}
+                type="button"
+                id="stop-generation"
+                phx-click="stop_generation"
+                class="btn btn-sm btn-ghost border border-base-content/20"
+                aria-label="Stop generating"
+                title="Stop generating"
+              >
+                <.icon name="hero-stop" class="size-4" />
+              </button>
             </div>
-          </.form>
-        </.panel>
+          </div>
+        </.form>
       </div>
     </Layouts.app>
     """

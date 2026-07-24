@@ -6,6 +6,7 @@ defmodule EquuleusWeb.Layouts do
   use EquuleusWeb, :html
 
   alias Equuleus.Chat
+  alias EquuleusWeb.Components.ConversationSidebar
 
   # Embed all files in layouts/* within this module.
   # The default root.html.heex file contains the HTML
@@ -19,15 +20,11 @@ defmodule EquuleusWeb.Layouts do
   end
 
   @doc """
-  Renders your app layout.
-
-  This function is typically invoked from every template,
-  and it often contains your application menu, sidebar,
-  or similar.
+  Renders your app layout as a full-height left sidebar shell.
 
   ## Examples
 
-      <Layouts.app flash={@flash}>
+      <Layouts.app flash={@flash} active_tab={:companies}>
         <h1>Content</h1>
       </Layouts.app>
 
@@ -45,10 +42,18 @@ defmodule EquuleusWeb.Layouts do
   attr :chat_nav_path, :string,
     default: nil,
     doc: """
-    Target for the Chat nav link. Pass an assign from ChatLive so HEEx
+    Target for the Chat item in the pages menu. Pass an assign from ChatLive so HEEx
     change-tracking re-renders when remembrance changes; other pages
     leave this nil and resolve from Settings on each mount.
     """
+
+  attr :main_class, :any,
+    default: "overflow-auto px-4 py-4 sm:px-6 lg:px-8",
+    doc: "classes for the main content region (ChatLive passes flush layout)"
+
+  attr :active_conversation_id, :integer,
+    default: nil,
+    doc: "Conversation currently open in ChatLive (highlights the matching sidebar row)"
 
   slot :inner_block, required: true
 
@@ -56,45 +61,165 @@ defmodule EquuleusWeb.Layouts do
     assigns = assign(assigns, :chat_nav_path, assigns.chat_nav_path || chat_nav_path())
 
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
-      <div class="navbar-start">
-        <a href="/" class="flex w-fit items-center gap-2 text-primary">
-          <.logo class="size-8" />
-          <span class="text-lg font-semibold tracking-tight">Equuleus</span>
-        </a>
-      </div>
-      <div class="navbar-center">
-        <ul id="main-nav" class="flex items-center gap-1">
-          <li>
-            <.nav_link navigate={@chat_nav_path} active={@active_tab == :chat} id="nav-chat">
-              Chat
-            </.nav_link>
-          </li>
-          <li>
-            <.nav_link navigate={~p"/companies"} active={@active_tab == :companies} id="nav-companies">
-              Companies
-            </.nav_link>
-          </li>
-          <li>
-            <.nav_link navigate={~p"/materials"} active={@active_tab == :materials} id="nav-materials">
-              Materials
-            </.nav_link>
-          </li>
-        </ul>
-      </div>
-      <div class="navbar-end flex items-center gap-2">
-        <.nav_link navigate={~p"/settings"} active={@active_tab == :settings} id="nav-settings">
-          Settings
-        </.nav_link>
-        <.theme_toggle />
-      </div>
-    </header>
+    <a
+      href="#main-content"
+      class="sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:m-0 focus:inline-flex focus:h-auto focus:w-auto focus:overflow-visible focus:whitespace-normal focus:rounded-md focus:bg-base-100 focus:px-3 focus:py-2 focus:text-sm focus:shadow-lg focus:ring-2 focus:ring-primary"
+    >
+      Skip to main content
+    </a>
 
-    <main class="px-4 py-8 sm:px-6 lg:px-8">
-      <div class="space-y-4">
-        {render_slot(@inner_block)}
+    <div class="drawer lg:drawer-open">
+      <input id="app-drawer" type="checkbox" class="drawer-toggle" />
+
+      <div class="drawer-content flex h-dvh min-h-0 flex-col overflow-hidden bg-base-200">
+        <div class="flex items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2 lg:hidden">
+          <label
+            for="app-drawer"
+            class="btn btn-ghost btn-square btn-sm text-base-content"
+            aria-label="Open navigation"
+          >
+            <.icon name="lucide-panel-left" class="size-5" />
+          </label>
+          <a href="/" class="flex items-center gap-2 text-primary">
+            <.logo class="size-6" />
+            <span class="text-lg font-semibold tracking-tight">Equuleus</span>
+          </a>
+        </div>
+
+        <div class="app-sidebar-collapsed-chrome shrink-0">
+          <div class="app-sidebar-collapsed-chrome-inner">
+            <div class="flex items-center gap-2 border-b border-base-300 bg-base-100 px-3 py-2">
+              <button
+                type="button"
+                class="btn btn-ghost btn-square btn-sm text-base-content"
+                phx-click={JS.dispatch("phx:set-sidebar")}
+                data-phx-sidebar="expanded"
+                aria-label="Expand sidebar"
+              >
+                <.icon name="lucide-panel-left" class="size-5" />
+              </button>
+              <a href="/" class="flex items-center gap-2 text-primary">
+                <.logo class="size-6" />
+                <span class="text-lg font-semibold tracking-tight">Equuleus</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <main id="main-content" class={["flex min-h-0 flex-1 flex-col", @main_class]}>
+          {render_slot(@inner_block)}
+        </main>
       </div>
-    </main>
+
+      <div class="drawer-side z-40">
+        <label for="app-drawer" aria-label="Close navigation" class="drawer-overlay"></label>
+        <aside
+          class="flex h-full w-64 flex-col border-r border-base-300 bg-base-100 text-base-content"
+          aria-label="Application"
+        >
+          <div class="flex items-center gap-1 px-2 py-2">
+            <button
+              type="button"
+              class="btn btn-ghost btn-square btn-sm shrink-0 text-base-content"
+              phx-click={
+                JS.dispatch("phx:set-sidebar")
+                |> JS.remove_attribute("checked", to: "#app-drawer")
+              }
+              data-phx-sidebar="collapsed"
+              aria-label="Collapse sidebar"
+              id="sidebar-collapse"
+            >
+              <.icon name="lucide-panel-left" class="size-5" />
+            </button>
+
+            <a
+              href="/"
+              class="flex min-w-0 flex-1 items-center justify-center gap-2 text-primary"
+            >
+              <.logo class="size-6 shrink-0" />
+              <span class="truncate text-lg font-semibold tracking-tight">Equuleus</span>
+            </a>
+
+            <div class="dropdown dropdown-end shrink-0">
+              <button
+                type="button"
+                tabindex="0"
+                class="btn btn-ghost btn-square btn-sm text-base-content"
+                aria-label="Open pages menu"
+                aria-haspopup="menu"
+                id="sidebar-settings"
+              >
+                <.icon name="lucide-menu" class="size-5" />
+              </button>
+              <div
+                tabindex="0"
+                class="dropdown-content z-50 mt-1 w-56 rounded-box border border-base-300 bg-base-100 p-1 shadow-lg"
+                role="menu"
+                aria-label="Pages"
+              >
+                <.menu_link
+                  navigate={@chat_nav_path}
+                  active={@active_tab == :chat}
+                  id="menu-chat"
+                  icon="lucide-message-square"
+                >
+                  Chat
+                </.menu_link>
+                <.menu_link
+                  navigate={~p"/companies"}
+                  active={@active_tab == :companies}
+                  id="menu-companies"
+                  icon="lucide-building-2"
+                >
+                  Companies
+                </.menu_link>
+                <.menu_link
+                  navigate={~p"/materials"}
+                  active={@active_tab == :materials}
+                  id="menu-materials"
+                  icon="lucide-file-text"
+                >
+                  Materials
+                </.menu_link>
+                <.menu_link
+                  navigate={~p"/settings"}
+                  active={@active_tab == :settings}
+                  id="menu-settings"
+                  icon="lucide-settings"
+                >
+                  Settings
+                </.menu_link>
+                <div class="my-1 border-t border-base-300" role="separator"></div>
+                <div class="px-1 py-1.5">
+                  <p class="mb-1.5 px-2 text-xs font-medium text-base-content/50">Theme</p>
+                  <.theme_toggle />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-2">
+            <.link
+              navigate={~p"/"}
+              id="new-conversation"
+              phx-click={JS.remove_attribute("checked", to: "#app-drawer")}
+              class="btn btn-primary mb-2 h-9 min-h-0 w-full shrink-0 text-sm font-semibold"
+            >
+              New Chat
+            </.link>
+          </div>
+
+          <div class="flex min-h-0 flex-1 flex-col px-2">
+            <.live_component
+              module={ConversationSidebar}
+              id="conversation-sidebar"
+              active_conversation_id={@active_conversation_id}
+              use_patch={@active_tab == :chat}
+            />
+          </div>
+        </aside>
+      </div>
+    </div>
 
     <.flash_group flash={@flash} />
     """
@@ -109,23 +234,21 @@ defmodule EquuleusWeb.Layouts do
 
   def onboarding(assigns) do
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8 border-b border-base-200">
-      <div class="navbar-start">
+    <div class="flex min-h-dvh flex-col bg-base-200">
+      <header class="flex items-center justify-between border-b border-base-300 bg-base-100 px-4 py-3 sm:px-6 lg:px-8">
         <span class="flex w-fit items-center gap-2 text-primary">
           <.logo class="size-8" />
           <span class="text-lg font-semibold tracking-tight">Equuleus</span>
         </span>
-      </div>
-      <div class="navbar-end">
         <.theme_toggle />
-      </div>
-    </header>
+      </header>
 
-    <main class="px-4 py-8 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-2xl space-y-4">
-        {render_slot(@inner_block)}
-      </div>
-    </main>
+      <main id="main-content" class="flex-1 px-4 py-8 sm:px-6 lg:px-8">
+        <div class="mx-auto max-w-2xl space-y-4">
+          {render_slot(@inner_block)}
+        </div>
+      </main>
+    </div>
 
     <.flash_group flash={@flash} />
     """
@@ -161,20 +284,26 @@ defmodule EquuleusWeb.Layouts do
   attr :navigate, :string, required: true
   attr :active, :boolean, default: false
   attr :id, :string, required: true
+  attr :icon, :string, default: nil
   slot :inner_block, required: true
 
-  defp nav_link(assigns) do
+  defp menu_link(assigns) do
     ~H"""
     <.link
       navigate={@navigate}
       id={@id}
+      role="menuitem"
       aria-current={if(@active, do: "page")}
+      phx-click={JS.remove_attribute("checked", to: "#app-drawer")}
       class={[
-        "rounded-md px-3 py-1.5 text-sm font-medium transition-colors hover:bg-base-content/10",
-        @active && "bg-primary/10 text-primary ring-1 ring-primary/20"
+        "flex min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
+        "hover:bg-base-content/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        @active && "bg-primary/10 text-primary",
+        !@active && "text-base-content"
       ]}
     >
-      {render_slot(@inner_block)}
+      <.icon :if={@icon} name={@icon} class="size-4 shrink-0" />
+      <span class="truncate">{render_slot(@inner_block)}</span>
     </.link>
     """
   end
@@ -235,29 +364,39 @@ defmodule EquuleusWeb.Layouts do
   """
   def theme_toggle(assigns) do
     ~H"""
-    <div class="card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0 transition-[left]" />
+    <div
+      class="relative flex w-full flex-row items-center rounded-full border border-base-300 bg-base-200"
+      role="group"
+      aria-label="Color theme"
+    >
+      <div class="absolute left-0 h-full w-1/3 rounded-full border border-base-200 bg-base-100 brightness-200 transition-[left] [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0" />
 
       <button
-        class="flex p-2 cursor-pointer w-1/3"
+        type="button"
+        class="flex w-1/3 cursor-pointer items-center justify-center p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset rounded-full"
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="system"
+        aria-label="System theme"
       >
         <.icon name="hero-computer-desktop-micro" class="size-4 opacity-75 hover:opacity-100" />
       </button>
 
       <button
-        class="flex p-2 cursor-pointer w-1/3"
+        type="button"
+        class="flex w-1/3 cursor-pointer items-center justify-center p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset rounded-full"
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="light"
+        aria-label="Light theme"
       >
         <.icon name="hero-sun-micro" class="size-4 opacity-75 hover:opacity-100" />
       </button>
 
       <button
-        class="flex p-2 cursor-pointer w-1/3"
+        type="button"
+        class="flex w-1/3 cursor-pointer items-center justify-center p-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset rounded-full"
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="dark"
+        aria-label="Dark theme"
       >
         <.icon name="hero-moon-micro" class="size-4 opacity-75 hover:opacity-100" />
       </button>

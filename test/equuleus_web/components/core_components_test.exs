@@ -80,7 +80,7 @@ defmodule EquuleusWeb.CoreComponentsTest do
       """)
 
     assert html =~ ~s(id="panel-demo")
-    assert html =~ "rounded-box"
+    assert html =~ "rounded-xl"
     assert html =~ "Body"
   end
 end

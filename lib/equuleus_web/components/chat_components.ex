@@ -41,9 +41,11 @@ defmodule EquuleusWeb.ChatComponents do
     <div
       id={@id}
       class={[
-        "rounded-box px-4 py-2 max-w-3xl text-sm leading-relaxed prose prose-sm",
-        @role == :user && "bg-primary/10 ml-auto",
-        @role == :assistant && "bg-base-200",
+        "text-sm leading-relaxed break-words",
+        @role == :user &&
+          "ml-auto w-fit max-w-[min(85%,36rem)] rounded-2xl bg-base-300/70 px-3.5 py-2",
+        @role == :assistant &&
+          "max-w-[min(100%,42rem)] leading-7 [&_p+_p]:mt-4 [&_ul]:mt-3 [&_ul]:list-disc [&_ul]:space-y-2.5 [&_ul]:pl-5 [&_ol]:mt-3 [&_ol]:list-decimal [&_ol]:space-y-2.5 [&_ol]:pl-5 [&_li]:marker:text-accent [&_ul+_p]:mt-4 [&_ol+_p]:mt-4 [&_p+_ul]:mt-3 [&_p+_ol]:mt-3",
         @class
       ]}
       data-role={@role}
@@ -64,7 +66,7 @@ defmodule EquuleusWeb.ChatComponents do
     ~H"""
     <div
       id={@id}
-      class={["rounded-box bg-base-200 px-4 py-3 max-w-3xl text-sm", @class]}
+      class={["max-w-[min(100%,42rem)] px-0 py-1 text-sm", @class]}
       data-role="thinking"
       role="status"
       aria-live="polite"
@@ -94,14 +96,14 @@ defmodule EquuleusWeb.ChatComponents do
     <div
       id={@id}
       class={[
-        "rounded-box border border-error/30 bg-error/10 px-4 py-3 max-w-3xl text-sm text-error",
+        "max-w-[min(100%,48rem)] rounded-2xl border border-error/30 bg-error/10 px-4 py-3 text-sm text-error",
         @class
       ]}
       data-role="error"
       role="alert"
     >
       <div class="flex items-start gap-2">
-        <.icon name="hero-exclamation-circle" class="size-5 shrink-0 mt-0.5" />
+        <.icon name="hero-exclamation-circle" class="mt-0.5 size-5 shrink-0" />
         <div>{render_slot(@inner_block)}</div>
       </div>
     </div>
@@ -120,7 +122,7 @@ defmodule EquuleusWeb.ChatComponents do
     <div
       id={@id}
       class={[
-        "w-fit rounded-box bg-base-200/50 px-3 py-1.5 text-xs italic text-base-content/60",
+        "w-fit rounded-full bg-base-200/60 px-3 py-1.5 text-xs italic text-base-content/60",
         @class
       ]}
       data-role="tool"

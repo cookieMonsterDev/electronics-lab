@@ -52,7 +52,27 @@ set -a && source .env && set +a
 mix phx.server # or: iex -S mix phx.server
 ```
 
-Visit [`localhost:4000`](http://localhost:4000).
+Visit [`localhost:4000`](http://localhost:4000) when running in `:web` mode
+(`EQUULEUS_UI_MODE=web`). In the default `:desktop` mode a native window
+opens instead.
+
+### App icon
+
+`Desktop.Window` loads `priv/icon.png` for the window/taskbar. That is enough
+on Windows and Linux. On macOS the Dock still shows Erlang's icon when you
+start via `mix`, because the process is `erl` — use the app bundle instead:
+
+```sh
+open macos/Equuleus.app
+```
+
+Optional helpers (set `WX_APP_ICON` / `WX_APP_TITLE`, then start Mix):
+
+* `priv/scripts/run` — macOS / Linux
+* `priv/scripts/run.bat` — Windows
+
+`priv/icon.ico` is for shortcuts / a future Windows installer. Regenerate
+icons with `priv/scripts/rebuild_app_icon.sh`.
 
 ## Environment variables
 

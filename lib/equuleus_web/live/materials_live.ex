@@ -261,17 +261,18 @@ defmodule EquuleusWeb.MaterialsLive do
         </:actions>
       </.header>
 
-      <div class="flex flex-wrap items-center gap-3 mb-4">
+      <div class="mb-3 flex flex-wrap items-center gap-3">
         <input
           id="material-search"
-          type="text"
+          type="search"
           value={@search}
           placeholder="Search by title or author…"
+          aria-label="Search materials"
           class="input input-bordered input-sm w-full max-w-xs"
           phx-keyup="search"
           phx-debounce="300"
         />
-        <div class="join">
+        <div class="join" role="group" aria-label="Filter by status">
           <button
             :for={
               {status, label} <- [
@@ -296,7 +297,7 @@ defmodule EquuleusWeb.MaterialsLive do
         No materials yet. Add a book, article, note, or URL to start building the knowledge base.
       </.empty_state>
 
-      <table :if={@materials_count > 0} class="table table-zebra">
+      <table :if={@materials_count > 0} class="table table-sm table-zebra">
         <thead>
           <tr>
             <.sortable_th

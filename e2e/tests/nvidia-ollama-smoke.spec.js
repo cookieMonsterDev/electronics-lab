@@ -13,7 +13,7 @@ const { test, expect } = require("@playwright/test");
 test.describe("NVIDIA + Ollama chat smoke", () => {
   test("shows thinking then an assistant reply for NVDA", async ({ page }) => {
     await page.goto("/settings");
-    await expect(page.locator("#main-nav")).toBeVisible();
+    await expect(page.locator("#sidebar-settings")).toBeVisible();
     await page.locator("#active-chat-backend-ollama").check();
     await expect(page.locator("#active-chat-backend-ollama")).toBeChecked();
 

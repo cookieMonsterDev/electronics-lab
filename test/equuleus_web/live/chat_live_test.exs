@@ -76,6 +76,24 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     assert has_element?(view, "#messages-empty")
     assert has_element?(view, "#new-conversation")
+    assert has_element?(view, "#conversation-search")
+  end
+
+  test "filters conversations in the sidebar by title", %{conn: conn} do
+    {:ok, keep} = Chat.create_conversation(%{title: "NVIDIA earnings"})
+    {:ok, _drop} = Chat.create_conversation(%{title: "Apple outlook"})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#conversation-#{keep.id}", "NVIDIA earnings")
+    assert has_element?(view, "#conversations", "Apple outlook")
+
+    view
+    |> element("#conversation-search")
+    |> render_change(%{"q" => "nvidia"})
+
+    assert has_element?(view, "#conversation-#{keep.id}", "NVIDIA earnings")
+    refute has_element?(view, "#conversations", "Apple outlook")
   end
 
   test "renders a scenario picker defaulting to the default prompt preset, hidden once a conversation is loaded",
@@ -336,7 +354,9 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     {:ok, _} = Chat.delete_conversation(conversation)
 
-    render_click(view, "delete_conversation", %{"id" => to_string(conversation.id)})
+    view
+    |> element("button[phx-click='delete_conversation'][phx-value-id='#{conversation.id}']")
+    |> render_click()
 
     assert render(view) =~ "no longer exists"
   end
@@ -397,7 +417,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert Chat.list_conversations() == []
   end
 
-  test "returning via Chat nav restores the open conversation", %{conn: conn} do
+  test "returning via Chat menu restores the open conversation", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{title: "Remembered chat"})
     {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hello there"})
 
@@ -407,15 +427,15 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     {:ok, view, _html} =
       view
-      |> element("#nav-companies")
+      |> element("#menu-companies")
       |> render_click()
       |> follow_redirect(conn, ~p"/companies")
 
-    assert has_element?(view, "#nav-chat[href='/conversations/#{conversation.id}']")
+    assert has_element?(view, "#menu-chat[href='/conversations/#{conversation.id}']")
 
     {:ok, view, html} =
       view
-      |> element("#nav-chat")
+      |> element("#menu-chat")
       |> render_click()
       |> follow_redirect(conn, ~p"/conversations/#{conversation.id}")
 
@@ -423,21 +443,22 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert html =~ "Hello there"
   end
 
-  test "New chat clears remembrance so Chat nav returns to the empty composer", %{conn: conn} do
+  test "New chat clears remembrance so Chat menu returns to the empty composer", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{title: "Remembered chat"})
 
     {:ok, view, _html} = live(conn, ~p"/conversations/#{conversation.id}")
     assert Chat.remembered_conversation_id() == conversation.id
-    assert has_element?(view, "#nav-chat[href='/conversations/#{conversation.id}']")
+    assert has_element?(view, "#menu-chat[href='/conversations/#{conversation.id}']")
 
-    view
-    |> element("#new-conversation")
-    |> render_click()
+    {:ok, view, _html} =
+      view
+      |> element("#new-conversation")
+      |> render_click()
+      |> follow_redirect(conn, ~p"/")
 
-    assert_patch(view, ~p"/")
     assert Chat.remembered_conversation_id() == nil
     assert has_element?(view, "#messages-empty")
-    assert has_element?(view, "#nav-chat[href='/']")
+    assert has_element?(view, "#menu-chat[href='/']")
   end
 
   test "attaching a file ingests it as a chat_upload document and references it in the message",

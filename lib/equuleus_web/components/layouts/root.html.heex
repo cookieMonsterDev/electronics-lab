@@ -41,6 +41,23 @@
             document.documentElement.setAttribute("data-theme", systemTheme());
           }
         });
+
+        const setSidebar = (state) => {
+          if (state === "collapsed") {
+            localStorage.setItem("phx:sidebar", "collapsed");
+            document.documentElement.setAttribute("data-sidebar", "collapsed");
+          } else {
+            localStorage.removeItem("phx:sidebar");
+            document.documentElement.setAttribute("data-sidebar", "expanded");
+          }
+        };
+        if (!document.documentElement.hasAttribute("data-sidebar")) {
+          setSidebar(localStorage.getItem("phx:sidebar") === "collapsed" ? "collapsed" : "expanded");
+        }
+        window.addEventListener("storage", (e) => {
+          if (e.key === "phx:sidebar") setSidebar(e.newValue === "collapsed" ? "collapsed" : "expanded");
+        });
+        window.addEventListener("phx:set-sidebar", (e) => setSidebar(e.target.dataset.phxSidebar));
       })();
     </script>
   </head>

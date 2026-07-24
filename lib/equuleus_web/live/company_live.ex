@@ -291,7 +291,7 @@ defmodule EquuleusWeb.CompanyLive do
         </:actions>
       </.header>
 
-      <div id="sync-status" class="mb-6 space-y-2">
+      <div id="sync-status" class="mb-5 space-y-1.5">
         <.loading_indicator
           :if={@syncing_step}
           id="company-sync-step"
@@ -300,14 +300,16 @@ defmodule EquuleusWeb.CompanyLive do
         <p :if={@company.sync_state == "error"} class="text-sm text-error">
           Last sync failed: {@company.sync_error}
         </p>
-        <p :if={@company.last_synced_at} class="text-sm text-base-content/70">
+        <p :if={@company.last_synced_at} class="text-sm text-base-content/65">
           Last synced {Calendar.strftime(@company.last_synced_at, "%Y-%m-%d %H:%M")} UTC
         </p>
       </div>
 
-      <div class="space-y-6">
-        <.panel id="profile" class="p-6">
-          <h2 class="text-base font-semibold mb-3">Profile</h2>
+      <div class="space-y-0">
+        <.panel id="profile" variant={:quiet} class="pt-1">
+          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+            Profile
+          </h2>
           <.list>
             <:item title="SIC">{@company.sic} {@company.sic_description}</:item>
             <:item title="Fiscal year end">{@company.fiscal_year_end}</:item>
@@ -321,9 +323,11 @@ defmodule EquuleusWeb.CompanyLive do
           </.list>
         </.panel>
 
-        <.panel id="financials" class="p-6">
-          <h2 class="text-base font-semibold mb-3">Key financials</h2>
-          <div :if={@facts == []} class="text-sm text-base-content/70">
+        <.panel id="financials" variant={:quiet} class="pt-6">
+          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+            Key financials
+          </h2>
+          <div :if={@facts == []} class="text-sm text-base-content/65">
             No financial facts yet — run a sync to pull them from SEC.
           </div>
           <div :if={@facts != []} class="overflow-x-auto">
@@ -346,71 +350,75 @@ defmodule EquuleusWeb.CompanyLive do
           </div>
         </.panel>
 
-        <.panel id="revenue-chart" class="p-6">
-          <h2 class="text-base font-semibold mb-3">Revenue trend</h2>
-          <div :if={@revenue_history == []} class="text-sm text-base-content/70">
+        <.panel id="revenue-chart" variant={:quiet} class="pt-6">
+          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+            Revenue trend
+          </h2>
+          <div :if={@revenue_history == []} class="text-sm text-base-content/65">
             No annual revenue facts yet — run a sync to pull them from SEC.
           </div>
           <.revenue_chart :if={@revenue_history != []} data={@revenue_history} />
         </.panel>
-      </div>
 
-      <.panel id="filings" class="mt-6 p-6">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="text-base font-semibold">Filings</h2>
-          <span id="knowledge-base-count" class="text-sm text-base-content/70">
-            {@knowledge_base_document_count} in knowledge base
-          </span>
-        </div>
-        <div :if={@filings == []} class="text-sm text-base-content/70">
-          No filings yet — run a sync to pull them from SEC.
-        </div>
-        <div :if={@filings != []} class="overflow-x-auto">
-          <table class="table table-sm">
-            <thead>
-              <tr>
-                <th>Form</th>
-                <th>Filed</th>
-                <th>Period</th>
-                <th>Knowledge base</th>
-                <th><span class="sr-only">Document</span></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={filing <- @filings} id={"filing-#{filing.id}"}>
-                <td>{filing.form}</td>
-                <td>{filing.filing_date}</td>
-                <td>{filing.report_date}</td>
-                <td>
-                  <.status_badge
-                    :if={MapSet.member?(@ingested_filing_ids, filing.id)}
-                    tone={:success}
-                    size="sm"
-                  >
-                    Ingested
-                  </.status_badge>
-                  <span
-                    :if={!MapSet.member?(@ingested_filing_ids, filing.id)}
-                    class="text-xs text-base-content/40"
-                  >
-                    —
-                  </span>
-                </td>
-                <td>
-                  <a
-                    :if={filing.primary_doc_url}
-                    href={filing.primary_doc_url}
-                    target="_blank"
-                    class="link"
-                  >
-                    View <.icon name="hero-arrow-top-right-on-square" class="size-3" />
-                  </a>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </.panel>
+        <.panel id="filings" variant={:quiet} class="pt-6">
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/55">
+              Filings
+            </h2>
+            <span id="knowledge-base-count" class="text-sm text-base-content/65">
+              {@knowledge_base_document_count} in knowledge base
+            </span>
+          </div>
+          <div :if={@filings == []} class="text-sm text-base-content/65">
+            No filings yet — run a sync to pull them from SEC.
+          </div>
+          <div :if={@filings != []} class="overflow-x-auto">
+            <table class="table table-sm">
+              <thead>
+                <tr>
+                  <th>Form</th>
+                  <th>Filed</th>
+                  <th>Period</th>
+                  <th>Knowledge base</th>
+                  <th><span class="sr-only">Document</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={filing <- @filings} id={"filing-#{filing.id}"}>
+                  <td>{filing.form}</td>
+                  <td>{filing.filing_date}</td>
+                  <td>{filing.report_date}</td>
+                  <td>
+                    <.status_badge
+                      :if={MapSet.member?(@ingested_filing_ids, filing.id)}
+                      tone={:success}
+                      size="sm"
+                    >
+                      Ingested
+                    </.status_badge>
+                    <span
+                      :if={!MapSet.member?(@ingested_filing_ids, filing.id)}
+                      class="text-xs text-base-content/40"
+                    >
+                      —
+                    </span>
+                  </td>
+                  <td>
+                    <a
+                      :if={filing.primary_doc_url}
+                      href={filing.primary_doc_url}
+                      target="_blank"
+                      class="link"
+                    >
+                      View <.icon name="hero-arrow-top-right-on-square" class="size-3" />
+                    </a>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </.panel>
+      </div>
     </Layouts.app>
     """
   end

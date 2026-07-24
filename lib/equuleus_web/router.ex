@@ -17,14 +17,16 @@ defmodule EquuleusWeb.Router do
   scope "/", EquuleusWeb do
     pipe_through :browser
 
-    live "/", ChatLive, :new
-    live "/conversations/:id", ChatLive, :show
-    live "/companies", CompaniesLive
-    live "/companies/:id", CompanyLive
-    live "/materials", MaterialsLive
-    live "/materials/:id", MaterialLive
-    live "/settings", SettingsLive
-    live "/welcome", OnboardingLive
+    live_session :default, on_mount: [EquuleusWeb.ConversationSidebarHook] do
+      live "/", ChatLive, :new
+      live "/conversations/:id", ChatLive, :show
+      live "/companies", CompaniesLive
+      live "/companies/:id", CompanyLive
+      live "/materials", MaterialsLive
+      live "/materials/:id", MaterialLive
+      live "/settings", SettingsLive
+      live "/welcome", OnboardingLive
+    end
   end
 
   # Other scopes may use custom stacks.

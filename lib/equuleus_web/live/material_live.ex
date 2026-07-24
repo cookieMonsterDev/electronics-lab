@@ -150,7 +150,7 @@ defmodule EquuleusWeb.MaterialLive do
         </:actions>
       </.header>
 
-      <div id="material-status" class="mb-6 space-y-2">
+      <div id="material-status" class="mb-5 space-y-1.5">
         <.status_badge tone={material_status_tone(@material.status)}>
           {@material.status}
         </.status_badge>
@@ -164,9 +164,11 @@ defmodule EquuleusWeb.MaterialLive do
         />
       </div>
 
-      <div class="space-y-6">
-        <.panel id="metadata" class="p-6">
-          <h2 class="text-base font-semibold mb-3">Metadata</h2>
+      <div class="space-y-0">
+        <.panel id="metadata" variant={:quiet} class="pt-1">
+          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+            Metadata
+          </h2>
           <.list>
             <:item title="Kind">{kind_label(@material.kind)}</:item>
             <:item title="Author">{@material.author}</:item>
@@ -179,15 +181,17 @@ defmodule EquuleusWeb.MaterialLive do
           </.list>
         </.panel>
 
-        <.panel id="knowledge-base" class="p-6">
-          <div class="flex items-center justify-between mb-3">
-            <h2 class="text-base font-semibold">Knowledge base</h2>
-            <span id="chunk-count" class="text-sm text-base-content/70">{@chunk_count} chunks</span>
+        <.panel id="knowledge-base" variant={:quiet} class="pt-6">
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <h2 class="text-sm font-semibold uppercase tracking-wide text-base-content/55">
+              Knowledge base
+            </h2>
+            <span id="chunk-count" class="text-sm text-base-content/65">{@chunk_count} chunks</span>
           </div>
-          <div :if={is_nil(@preview)} class="text-sm text-base-content/70">
+          <div :if={is_nil(@preview)} class="text-sm text-base-content/65">
             Not yet ingested — processing hasn't completed.
           </div>
-          <p :if={@preview} id="text-preview" class="text-sm whitespace-pre-line text-base-content/80">
+          <p :if={@preview} id="text-preview" class="whitespace-pre-line text-sm text-base-content/80">
             {@preview}{if String.length(@preview) >= preview_chars(), do: "…"}
           </p>
         </.panel>

@@ -323,16 +323,16 @@ defmodule EquuleusWeb.CoreComponents do
 
   def header(assigns) do
     ~H"""
-    <header class={[@actions != [] && "flex items-center justify-between gap-6", "pb-4"]}>
-      <div>
-        <h1 class="text-lg font-semibold leading-8">
+    <header class={[@actions != [] && "flex items-center justify-between gap-4", "pb-3"]}>
+      <div class="min-w-0">
+        <h1 class="text-lg font-semibold leading-7 tracking-tight">
           {render_slot(@inner_block)}
         </h1>
-        <p :if={@subtitle != []} class="text-sm text-base-content/70">
+        <p :if={@subtitle != []} class="mt-0.5 text-sm text-base-content/65">
           {render_slot(@subtitle)}
         </p>
       </div>
-      <div class="flex-none">{render_slot(@actions)}</div>
+      <div class="flex shrink-0 flex-wrap items-center gap-2">{render_slot(@actions)}</div>
     </header>
     """
   end
@@ -390,7 +390,7 @@ defmodule EquuleusWeb.CoreComponents do
     <div
       id={@id}
       class={[
-        "rounded-box border border-base-200 bg-base-100 p-8 text-center text-sm text-base-content/70",
+        "rounded-xl border border-dashed border-base-300 bg-base-200/40 px-6 py-10 text-center text-sm text-base-content/65",
         @class
       ]}
       {@rest}
@@ -401,10 +401,13 @@ defmodule EquuleusWeb.CoreComponents do
   end
 
   @doc """
-  Bordered content panel used across LiveViews.
+  Content panel used across LiveViews.
+
+  Use `variant={:quiet}` for section blocks without a heavy bordered card look.
   """
   attr :id, :string, default: nil
   attr :class, :any, default: nil
+  attr :variant, :atom, default: :default, values: [:default, :quiet]
   attr :rest, :global
   slot :inner_block, required: true
 
@@ -412,7 +415,11 @@ defmodule EquuleusWeb.CoreComponents do
     ~H"""
     <div
       id={@id}
-      class={["rounded-box border border-base-200 bg-base-100", @class]}
+      class={[
+        @variant == :default && "rounded-xl border border-base-200/80 bg-base-100",
+        @variant == :quiet && "border-b border-base-200/80 pb-6 last:border-b-0 last:pb-0",
+        @class
+      ]}
       {@rest}
     >
       {render_slot(@inner_block)}
@@ -461,8 +468,9 @@ defmodule EquuleusWeb.CoreComponents do
     <div
       id={@id}
       class={[
-        "group flex items-center gap-1 rounded-btn px-2 py-1.5 text-sm",
-        @active && "bg-primary/10 text-base-content font-medium ring-1 ring-primary/20",
+        "group flex min-h-9 items-center gap-1 rounded-lg px-2 py-1.5 text-sm transition-colors",
+        "hover:bg-base-content/10",
+        @active && "bg-primary/10 font-medium text-base-content",
         @class
       ]}
       {@rest}
@@ -471,12 +479,13 @@ defmodule EquuleusWeb.CoreComponents do
         href={@href}
         patch={@patch}
         navigate={@navigate}
-        class="flex-1 truncate min-w-0"
+        class="min-w-0 flex-1 truncate rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         aria-current={if(@active, do: "page")}
+        phx-click={JS.remove_attribute("checked", to: "#app-drawer")}
       >
         {render_slot(@inner_block)}
       </.link>
-      <div :if={@actions != []} class="shrink-0 flex items-center gap-0.5">
+      <div :if={@actions != []} class="flex shrink-0 items-center gap-0.5">
         {render_slot(@actions)}
       </div>
     </div>
@@ -634,27 +643,28 @@ defmodule EquuleusWeb.CoreComponents do
   end
 
   @doc """
-  Renders a [Heroicon](https://heroicons.com).
+  Renders a Heroicon or Lucide icon as a CSS mask.
 
-  Heroicons come in three styles – outline, solid, and mini.
-  By default, the outline style is used, but solid and mini may
-  be applied by using the `-solid` and `-mini` suffix.
-
-  You can customize the size and colors of the icons by setting
-  width, height, and background color classes.
-
-  Icons are extracted from the `deps/heroicons` directory and bundled within
-  your compiled app.css by the plugin in `assets/vendor/heroicons.js`.
+  Heroicons use the `hero-` prefix (outline by default; `-solid`, `-mini`,
+  `-micro` suffixes). Lucide icons use the `lucide-` prefix and are bundled
+  from `assets/vendor/lucide/icons/` via `assets/vendor/lucide.js`.
 
   ## Examples
 
       <.icon name="hero-x-mark" />
+      <.icon name="lucide-panel-left" />
       <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
   """
   attr :name, :string, required: true
   attr :class, :any, default: "size-4"
 
   def icon(%{name: "hero-" <> _} = assigns) do
+    ~H"""
+    <span class={[@name, @class]} />
+    """
+  end
+
+  def icon(%{name: "lucide-" <> _} = assigns) do
     ~H"""
     <span class={[@name, @class]} />
     """

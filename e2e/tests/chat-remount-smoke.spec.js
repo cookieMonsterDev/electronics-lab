@@ -13,7 +13,7 @@ const { test, expect } = require("@playwright/test");
 test.describe("Chat remount mid-generation", () => {
   test("keeps the in-flight reply across Companies nav hop", async ({ page }) => {
     await page.goto("/settings");
-    await expect(page.locator("#main-nav")).toBeVisible();
+    await expect(page.locator("#sidebar-settings")).toBeVisible();
     await page.locator("#active-chat-backend-ollama").check();
     await expect(page.locator("#active-chat-backend-ollama")).toBeChecked();
 
@@ -43,10 +43,10 @@ test.describe("Chat remount mid-generation", () => {
     const activeHref = await page.locator("#conversations a[aria-current='page']").getAttribute("href");
     expect(activeHref).toMatch(/\/conversations\/\d+/);
 
-    await page.locator("#nav-companies").click();
+    await page.locator("#menu-companies").click();
     await expect(page.locator("#add-company-button")).toBeVisible({ timeout: 15_000 });
 
-    await page.locator("#nav-chat").click();
+    await page.locator("#menu-chat").click();
     await expect(page.locator("#conversations a[aria-current='page']")).toBeVisible({
       timeout: 15_000,
     });

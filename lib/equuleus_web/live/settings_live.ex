@@ -547,15 +547,17 @@ defmodule EquuleusWeb.SettingsLive do
         <:subtitle>Configure AI providers, SEC EDGAR access, and prompt presets.</:subtitle>
       </.header>
 
-      <section class="mb-8">
-        <h2 class="text-base font-semibold mb-1">General</h2>
-        <p class="text-sm text-base-content/70 mb-4">
+      <section class="mb-10">
+        <h2 class="mb-1 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+          General
+        </h2>
+        <p class="mb-4 text-sm text-base-content/65">
           First-run setup and startup preferences.
         </p>
 
-        <.panel class="p-4 max-w-xl space-y-3">
+        <.panel class="max-w-2xl space-y-3 p-4">
           <form id="show-welcome-form" phx-change="toggle_show_welcome_on_startup">
-            <label class="flex items-center gap-2 cursor-pointer">
+            <label class="flex cursor-pointer items-center gap-2">
               <input
                 type="checkbox"
                 id="show-welcome-on-startup"
@@ -578,17 +580,19 @@ defmodule EquuleusWeb.SettingsLive do
         </.panel>
       </section>
 
-      <section class="mb-8">
-        <h2 class="text-base font-semibold mb-1">AI Providers</h2>
-        <p class="text-sm text-base-content/70 mb-4">
+      <section class="mb-10">
+        <h2 class="mb-1 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+          AI Providers
+        </h2>
+        <p class="mb-4 text-sm text-base-content/65">
           Configure each backend and pick the ones used for chat and embeddings.
         </p>
 
-        <div class="mb-4 grid gap-4 sm:grid-cols-2">
+        <div class="mb-4 grid max-w-4xl gap-4 sm:grid-cols-2">
           <.panel class="p-4">
-            <h3 class="font-semibold mb-2">Active chat backend</h3>
+            <h3 class="mb-2 font-semibold">Active chat backend</h3>
             <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
-              <div :for={name <- LLM.backend_names()} class="flex items-center gap-2 mb-1">
+              <div :for={name <- LLM.backend_names()} class="mb-1 flex items-center gap-2">
                 <input
                   type="radio"
                   id={"active-chat-backend-#{name}"}
@@ -603,9 +607,10 @@ defmodule EquuleusWeb.SettingsLive do
           </.panel>
 
           <.panel class="p-4">
-            <h3 class="font-semibold mb-2">Active embedding backend</h3>
+            <h3 class="mb-2 font-semibold">Active embedding backend</h3>
             <form phx-change="set_embed_backend" id="embed-backend-form">
-              <select id="embed-backend-picker" name="backend" class="w-full select">
+              <label for="embed-backend-picker" class="sr-only">Embedding backend</label>
+              <select id="embed-backend-picker" name="backend" class="select w-full">
                 <option
                   :for={name <- @embed_capable_backends}
                   value={name}
@@ -630,18 +635,20 @@ defmodule EquuleusWeb.SettingsLive do
         </div>
       </section>
 
-      <section class="mb-8">
-        <h2 class="text-base font-semibold mb-1">Data & Storage</h2>
-        <p class="text-sm text-base-content/70 mb-4">
+      <section class="mb-10">
+        <h2 class="mb-1 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+          Data & Storage
+        </h2>
+        <p class="mb-4 text-sm text-base-content/65">
           Your data lives in a SQLite database file on this machine. Create a new one, or open an
           existing database to switch to it.
         </p>
 
-        <.panel id="database-settings" class="p-4">
-          <h3 class="font-semibold mb-2">Database</h3>
+        <.panel id="database-settings" class="max-w-4xl p-4">
+          <h3 class="mb-2 font-semibold">Database</h3>
 
           <div class="mb-3 text-sm">
-            <span class="text-base-content/70">Current database file:</span>
+            <span class="text-base-content/65">Current database file:</span>
             <code id="current-database-path" class="ml-1 break-all">{@current_database_path}</code>
           </div>
 
@@ -684,9 +691,9 @@ defmodule EquuleusWeb.SettingsLive do
             />
           </div>
         </.panel>
-        <.panel id="materials-settings" class="mt-4  p-4 max-w-xl">
-          <h3 class="font-semibold mb-1">Materials</h3>
-          <p class="text-sm text-base-content/70 mb-3">
+        <.panel id="materials-settings" class="mt-4 max-w-4xl p-4">
+          <h3 class="mb-1 font-semibold">Materials</h3>
+          <p class="mb-3 text-sm text-base-content/65">
             Uploaded books, articles, and notes are stored here.
           </p>
 
@@ -718,9 +725,9 @@ defmodule EquuleusWeb.SettingsLive do
           <div
             :if={@pending_materials_dir}
             id="materials-dir-pending"
-            class="mt-4 rounded-box border border-warning/40 bg-warning/10 p-3"
+            class="mt-4 rounded-xl border border-warning/40 bg-warning/10 p-3"
           >
-            <p class="text-sm mb-2">
+            <p class="mb-2 text-sm">
               Move materials to <code class="break-all">{@pending_materials_dir}</code>?
             </p>
             <div class="flex flex-wrap gap-2">
@@ -760,9 +767,11 @@ defmodule EquuleusWeb.SettingsLive do
         </.panel>
       </section>
 
-      <section class="mb-8">
-        <h2 class="text-base font-semibold mb-1">SEC EDGAR</h2>
-        <p class="text-sm text-base-content/70 mb-4">
+      <section class="mb-10">
+        <h2 class="mb-1 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+          SEC EDGAR
+        </h2>
+        <p class="mb-4 text-sm text-base-content/65">
           SEC's fair-access policy requires a descriptive user agent (app name + a real contact)
           on every request, so EDGAR can reach you instead of just blocking the traffic if it
           ever needs throttling.
@@ -771,7 +780,7 @@ defmodule EquuleusWeb.SettingsLive do
         <form
           id="edgar-settings-form"
           phx-submit="save_edgar_settings"
-          class="rounded-box border border-base-200 bg-base-100 p-4 space-y-2 max-w-xl"
+          class="max-w-2xl space-y-3 rounded-xl border border-base-200/80 bg-base-100 p-4"
         >
           <label class="fieldset block">
             <span class="label mb-1">EDGAR contact / user agent</span>
@@ -780,7 +789,7 @@ defmodule EquuleusWeb.SettingsLive do
               id="edgar-user-agent"
               name="edgar_user_agent"
               value={@edgar_user_agent}
-              class="w-full input"
+              class="input w-full"
             />
           </label>
           <label class="fieldset block">
@@ -790,7 +799,7 @@ defmodule EquuleusWeb.SettingsLive do
               id="scraper-user-agent"
               name="scraper_user_agent"
               value={@scraper_user_agent}
-              class="w-full input"
+              class="input w-full"
             />
           </label>
           <.button id="save-edgar-settings">Save</.button>
@@ -808,7 +817,7 @@ defmodule EquuleusWeb.SettingsLive do
           </:actions>
         </.header>
 
-        <table class="table table-zebra">
+        <table class="table table-sm table-zebra">
           <thead>
             <tr>
               <th>Name</th>
