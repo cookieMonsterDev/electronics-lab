@@ -149,7 +149,7 @@ defmodule Equuleus.DatabaseTest do
         # Restore the test database + Sandbox pool and bring the subtree back
         # up so subsequent tests get a healthy Repo again.
         Application.put_env(:equuleus, Equuleus.Repo, original)
-        {:ok, _pid} = Database.restart_persistence()
+        restore_sandboxed_repo()
       end)
 
       {:ok, original_repo_config: original}
@@ -257,7 +257,7 @@ defmodule Equuleus.DatabaseTest do
         end
 
         Application.put_env(:equuleus, Equuleus.Repo, original)
-        {:ok, _pid} = Database.restart_persistence()
+        restore_sandboxed_repo()
       end)
 
       {:ok, original_repo_config: original}
@@ -320,5 +320,13 @@ defmodule Equuleus.DatabaseTest do
 
   test "restart_failed_message/1 names the database basename" do
     assert Database.restart_failed_message("/tmp/research.db") =~ "research.db"
+  end
+
+  # A restarted Repo gets a fresh Sandbox pool in its default `:auto` mode;
+  # put it back to `:manual` (as test_helper.exs does at boot), otherwise
+  # every later test runs unsandboxed and leaks rows into equuleus_test.db.
+  defp restore_sandboxed_repo do
+    {:ok, _pid} = Database.restart_persistence()
+    Ecto.Adapters.SQL.Sandbox.mode(Equuleus.Repo, :manual)
   end
 end
