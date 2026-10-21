@@ -836,9 +836,18 @@ defmodule EquuleusWeb.SettingsLive do
         <:title>Re-embedding required</:title>
         <p :if={@pending_embed_switch} class="py-2 text-sm">
           Switching to <span class="font-semibold capitalize">{@pending_embed_switch.backend}</span>
-          changes the embedding dimension from
-          <span class="font-semibold">{@pending_embed_switch.info.old_dimension}</span>
-          to <span class="font-semibold">{@pending_embed_switch.info.new_dimension}</span>.
+          <span :if={
+            @pending_embed_switch.info.old_dimension != @pending_embed_switch.info.new_dimension
+          }>
+            changes the embedding dimension from
+            <span class="font-semibold">{@pending_embed_switch.info.old_dimension}</span>
+            to <span class="font-semibold">{@pending_embed_switch.info.new_dimension}</span>.
+          </span>
+          <span :if={
+            @pending_embed_switch.info.old_dimension == @pending_embed_switch.info.new_dimension
+          }>
+            uses a different embedding model, so the stored vectors no longer match it.
+          </span>
           <span class="font-semibold">{@pending_embed_switch.info.chunk_count}</span>
           existing chunk(s) will need to be re-embedded before they're searchable again.
         </p>
