@@ -131,7 +131,14 @@ defmodule Equuleus.Chat.Agent do
            with_stream_cleanup(stream_pid, fn ->
              await_stream(stream_ref, stream_pid, conversation.id, ref, iteration, notify_pid)
            end) do
-      handle_turn(conversation, response, ref, notify_pid, iteration, run_state)
+      handle_turn(
+        conversation,
+        with_tool_call_ids(response),
+        ref,
+        notify_pid,
+        iteration,
+        run_state
+      )
     else
       {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
     end
@@ -273,11 +280,20 @@ defmodule Equuleus.Chat.Agent do
 
   defp track_run(_conversation_id, _message), do: :ok
 
+  # Ollama and Gemini don't assign tool call ids. One is generated before
+  # persisting so results pair by id and the history replays on backends
+  # that reject a `nil` id (OpenAI, Anthropic).
+  defp with_tool_call_ids(response),
+    do: %{response | tool_calls: Enum.map(response.tool_calls, &ensure_tool_call_id/1)}
+
+  defp ensure_tool_call_id(%{id: id} = tool_call) when is_binary(id) and id != "", do: tool_call
+  defp ensure_tool_call_id(tool_call), do: %{tool_call | id: generate_tool_call_id()}
+
+  defp generate_tool_call_id,
+    do: "call_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
   defp persist_assistant_turn(conversation, response) do
-    tool_uses =
-      Enum.map(response.tool_calls, fn tc ->
-        %{"type" => "tool_use", "id" => tc.id, "name" => tc.name, "input" => tc.input}
-      end)
+    tool_uses = Enum.map(response.tool_calls, &tool_use_block/1)
 
     Chat.create_message(conversation.id, %{
       role: :assistant,
@@ -288,36 +304,55 @@ defmodule Equuleus.Chat.Agent do
     })
   end
 
+  # Gemini's `thoughtSignature` must be replayed with its function call.
+  defp tool_use_block(tool_call) do
+    block = %{
+      "type" => "tool_use",
+      "id" => tool_call.id,
+      "name" => tool_call.name,
+      "input" => tool_call.input
+    }
+
+    case tool_call[:thought_signature] do
+      nil -> block
+      signature -> Map.put(block, "thought_signature", signature)
+    end
+  end
+
   # Each search numbers its sources after the highest citation already
-  # persisted, so `[source:N]` stays unique across the whole conversation.
+  # numbered, so `[source:N]` stays unique across the whole conversation.
+  # The offset advances even when a result fails to persist, so a later
+  # search in this run never reuses numbers this one handed out.
   defp run_tools(conversation, tool_calls, tool_context) do
     Enum.reduce(tool_calls, tool_context, fn %{id: id, name: name, input: input}, context ->
       {content, last_citation} = execute_tool(name, input, context)
-
-      case Chat.create_message(conversation.id, %{
-             role: :tool,
-             content_blocks: [
-               %{
-                 "type" => "tool_result",
-                 "tool_use_id" => id,
-                 "name" => name,
-                 "content" => content
-               }
-             ]
-           }) do
-        {:ok, _message} ->
-          %{context | citation_offset: max(context.citation_offset, last_citation)}
-
-        {:error, changeset} ->
-          # Not fatal: `build_history/1` synthesizes an error result for the
-          # unanswered tool_use, so the next request is still well-formed.
-          Logger.error(
-            "Equuleus.Chat.Agent: failed to persist tool_result for #{name}: #{inspect(changeset)}"
-          )
-
-          context
-      end
+      persist_tool_result(conversation, id, name, content)
+      %{context | citation_offset: max(context.citation_offset, last_citation)}
     end)
+  end
+
+  defp persist_tool_result(conversation, id, name, content) do
+    case Chat.create_message(conversation.id, %{
+           role: :tool,
+           content_blocks: [
+             %{
+               "type" => "tool_result",
+               "tool_use_id" => id,
+               "name" => name,
+               "content" => content
+             }
+           ]
+         }) do
+      {:ok, _message} ->
+        :ok
+
+      {:error, changeset} ->
+        # Not fatal: `build_history/1` synthesizes an error result for the
+        # unanswered tool_use, so the next request is still well-formed.
+        Logger.error(
+          "Equuleus.Chat.Agent: failed to persist tool_result for #{name}: #{inspect(changeset)}"
+        )
+    end
   end
 
   # A tool must always produce a result: the assistant's tool_use turn is
@@ -456,16 +491,18 @@ defmodule Equuleus.Chat.Agent do
 
       tool_uses ->
         {results, rest} = Enum.split_while(rest, &(&1.role == :tool))
-        [[assistant | pair_tool_results(tool_uses, results)] | group_into_units(rest)]
+        paired = pair_tool_results(tool_uses, results)
+        [backfill_legacy_ids(assistant, tool_uses, paired) | group_into_units(rest)]
     end
   end
 
   defp group_into_units([message | rest]), do: [[message] | group_into_units(rest)]
 
-  # One result per tool_use, in call order. Ids are `nil` for backends that
-  # don't assign them (Ollama, Gemini), so those pair positionally. Results
-  # matching no tool_use are dropped; a tool_use without a result (its
-  # execution crashed or couldn't be persisted) gets a synthesized error.
+  # One result per tool_use, in call order. Rows persisted before ids were
+  # generated for Ollama/Gemini calls have `nil` ids, so those pair
+  # positionally. Results matching no tool_use are dropped; a tool_use
+  # without a result (its execution crashed or couldn't be persisted) gets a
+  # synthesized error.
   defp pair_tool_results(tool_uses, results) do
     {paired, _unmatched} =
       Enum.map_reduce(tool_uses, results, fn tool_use, remaining ->
@@ -477,6 +514,34 @@ defmodule Equuleus.Chat.Agent do
 
     paired
   end
+
+  # Gives legacy `nil`-id tool_uses (and their paired results) a stable id
+  # derived from the message, so the history replays on backends that
+  # require ids. `paired` holds one result per tool_use, in call order.
+  defp backfill_legacy_ids(assistant, tool_uses, paired) do
+    if Enum.any?(tool_uses, &is_nil(&1["id"])) do
+      ids =
+        tool_uses
+        |> Enum.with_index()
+        |> Enum.map(fn {tool_use, index} ->
+          tool_use["id"] || "call_legacy_#{assistant.id}_#{index}"
+        end)
+
+      {blocks, []} =
+        Enum.map_reduce(assistant.content_blocks, ids, fn
+          %{"type" => "tool_use"} = block, [id | ids] -> {Map.put(block, "id", id), ids}
+          block, ids -> {block, ids}
+        end)
+
+      results = Enum.zip_with(paired, ids, &put_tool_use_id/2)
+      [%{assistant | content_blocks: blocks} | results]
+    else
+      [assistant | paired]
+    end
+  end
+
+  defp put_tool_use_id(%{content_blocks: [block | rest]} = result, id),
+    do: %{result | content_blocks: [Map.put(block, "tool_use_id", id) | rest]}
 
   defp result_tool_use_id(%{content_blocks: [%{"type" => "tool_result"} = block | _]}),
     do: block["tool_use_id"]

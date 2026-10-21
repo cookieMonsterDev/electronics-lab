@@ -40,4 +40,24 @@ defmodule Equuleus.LLM.StreamParserTest do
       assert StreamParser.extract_event_data("data: {\"a\":1}\n") == "{\"a\":1}"
     end
   end
+
+  describe "process_sse_chunk/5" do
+    # Regression: each chunk was CRLF-normalized on its own, so a `\r\n\r\n`
+    # separator split as `\r\n\r` + `\n` never became `\n\n` and the two
+    # events' JSON payloads were joined into one undecodable blob.
+    test "splits events whose CRLF separator straddles two chunks" do
+      apply_event = fn event, state, _pid, _ref -> Map.update!(state, :events, &[event | &1]) end
+      ref = make_ref()
+
+      state =
+        Enum.reduce(
+          ["data: {\"n\":1}\r\n\r", "\ndata: {\"n\":2}\r", "\n\r\n"],
+          %{buffer: "", events: []},
+          &StreamParser.process_sse_chunk(&1, &2, self(), ref, apply_event)
+        )
+
+      assert Enum.reverse(state.events) == [%{"n" => 1}, %{"n" => 2}]
+      assert state.buffer == ""
+    end
+  end
 end

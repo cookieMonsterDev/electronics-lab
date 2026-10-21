@@ -144,8 +144,10 @@ defmodule Equuleus.LLM.StreamParser do
   def process_sse_chunk(chunk, state, pid, ref, apply_event_fun) do
     # Gemini (and some proxies) frame SSE with CRLF (`\r\n\r\n`). Splitting
     # only on LF `\n\n` never finds those boundaries — all `data:` payloads
-    # get joined into one invalid JSON blob and Jason fails.
-    {events, rest} = split_buffer(state.buffer <> normalize_sse_newlines(chunk), "\n\n")
+    # get joined into one invalid JSON blob and Jason fails. The buffer is
+    # normalized together with the chunk because a CRLF can be split across
+    # chunks (one ending in `\r`, the next starting with `\n`).
+    {events, rest} = split_buffer(normalize_sse_newlines(state.buffer <> chunk), "\n\n")
 
     Enum.reduce_while(events, {:ok, %{state | buffer: rest}}, fn event, {:ok, acc} ->
       case apply_sse_event(event, acc, pid, ref, apply_event_fun) do

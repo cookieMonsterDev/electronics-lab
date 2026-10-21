@@ -56,11 +56,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
     do: %{role: "user", parts: [%{text: message.content || ""}]}
 
   defp encode_message(%{role: :assistant} = message) do
-    function_calls =
-      Enum.map(Shared.tool_use_blocks(message), fn block ->
-        %{functionCall: %{name: block["name"], args: block["input"] || %{}}}
-      end)
-
+    function_calls = Enum.map(Shared.tool_use_blocks(message), &function_call_part/1)
     %{role: "model", parts: text_parts(message.content) ++ function_calls}
   end
 
@@ -75,6 +71,17 @@ defmodule Equuleus.LLM.Backend.Gemini do
         }
       ]
     }
+  end
+
+  # Gemini 3 models reject a replayed `functionCall` without the
+  # `thoughtSignature` they attached to it, so it is echoed back verbatim.
+  defp function_call_part(block) do
+    part = %{functionCall: %{name: block["name"], args: block["input"] || %{}}}
+
+    case block["thought_signature"] do
+      nil -> part
+      signature -> Map.put(part, :thoughtSignature, signature)
+    end
   end
 
   defp text_parts(text) when text in [nil, ""], do: []
@@ -215,13 +222,10 @@ defmodule Equuleus.LLM.Backend.Gemini do
     %{state | content: state.content <> text}
   end
 
-  defp apply_part(%{"functionCall" => %{"name" => name} = call}, state, _pid, _ref) do
+  defp apply_part(%{"functionCall" => %{"name" => _}} = part, state, _pid, _ref) do
     # Prepended (O(1)) rather than `state.tool_calls ++ [...]` (O(n) per
     # call); `finalize_stream/1` reverses back to arrival order.
-    %{
-      state
-      | tool_calls: [%{id: nil, name: name, input: call["args"] || %{}} | state.tool_calls]
-    }
+    %{state | tool_calls: [tool_call(part) | state.tool_calls]}
   end
 
   defp apply_part(_part, state, _pid, _ref), do: state
@@ -296,9 +300,16 @@ defmodule Equuleus.LLM.Backend.Gemini do
   defp extract_tool_calls(parts) do
     parts
     |> Enum.filter(&Map.has_key?(&1, "functionCall"))
-    |> Enum.map(fn %{"functionCall" => %{"name" => name} = call} ->
-      %{id: nil, name: name, input: call["args"] || %{}}
-    end)
+    |> Enum.map(&tool_call/1)
+  end
+
+  defp tool_call(%{"functionCall" => %{"name" => name} = call} = part) do
+    tool_call = %{id: nil, name: name, input: call["args"] || %{}}
+
+    case part["thoughtSignature"] do
+      nil -> tool_call
+      signature -> Map.put(tool_call, :thought_signature, signature)
+    end
   end
 
   # `finishReason` doesn't distinguish a tool call from a normal

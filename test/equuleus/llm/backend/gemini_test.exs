@@ -64,7 +64,8 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
               "parts" => [
                 %{"text" => "Let me check."},
                 %{
-                  "functionCall" => %{"name" => "get_financials", "args" => %{"ticker" => "NVDA"}}
+                  "functionCall" => %{"name" => "get_financials", "args" => %{"ticker" => "NVDA"}},
+                  "thoughtSignature" => "sig-chat"
                 }
               ]
             },
@@ -81,8 +82,14 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
     assert response.content == "Let me check."
     assert response.stop_reason == :tool_use
 
-    assert [%{id: nil, name: "get_financials", input: %{"ticker" => "NVDA"}}] =
-             response.tool_calls
+    assert [
+             %{
+               id: nil,
+               name: "get_financials",
+               input: %{"ticker" => "NVDA"},
+               thought_signature: "sig-chat"
+             }
+           ] = response.tool_calls
   end
 
   test "chat/2 maps finish reasons to the shared stop_reason set" do
@@ -233,7 +240,12 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
             %{
               content: %{
                 role: "model",
-                parts: [%{functionCall: %{name: "get_financials", args: %{ticker: "NVDA"}}}]
+                parts: [
+                  %{
+                    functionCall: %{name: "get_financials", args: %{ticker: "NVDA"}},
+                    thoughtSignature: "sig-stream"
+                  }
+                ]
               },
               finishReason: "STOP"
             }
@@ -255,8 +267,14 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
     assert_receive {:llm_stream_end, ^ref, response}
     assert response.stop_reason == :tool_use
 
-    assert [%{id: nil, name: "get_financials", input: %{"ticker" => "NVDA"}}] =
-             response.tool_calls
+    assert [
+             %{
+               id: nil,
+               name: "get_financials",
+               input: %{"ticker" => "NVDA"},
+               thought_signature: "sig-stream"
+             }
+           ] = response.tool_calls
   end
 
   test "stream_chat/4 surfaces non-200 responses as an error" do
@@ -372,6 +390,32 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
              Gemini.stream_chat([%{role: "user", parts: [%{text: "hi"}]}], [], [], self())
 
     assert_receive {:llm_stream_end, ^ref, %{stop_reason: :refusal}}
+  end
+
+  # Gemini 3 400s on a replayed functionCall missing its thoughtSignature.
+  test "encode_messages/1 replays a function call's thought signature" do
+    history = [
+      %{
+        role: :assistant,
+        content: nil,
+        content_blocks: [
+          %{
+            "type" => "tool_use",
+            "id" => "call_1",
+            "name" => "get_financials",
+            "input" => %{"ticker" => "NVDA"},
+            "thought_signature" => "sig-1"
+          }
+        ]
+      }
+    ]
+
+    assert [%{role: "model", parts: [part]}] = Gemini.encode_messages(history)
+
+    assert part == %{
+             functionCall: %{name: "get_financials", args: %{"ticker" => "NVDA"}},
+             thoughtSignature: "sig-1"
+           }
   end
 
   test "encode_messages/1 and encode_tools/1 produce Gemini's parts/functionDeclarations shapes" do

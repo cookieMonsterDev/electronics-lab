@@ -141,7 +141,7 @@ matching env var has no effect — change it in Settings instead.
   loop (`chat/agent.ex`) that drives the LLM backends against `RAG` and
   `Companies`/`Financials` data.
 * **`Equuleus.LLM`** — a `Backend` behaviour (`chat/2`, `stream_chat/4`,
-  `embed/2`) with `Anthropic`, `OpenAI`, `Gemini`, and `Ollama`
+  `embed/2`, `encode_messages/1`, `encode_tools/1`) with `Anthropic`, `OpenAI`, `Gemini`, and `Ollama`
   implementations. The chat backend is picked per conversation; embeddings
   use one configured backend (Ollama by default; OpenAI or Gemini via
   Settings).

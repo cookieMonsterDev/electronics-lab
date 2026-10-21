@@ -34,7 +34,17 @@ defmodule Equuleus.LLM.Backend do
   @typedoc "A backend-neutral tool definition (see `Equuleus.Chat.Tools.definitions/0`)."
   @type tool_def :: %{name: String.t(), description: String.t(), parameters: map()}
 
-  @type tool_call :: %{id: String.t() | nil, name: String.t(), input: map()}
+  @typedoc """
+  A requested tool call. `:thought_signature` is Gemini's opaque
+  `thoughtSignature` for the call, which must be replayed with it on later
+  turns; other backends never set it and ignore it when encoding.
+  """
+  @type tool_call :: %{
+          required(:id) => String.t() | nil,
+          required(:name) => String.t(),
+          required(:input) => map(),
+          optional(:thought_signature) => String.t()
+        }
 
   @typedoc """
   A normalized completion. `:thinking_blocks` carries Anthropic
