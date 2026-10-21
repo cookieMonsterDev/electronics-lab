@@ -496,6 +496,10 @@ defmodule EquuleusWeb.CoreComponents do
   Renders a daisyUI modal dialog. Control visibility with the `:open` assign
   (typically wired to a LiveView boolean).
 
+  While open, Escape and clicks on the backdrop run `on_cancel`, focus is
+  trapped inside the box, and the first focusable element (or the
+  `initial_focus` selector) receives focus.
+
   ## Examples
 
       <.modal id="confirm" open={@show} on_cancel={JS.push("close")}>
@@ -509,26 +513,41 @@ defmodule EquuleusWeb.CoreComponents do
   """
   attr :id, :string, required: true
   attr :open, :boolean, default: false
-  attr :on_cancel, JS, default: %JS{}
+  attr :on_cancel, JS, required: true
+  attr :initial_focus, :string, default: nil, doc: "CSS selector focused when the modal opens"
   attr :class, :any, default: nil
-  slot :title
+  slot :title, required: true
   slot :inner_block, required: true
   slot :actions
 
   def modal(assigns) do
     ~H"""
-    <dialog id={@id} class={["modal", @class]} open={@open}>
-      <div class="modal-box">
-        <h3 :if={@title != []} class="text-lg font-semibold">{render_slot(@title)}</h3>
+    <dialog
+      id={@id}
+      class={["modal", @class]}
+      open={@open}
+      aria-modal="true"
+      aria-labelledby={"#{@id}-title"}
+    >
+      <.focus_wrap
+        :if={@open}
+        id={"#{@id}-box"}
+        class="modal-box"
+        phx-window-keydown={@on_cancel}
+        phx-key="escape"
+        phx-mounted={modal_initial_focus(@id, @initial_focus)}
+      >
+        <h3 id={"#{@id}-title"} class="text-lg font-semibold">{render_slot(@title)}</h3>
         {render_slot(@inner_block)}
         <div :if={@actions != []} class="modal-action">{render_slot(@actions)}</div>
-      </div>
-      <form method="dialog" class="modal-backdrop">
-        <button type="submit" phx-click={@on_cancel}>close</button>
-      </form>
+      </.focus_wrap>
+      <div class="modal-backdrop" phx-click={@on_cancel} aria-hidden="true"></div>
     </dialog>
     """
   end
+
+  defp modal_initial_focus(id, nil), do: JS.focus_first(to: "##{id}-box")
+  defp modal_initial_focus(_id, selector), do: JS.focus(to: selector)
 
   @doc """
   Sortable table header cell — pushes `toggle_sort` with `phx-value-field`.
@@ -556,62 +575,6 @@ defmodule EquuleusWeb.CoreComponents do
         <span class="text-xs">{@indicator}</span>
       </button>
     </th>
-    """
-  end
-
-  @doc """
-  Renders a table with generic styling.
-  """
-  attr :id, :string, required: true
-  attr :rows, :list, required: true
-  attr :row_id, :any, default: nil, doc: "the function for generating the row id"
-  attr :row_click, :any, default: nil, doc: "the function for handling phx-click on each row"
-
-  attr :row_item, :any,
-    default: &Function.identity/1,
-    doc: "the function for mapping each row before calling the :col and :action slots"
-
-  slot :col, required: true do
-    attr :label, :string
-  end
-
-  slot :action, doc: "the slot for showing user actions in the last table column"
-
-  def table(assigns) do
-    assigns =
-      with %{rows: %Phoenix.LiveView.LiveStream{}} <- assigns do
-        assign(assigns, row_id: assigns.row_id || fn {id, _item} -> id end)
-      end
-
-    ~H"""
-    <table class="table table-zebra">
-      <thead>
-        <tr>
-          <th :for={col <- @col}>{col[:label]}</th>
-          <th :if={@action != []}>
-            <span class="sr-only">{gettext("Actions")}</span>
-          </th>
-        </tr>
-      </thead>
-      <tbody id={@id} phx-update={is_struct(@rows, Phoenix.LiveView.LiveStream) && "stream"}>
-        <tr :for={row <- @rows} id={@row_id && @row_id.(row)}>
-          <td
-            :for={col <- @col}
-            phx-click={@row_click && @row_click.(row)}
-            class={@row_click && "hover:cursor-pointer"}
-          >
-            {render_slot(col, @row_item.(row))}
-          </td>
-          <td :if={@action != []} class="w-0 font-semibold">
-            <div class="flex gap-4">
-              <%= for action <- @action do %>
-                {render_slot(action, @row_item.(row))}
-              <% end %>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
     """
   end
 
@@ -712,12 +675,5 @@ defmodule EquuleusWeb.CoreComponents do
     else
       Gettext.dgettext(EquuleusWeb.Gettext, "errors", msg, opts)
     end
-  end
-
-  @doc """
-  Translates the errors for a field from a keyword list of errors.
-  """
-  def translate_errors(errors, field) when is_list(errors) do
-    for {^field, {msg, opts}} <- errors, do: translate_error({msg, opts})
   end
 end

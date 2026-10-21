@@ -215,6 +215,19 @@ defmodule EquuleusWeb.CompanyLiveTest do
     assert has_element?(view, "#sync-button[disabled]")
   end
 
+  test "shows a step line when opened while a sync is already queued or running", %{
+    conn: conn,
+    company: company
+  } do
+    {:ok, queued} = Companies.update_sync_state(company, "queued")
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+    assert has_element?(view, "#company-sync-step", "Queued…")
+
+    {:ok, _running} = Companies.update_sync_state(queued, "running")
+    {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
+    assert has_element?(view, "#company-sync-step", "Syncing…")
+  end
+
   test "live-updates when the sync worker broadcasts progress", %{conn: conn, company: company} do
     {:ok, view, _html} = live(conn, ~p"/companies/#{company.id}")
 
