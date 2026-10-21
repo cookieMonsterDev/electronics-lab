@@ -244,6 +244,44 @@ defmodule Equuleus.DatabaseTest do
     end
   end
 
+  describe "create_new/1" do
+    setup do
+      original = Application.get_env(:equuleus, Equuleus.Repo)
+      bootstrap_path = Equuleus.Paths.bootstrap_path()
+      original_bootstrap = if File.exists?(bootstrap_path), do: File.read!(bootstrap_path)
+
+      on_exit(fn ->
+        case original_bootstrap do
+          nil -> File.rm(bootstrap_path)
+          contents -> File.write!(bootstrap_path, contents)
+        end
+
+        Application.put_env(:equuleus, Equuleus.Repo, original)
+        {:ok, _pid} = Database.restart_persistence()
+      end)
+
+      {:ok, original_repo_config: original}
+    end
+
+    # Regression: the migrator used to be skipped outside releases, so a
+    # "create new" database stayed a 0-byte file with no schema.
+    test "switches to a fully migrated database", %{original_repo_config: original} do
+      new_db = tmp_path()
+      on_exit(fn -> File.rm(new_db) end)
+
+      Application.put_env(:equuleus, Equuleus.Repo, Keyword.delete(original, :pool))
+
+      # Every migration is pending on the new file, so the migrator recompiles
+      # migration modules `mix test`'s own `ecto.migrate` already loaded.
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert :ok = Database.create_new(new_db)
+      end)
+
+      assert Database.current_path() == new_db
+      assert {:ok, %{pending_migrations: []}} = Database.validate_candidate(new_db)
+    end
+  end
+
   describe "query/2 release on fetch error" do
     # `Database.query/2` is private; exercise it through `validate_candidate/1`
     # against a DB whose schema_migrations table is intact enough to prepare
@@ -279,7 +317,6 @@ defmodule Equuleus.DatabaseTest do
     assert Database.describe_error(:not_sqlite) =~ "SQLite"
     assert Database.describe_error({:missing_tables, ["chunks"]}) =~ "chunks"
   end
-
 
   test "restart_failed_message/1 names the database basename" do
     assert Database.restart_failed_message("/tmp/research.db") =~ "research.db"

@@ -1,4 +1,4 @@
-defmodule Equuleus.Materials.StorageMigrationTest do
+defmodule Equuleus.Materials.RelocateMaterialsMigrationTest do
   # Exercises the real file-manipulation code against actual `File`
   # operations in temp directories — not mocks — since this is exactly the
   # kind of data migration that looks right on paper and corrupts data in
@@ -6,7 +6,22 @@ defmodule Equuleus.Materials.StorageMigrationTest do
   use Equuleus.DataCase, async: false
 
   alias Equuleus.Materials
-  alias Equuleus.Materials.StorageMigration
+
+  setup_all do
+    # Migration files aren't part of the compiled app (so the module is only
+    # known at runtime, passed via context); load it unless a migrator run in
+    # this VM already did.
+    relocation = Equuleus.Repo.Migrations.RelocateMaterialsToConfiguredDir.Relocation
+
+    unless Code.ensure_loaded?(relocation) do
+      Repo
+      |> Ecto.Migrator.migrations_path()
+      |> Path.join("20260714120000_relocate_materials_to_configured_dir.exs")
+      |> Code.compile_file()
+    end
+
+    {:ok, relocation: relocation}
+  end
 
   defp create_material!(attrs) do
     {:ok, material} =
@@ -16,7 +31,10 @@ defmodule Equuleus.Materials.StorageMigrationTest do
   end
 
   @tag :tmp_dir
-  test "rewrites absolute paths to relative and physically moves files", %{tmp_dir: tmp_dir} do
+  test "rewrites absolute paths to relative and physically moves files", %{
+    tmp_dir: tmp_dir,
+    relocation: relocation
+  } do
     legacy_dir = Path.join(tmp_dir, "priv_uploads")
     target_dir = Path.join(tmp_dir, "materials")
     File.mkdir_p!(legacy_dir)
@@ -26,7 +44,7 @@ defmodule Equuleus.Materials.StorageMigrationTest do
 
     material = create_material!(%{title: "Book", file_path: abs_path})
 
-    assert :ok = StorageMigration.run(target_dir: target_dir, repo: Repo)
+    assert :ok = relocation.run(Repo, target_dir)
 
     # Path rewritten to be relative (just the basename).
     reloaded = Materials.get_material!(material.id)
@@ -41,36 +59,39 @@ defmodule Equuleus.Materials.StorageMigrationTest do
   end
 
   @tag :tmp_dir
-  test "is a no-op with no materials", %{tmp_dir: tmp_dir} do
+  test "is a no-op with no materials", %{tmp_dir: tmp_dir, relocation: relocation} do
     target_dir = Path.join(tmp_dir, "materials")
-    assert :ok = StorageMigration.run(target_dir: target_dir, repo: Repo)
-    assert File.dir?(target_dir)
+    assert :ok = relocation.run(Repo, target_dir)
+    refute File.exists?(target_dir)
   end
 
   @tag :tmp_dir
-  test "leaves already-relative paths untouched", %{tmp_dir: tmp_dir} do
+  test "leaves already-relative paths untouched", %{tmp_dir: tmp_dir, relocation: relocation} do
     target_dir = Path.join(tmp_dir, "materials")
     material = create_material!(%{title: "Already relative", file_path: "already.txt"})
 
-    assert :ok = StorageMigration.run(target_dir: target_dir, repo: Repo)
+    assert :ok = relocation.run(Repo, target_dir)
 
     assert Materials.get_material!(material.id).file_path == "already.txt"
   end
 
   @tag :tmp_dir
-  test "ignores materials without a file_path (e.g. URL materials)", %{tmp_dir: tmp_dir} do
+  test "ignores materials without a file_path (e.g. URL materials)", %{
+    tmp_dir: tmp_dir,
+    relocation: relocation
+  } do
     target_dir = Path.join(tmp_dir, "materials")
 
     material =
       create_material!(%{kind: :url, title: "A URL", source_url: "https://example.com"})
 
-    assert :ok = StorageMigration.run(target_dir: target_dir, repo: Repo)
+    assert :ok = relocation.run(Repo, target_dir)
     assert Materials.get_material!(material.id).file_path == nil
   end
 
   @tag :tmp_dir
   test "handles a missing source file gracefully — rewrites the path, doesn't crash",
-       %{tmp_dir: tmp_dir} do
+       %{tmp_dir: tmp_dir, relocation: relocation} do
     legacy_dir = Path.join(tmp_dir, "priv_uploads")
     target_dir = Path.join(tmp_dir, "materials")
     abs_path = Path.join(legacy_dir, "gone.txt")
@@ -78,7 +99,7 @@ defmodule Equuleus.Materials.StorageMigrationTest do
     # Note: the file was never created — it's already missing.
     material = create_material!(%{title: "Missing file", file_path: abs_path})
 
-    assert :ok = StorageMigration.run(target_dir: target_dir, repo: Repo)
+    assert :ok = relocation.run(Repo, target_dir)
 
     assert Materials.get_material!(material.id).file_path == "gone.txt"
   end
