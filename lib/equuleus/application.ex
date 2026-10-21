@@ -28,11 +28,11 @@ defmodule Equuleus.Application do
       [
         {
           Desktop.Window,
+          # `priv/icon.png` — window/taskbar. macOS Dock uses `macos/Equuleus.app`.
           app: :equuleus,
           id: EquuleusWindow,
           title: "Equuleus",
           size: {1280, 840},
-          # `priv/icon.png` — window/taskbar. macOS Dock uses `macos/Equuleus.app`.
           icon: "icon.png",
           menubar: EquuleusWeb.MenuBar,
           url: fn -> EquuleusWeb.Endpoint.url() <> Equuleus.Config.welcome_path() end

@@ -132,7 +132,7 @@ defmodule Equuleus.Chat do
   @spec cancel_agent_run(integer()) :: :ok | {:ok, reference()}
   def cancel_agent_run(conversation_id), do: RunTracker.cancel(conversation_id)
 
-  @doc "Cancels every in-flight agent run (test cleanup)."
+  @doc "Cancels every in-flight agent run — used before a database switch and in test cleanup."
   @spec cancel_all_agent_runs() :: :ok
   def cancel_all_agent_runs, do: RunTracker.cancel_all()
 

@@ -1,8 +1,9 @@
 defmodule Equuleus.LLM do
   @moduledoc """
   Dispatches to model backends. Anthropic has no embeddings endpoint (see
-  `Equuleus.LLM.Backend.Anthropic`), so embeddings always route to a local
-  backend — `Equuleus.LLM.Backend.Ollama` by default. Chat/streaming is
+  `Equuleus.LLM.Backend.Anthropic`), so embeddings route to the configured
+  `:embed_backend` — `"ollama"` by default, switchable in Settings to any
+  backend with the `:embeddings` capability. Chat/streaming is
   picked per conversation instead (see `Equuleus.Chat.Conversation.backend`),
   so `stream_chat/5` and the `encode_*` functions take the backend name
   explicitly.
@@ -112,10 +113,9 @@ defmodule Equuleus.LLM do
 
   @doc """
   The name of the currently configured embedding backend (e.g. to
-  preselect a Settings picker), always a `backend_names/0` string — even
-  when nothing has ever overridden `:embed_backend` and the underlying
-  `Application` config default is still the bare `Equuleus.LLM.Backend.Ollama`
-  module.
+  preselect a Settings picker), always a `backend_names/0` string. The
+  `:embed_backend` config value may be a backend name or, for older
+  config/databases, a backend module — both are accepted.
   """
   def embed_backend_name do
     case Equuleus.Config.get(__MODULE__, :embed_backend, default_embed_backend()) do
@@ -131,10 +131,9 @@ defmodule Equuleus.LLM do
   # `opts[:backend]` (an explicit module, e.g. in tests — see
   # `Equuleus.LLMTest`) always wins over the configured default. Absent
   # that, `:embed_backend` is resolved through `Equuleus.Config.get/3`
-  # (`Equuleus.Settings` ahead of `Application` config): a Settings UI
-  # writes a plain backend name string there (see `embed_backend_name/0`
-  # and `EquuleusWeb.SettingsLive`), while the `Application` config default
-  # (config/runtime.exs) is still a bare module — both are handled here.
+  # (`Equuleus.Settings` ahead of `Application` config). The value is a
+  # backend name string (what Settings and config/runtime.exs write), but a
+  # bare backend module from older config is still accepted.
   defp embed_backend(opts) do
     case Keyword.fetch(opts, :backend) do
       {:ok, backend} -> backend
