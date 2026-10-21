@@ -168,7 +168,8 @@ defmodule Equuleus.Chat.AgentTest do
     assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
 
     assert_receive {:agent_turn_result, ^ref, 0, tool_turn_message, tool_calls}, 1000
-    assert [%{name: "get_financials", input: %{"ticker" => "NVDA"}, id: nil}] = tool_calls
+    assert [%{name: "get_financials", input: %{"ticker" => "NVDA"}, id: call_id}] = tool_calls
+    assert call_id =~ ~r/^call_[0-9a-f]{16}$/
 
     assert [%{"type" => "tool_use", "name" => "get_financials"}] =
              tool_turn_message.content_blocks
@@ -188,8 +189,10 @@ defmodule Equuleus.Chat.AgentTest do
     assert tool_result.role == :tool
     assert assistant_final.role == :assistant
 
-    assert [%{"tool_use_id" => nil, "name" => "get_financials", "content" => content}] =
+    assert [%{"tool_use_id" => ^call_id, "name" => "get_financials", "content" => content}] =
              tool_result.content_blocks
+
+    assert [%{"id" => ^call_id}] = assistant_tool_call.content_blocks
 
     assert Jason.decode!(content)["facts"] != []
   end
@@ -935,6 +938,147 @@ defmodule Equuleus.Chat.AgentTest do
 
     citations = Chat.collect_citations(Chat.list_messages(conversation.id))
     assert Enum.sort(Map.keys(citations)) == [1, 2]
+  end
+
+  describe "tool call ids" do
+    # Regression: Ollama/Gemini tool calls were persisted with `"id" => nil`,
+    # which OpenAI and Anthropic reject once the conversation switches to them.
+    test "a history persisted from Ollama encodes with matching ids for OpenAI and Anthropic" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "companies?"})
+
+      stub_ollama_turns([
+        ollama_tool_call_turn("list_companies", %{}),
+        ollama_final_turn("None yet.")
+      ])
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}, 1000
+
+      history = Chat.list_messages(conversation.id)
+
+      assert {:ok, openai} = Equuleus.LLM.encode_messages("openai", history)
+      assert [%{tool_calls: [%{id: id}]}] = Enum.filter(openai, &Map.has_key?(&1, :tool_calls))
+      assert is_binary(id)
+      assert [%{tool_call_id: ^id}] = Enum.filter(openai, &(&1.role == "tool"))
+
+      assert {:ok, anthropic} = Equuleus.LLM.encode_messages("anthropic", history)
+      blocks = Enum.flat_map(anthropic, &List.wrap(&1.content))
+
+      assert [%{type: "tool_use", id: ^id}] =
+               Enum.filter(blocks, &match?(%{type: "tool_use"}, &1))
+
+      assert [%{type: "tool_result", tool_use_id: ^id}] =
+               Enum.filter(blocks, &match?(%{type: "tool_result"}, &1))
+    end
+
+    test "legacy nil-id tool calls are given ids when the history is rebuilt" do
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "list them"})
+
+      {:ok, _} =
+        Chat.create_message(conversation.id, %{
+          role: :assistant,
+          content_blocks: [
+            %{"type" => "tool_use", "id" => nil, "name" => "list_companies", "input" => %{}}
+          ]
+        })
+
+      {:ok, _} =
+        Chat.create_message(conversation.id, %{
+          role: :tool,
+          content_blocks: [
+            %{
+              "type" => "tool_result",
+              "tool_use_id" => nil,
+              "name" => "list_companies",
+              "content" => "[]"
+            }
+          ]
+        })
+
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :assistant, content: "None."})
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "again"})
+
+      test_pid = self()
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:captured_messages, Jason.decode!(raw_body)["messages"]})
+        Plug.Conn.send_resp(conn, 200, anthropic_end_turn())
+      end)
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_messages, messages}
+
+      assert [
+               %{"content" => "list them"},
+               %{"content" => [%{"type" => "tool_use", "id" => id}]},
+               %{"content" => [%{"type" => "tool_result", "tool_use_id" => id}]}
+               | _rest
+             ] = messages
+
+      assert is_binary(id)
+    end
+  end
+
+  # Gemini 3 400s when a replayed functionCall lacks its thoughtSignature.
+  test "a Gemini function call's thought signature is persisted and replayed" do
+    {:ok, conversation} =
+      Chat.create_conversation(%{backend: "gemini", model: "gemini-3.5-flash"})
+
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "companies?"})
+
+    gemini_sse = fn events -> Enum.map_join(events, "", &"data: #{Jason.encode!(&1)}\n\n") end
+
+    tool_turn =
+      gemini_sse.([
+        %{
+          candidates: [
+            %{
+              content: %{
+                role: "model",
+                parts: [%{functionCall: %{name: "list_companies"}, thoughtSignature: "sig-xyz"}]
+              },
+              finishReason: "STOP"
+            }
+          ]
+        }
+      ])
+
+    final_turn =
+      gemini_sse.([
+        %{candidates: [%{content: %{parts: [%{text: "None."}]}, finishReason: "STOP"}]}
+      ])
+
+    test_pid = self()
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Gemini, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:captured_contents, Jason.decode!(raw_body)["contents"]})
+      turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+      Plug.Conn.send_resp(conn, 200, if(turn == 0, do: tool_turn, else: final_turn))
+    end)
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_done, ^ref}, 1000
+
+    assert_receive {:captured_contents, _first}
+    assert_receive {:captured_contents, contents}
+
+    assert [_user, %{"role" => "model", "parts" => [part]}, _function_response] = contents
+    assert part["thoughtSignature"] == "sig-xyz"
+    assert part["functionCall"]["name"] == "list_companies"
+
+    assert [%{"thought_signature" => "sig-xyz"}] =
+             conversation.id
+             |> Chat.list_messages()
+             |> Enum.find(&(&1.role == :assistant))
+             |> Map.fetch!(:content_blocks)
   end
 
   test "an empty assistant turn (e.g. a failed stream) is left out of the rebuilt history" do

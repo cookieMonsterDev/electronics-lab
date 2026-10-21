@@ -164,12 +164,26 @@ defmodule Equuleus.ScraperTest do
             "http://[::]/",
             "http://[fe80::1]/",
             "http://[fd00::1]/",
-            "http://[::ffff:127.0.0.1]/"
+            "http://[::ffff:127.0.0.1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://192.0.0.8/",
+            "http://192.0.2.1/",
+            "http://198.18.0.1/",
+            "http://198.19.255.255/",
+            "http://198.51.100.1/",
+            "http://203.0.113.1/",
+            "http://240.0.0.1/"
           ] do
         assert {:error, {:blocked_url, _reason}} = Scraper.validate_url(url), url
       end
 
-      for url <- ["https://example.com/a", "http://93.184.216.34/", "http://[2606:4700::1]/"] do
+      for url <- [
+            "https://example.com/a",
+            "http://93.184.216.34/",
+            "http://[2606:4700::1]/",
+            "http://192.0.3.1/",
+            "http://198.20.0.1/"
+          ] do
         assert {:ok, %URI{}} = Scraper.validate_url(url), url
       end
     end

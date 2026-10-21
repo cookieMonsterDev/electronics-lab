@@ -114,29 +114,36 @@ defmodule Equuleus.RAG do
     chunks = sections_fn.() |> Chunker.chunk_sections(opts)
 
     with {:ok, embeddings} <- embed_chunks(chunks, opts) do
-      Repo.transaction(fn ->
-        if source_type in @single_document_sources do
-          case delete_source_document(source_type, source_id) do
-            :ok -> :ok
-            {:error, reason} -> Repo.rollback(reason)
-          end
-        end
-
-        attrs = attrs_fn.(content_hash, chunks)
-
-        case %Document{} |> Document.changeset(attrs) |> Repo.insert() do
-          {:ok, document} ->
-            chunk_ids = insert_chunks(document.id, chunks)
-
-            case insert_embeddings(chunk_ids, embeddings) do
-              :ok -> {document, :inserted}
+      # `:immediate` takes the write lock up front: the transaction reads
+      # (`delete_source_document/2`) before writing, and under WAL a deferred
+      # read→write upgrade fails with BUSY at once if another writer
+      # committed in between, without waiting on the busy timeout.
+      Repo.transaction(
+        fn ->
+          if source_type in @single_document_sources do
+            case delete_source_document(source_type, source_id) do
+              :ok -> :ok
               {:error, reason} -> Repo.rollback(reason)
             end
+          end
 
-          {:error, changeset} ->
-            Repo.rollback(changeset)
-        end
-      end)
+          attrs = attrs_fn.(content_hash, chunks)
+
+          case %Document{} |> Document.changeset(attrs) |> Repo.insert() do
+            {:ok, document} ->
+              chunk_ids = insert_chunks(document.id, chunks)
+
+              case insert_embeddings(chunk_ids, embeddings) do
+                :ok -> {document, :inserted}
+                {:error, reason} -> Repo.rollback(reason)
+              end
+
+            {:error, changeset} ->
+              Repo.rollback(changeset)
+          end
+        end,
+        mode: :immediate
+      )
     end
   end
 
@@ -459,21 +466,25 @@ defmodule Equuleus.RAG do
   defp committed_embedding_key, do: Config.settings_key(__MODULE__, :committed_embedding)
 
   @doc """
-  Compares `new_dimension` (from `probe_embedding_dimension/2`) against
-  the currently committed dimension (`committed_embedding_dimension/0`)
-  and reports whether switching to it can happen immediately or needs
-  confirmation first:
+  Compares `new_dimension` (from `probe_embedding_dimension/2`) — and, when
+  given, the `provider`/`model` that produced it — against the committed
+  embedding (`committed_embedding/0`) and reports whether switching to it
+  can happen immediately or needs confirmation first:
 
-    * `:ok` — nothing committed yet, the dimensions already match, or
-      there are no existing chunks to lose — safe to switch immediately.
+    * `:ok` — nothing committed yet, the same embedding is already
+      committed, or there are no existing chunks to lose — safe to switch
+      immediately.
     * `{:needs_reembed, %{old_dimension:, new_dimension:, chunk_count:}}` —
-      dimensions differ and existing chunks would be orphaned by
-      recreating the vec0 table; the caller should confirm with the user
-      before calling `switch_embedding_dimension/3`.
+      the dimension differs, or the provider/model differs at the same
+      dimension (its vectors live in a different space, so search against
+      the old ones returns garbage). Existing chunks must be re-embedded;
+      the caller should confirm with the user before calling
+      `switch_embedding_dimension/3`.
 
-  Shared by Settings and foreign-database-open validation.
+  Without `provider`/`model` only the dimension is compared. Shared by
+  Settings and foreign-database-open validation.
   """
-  @spec compare_embedding_dimension(pos_integer()) ::
+  @spec compare_embedding_dimension(pos_integer(), String.t() | nil, String.t() | nil) ::
           :ok
           | {:needs_reembed,
              %{
@@ -481,25 +492,23 @@ defmodule Equuleus.RAG do
                new_dimension: pos_integer(),
                chunk_count: pos_integer()
              }}
-  def compare_embedding_dimension(new_dimension) do
-    case committed_embedding_dimension() do
-      nil ->
-        :ok
+  def compare_embedding_dimension(new_dimension, provider \\ nil, model \\ nil) do
+    committed = committed_embedding()
 
-      ^new_dimension ->
-        :ok
-
-      old_dimension ->
-        case chunk_count() do
-          0 ->
-            :ok
-
-          count ->
-            {:needs_reembed,
-             %{old_dimension: old_dimension, new_dimension: new_dimension, chunk_count: count}}
-        end
+    with %{"dimension" => old_dimension} <- committed,
+         true <-
+           old_dimension != new_dimension or
+             (not is_nil(provider) and embedding_model_changed?(committed, provider, model)),
+         count when count > 0 <- chunk_count() do
+      {:needs_reembed,
+       %{old_dimension: old_dimension, new_dimension: new_dimension, chunk_count: count}}
+    else
+      _no_reembed_needed -> :ok
     end
   end
+
+  defp embedding_model_changed?(committed, provider, model),
+    do: committed["provider"] != to_string(provider) or committed["model"] != model
 
   @doc """
   Probes `backend`'s embedding dimension and decides whether switching is
@@ -519,7 +528,7 @@ defmodule Equuleus.RAG do
       model = Config.get(module, :embed_model)
       decision = %{backend: backend, model: model, dimension: dimension}
 
-      case compare_embedding_dimension(dimension) do
+      case compare_embedding_dimension(dimension, backend, model) do
         :ok ->
           {:ok, :no_conflict, decision}
 
@@ -559,30 +568,39 @@ defmodule Equuleus.RAG do
   only known at runtime, unlike the migration's fixed `FLOAT[768]`) and
   re-enqueues an `Equuleus.Workers.EmbedChunk` job for every existing
   chunk (a no-op when there are none, e.g. right after a fresh install or
-  when `compare_embedding_dimension/1` returned `:ok` because nothing was
-  at risk). Always records the new committed embedding afterward.
+  when `compare_embedding_dimension/3` returned `:ok` because nothing was
+  at risk). A different provider or model at the same dimension keeps the
+  table but still re-enqueues every chunk, whose jobs replace the stale
+  vectors in place. Always records the new committed embedding afterward.
 
   Safe to call directly for the no-confirmation-needed paths
-  (`compare_embedding_dimension/1` returning `:ok`) as well as, after the
+  (`compare_embedding_dimension/3` returning `:ok`) as well as, after the
   user explicitly confirms, the `{:needs_reembed, _}` path — the
   recreate-table step is skipped automatically when it isn't needed.
   """
   @spec switch_embedding_dimension(String.t(), String.t() | nil, pos_integer()) ::
           :ok | {:error, term()}
   def switch_embedding_dimension(provider, model, dimension) do
-    with :ok <- maybe_recreate_chunk_embeddings_table(dimension) do
+    with :ok <- reconcile_chunk_embeddings(committed_embedding(), provider, model, dimension) do
       put_committed_embedding(provider, model, dimension)
       :ok
     end
   end
 
-  defp maybe_recreate_chunk_embeddings_table(dimension) do
-    if committed_embedding_dimension() != dimension do
-      with :ok <- recreate_chunk_embeddings_table(dimension) do
-        reembed_all_chunks()
-      end
-    else
-      :ok
+  defp reconcile_chunk_embeddings(
+         %{"dimension" => dimension} = committed,
+         provider,
+         model,
+         dimension
+       ) do
+    if embedding_model_changed?(committed, provider, model),
+      do: reembed_all_chunks(),
+      else: :ok
+  end
+
+  defp reconcile_chunk_embeddings(_committed, _provider, _model, dimension) do
+    with :ok <- recreate_chunk_embeddings_table(dimension) do
+      reembed_all_chunks()
     end
   end
 

@@ -9,10 +9,11 @@ defmodule Equuleus.Database do
       leaving the running `Equuleus.Repo` alone.
 
     * **Switch mechanics** (`switch_to/1`, `create_new/1`,
-      `restart_persistence/0`) — persist the new path to the bootstrap file,
-      rebind `Equuleus.Repo`'s `:database`, and restart `Equuleus.Persistence`
-      so everything comes back up on the new file without relaunching the
-      app. Broadcasts `{:database_switched, path}` on topic `"database"`.
+      `restart_persistence/0`) — rebind `Equuleus.Repo`'s `:database`,
+      restart `Equuleus.Persistence` so everything comes back up on the new
+      file without relaunching the app, and only then persist the new path to
+      the bootstrap file. Broadcasts `{:database_switched, path}` on topic
+      `"database"`.
 
   ## Validation pipeline
 
@@ -73,19 +74,23 @@ defmodule Equuleus.Database do
   def describe_error(:integrity_check_failed), do: "it failed SQLite's integrity check"
   def describe_error({:cannot_open, _reason}), do: "SQLite couldn't open it"
 
+  def describe_error(:current_database),
+    do: "it's the database currently in use (pick a different file name)"
+
   def describe_error({:missing_tables, tables}),
     do: "it's missing expected tables (#{Enum.join(tables, ", ")})"
 
   def describe_error(other), do: inspect(other)
 
   @doc """
-  Flash copy when `switch_to/1` / `create_new/1` persists the new path but
-  can't restart Persistence in-process — caller should ask the user to
-  relaunch the app.
+  Flash copy when `switch_to/1` / `create_new/1` can't bring Persistence up
+  on the new file (e.g. a migration failed). The switch is rolled back, so
+  the app keeps using the previous database.
   """
   @spec restart_failed_message(Path.t()) :: String.t()
   def restart_failed_message(path) do
-    "Couldn't finish switching automatically. Please restart the app to load #{Path.basename(path)}."
+    "Couldn't switch to #{Path.basename(path)}: the database failed to start. " <>
+      "Still using the previous database."
   end
 
   @doc """
@@ -234,15 +239,37 @@ defmodule Equuleus.Database do
   @doc """
   Points the app at a freshly created database file: the file is (re)created
   empty and the app switches to it, letting the normal migration path build
-  its schema. Any existing file at `path` is truncated first so "create new"
-  always starts clean. See `switch_to/1` for the switch mechanics.
+  its schema. Any existing file at `path` (and its stale `-wal`/`-shm`
+  siblings) is truncated first so "create new" always starts clean. Refuses
+  with `{:error, :current_database}` when `path` is the database currently
+  in use, which truncating would destroy. See `switch_to/1` for the switch
+  mechanics.
   """
   @spec create_new(Path.t()) :: :ok | {:error, term()}
   def create_new(path) do
-    with :ok <- File.mkdir_p(Path.dirname(path)),
-         :ok <- File.write(path, "") do
+    with :ok <- refuse_current_database(path),
+         :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, ""),
+         :ok <- remove_wal_siblings(path) do
       switch_to(path)
     end
+  end
+
+  defp refuse_current_database(path) do
+    current = current_path()
+
+    if current && Path.expand(path) == Path.expand(current),
+      do: {:error, :current_database},
+      else: :ok
+  end
+
+  defp remove_wal_siblings(path) do
+    Enum.reduce_while(["-wal", "-shm"], :ok, fn suffix, :ok ->
+      case File.rm(path <> suffix) do
+        result when result in [:ok, {:error, :enoent}] -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   @doc """
@@ -250,35 +277,53 @@ defmodule Equuleus.Database do
 
     1. cancels in-flight chat agent runs (they live outside the Persistence
        subtree and would otherwise keep writing into the newly opened file);
-    2. persists the new path to the bootstrap file (so the next boot uses
-       it) — see `Equuleus.Bootstrap.put_database_path/1`;
-    3. rebinds `Equuleus.Repo`'s configured `:database` in the application
+    2. rebinds `Equuleus.Repo`'s configured `:database` in the application
        environment (so the restart below binds to the new file);
-    4. restarts the `Equuleus.Persistence` subtree (`restart_persistence/0`),
+    3. restarts the `Equuleus.Persistence` subtree (`restart_persistence/0`),
        whose `Ecto.Migrator` child migrates the file;
+    4. only once that succeeded, persists the new path to the bootstrap file
+       (so the next boot uses it) — see `Equuleus.Bootstrap.put_database_path/1`;
     5. clears `Equuleus.Settings`' cache, so cached reads from the previous
        database aren't served against the new one;
     6. broadcasts `{:database_switched, path}` on the `"database"` topic.
 
   Returns `:ok`, or `{:error, {:restart_failed, reason}}` if the subtree
-  didn't come back up. On that error the caller should prompt for a
-  relaunch — the bootstrap file already points at the new path.
+  didn't come up on the new file (e.g. a migration raised). On that error
+  the previous `:database` is restored and Persistence restarted on it, and
+  the bootstrap file is left untouched, so neither this session nor the next
+  launch is stranded on the broken file.
   """
   @spec switch_to(Path.t()) :: :ok | {:error, {:restart_failed, term()}}
   def switch_to(path) do
     Equuleus.Chat.cancel_all_agent_runs()
-    Bootstrap.put_database_path(path)
+    previous = current_path()
     put_repo_database(path)
 
     case restart_persistence() do
       {:ok, _pid} ->
+        Bootstrap.put_database_path(path)
         Equuleus.Settings.clear_cache()
         broadcast_switched(path)
         :ok
 
       {:error, reason} ->
         Logger.error("Equuleus.Persistence restart failed after DB switch: #{inspect(reason)}")
+        restore_previous_database(previous)
         {:error, {:restart_failed, reason}}
+    end
+  end
+
+  defp restore_previous_database(previous) do
+    put_repo_database(previous)
+
+    case restart_persistence() do
+      {:ok, _pid} ->
+        Equuleus.Settings.clear_cache()
+
+      {:error, reason} ->
+        Logger.error(
+          "Equuleus.Persistence restart failed restoring #{inspect(previous)}: #{inspect(reason)}"
+        )
     end
   end
 

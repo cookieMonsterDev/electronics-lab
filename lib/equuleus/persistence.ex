@@ -8,10 +8,9 @@ defmodule Equuleus.Persistence do
   `mix phx.server`, and a database switch relies on it to build the schema
   of a freshly created file or upgrade an older one.
 
-  Grouped so a database switch can restart this subtree (after writing the
-  new path to the bootstrap file) without restarting the desktop window or
-  Phoenix endpoint. Restarting this subtree also drops the settings ETS
-  cache (its owner lives here).
+  Grouped so a database switch can restart this subtree on the new file
+  without restarting the desktop window or Phoenix endpoint. Restarting this
+  subtree also drops the settings ETS cache (its owner lives here).
   """
 
   use Supervisor
