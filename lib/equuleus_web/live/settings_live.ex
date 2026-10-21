@@ -26,15 +26,22 @@ defmodule EquuleusWeb.SettingsLive do
 
     {:ok,
      socket
-     |> assign(page_title: "Settings")
-     |> assign(test_results: %{}, testing_backends: MapSet.new())
-     |> assign(show_preset_modal: false, editing_preset: nil, preset_form: nil)
-     |> assign_providers()
-     |> assign_backend_pickers()
-     |> assign_edgar_settings()
-     |> assign_prompt_presets()
-     |> assign_data_storage()
-     |> assign_general_settings()}
+     |> assign(page_title: "Settings", testing_backends: MapSet.new())
+     |> assign_database_settings()}
+  end
+
+  # Everything shown here lives in the active database, so a database switch
+  # re-runs these to drop the previous database's values.
+  defp assign_database_settings(socket) do
+    socket
+    |> assign(test_results: %{})
+    |> assign(show_preset_modal: false, editing_preset: nil, preset_form: nil)
+    |> assign_providers()
+    |> assign_backend_pickers()
+    |> assign_edgar_settings()
+    |> assign_prompt_presets()
+    |> assign_data_storage()
+    |> assign_general_settings()
   end
 
   defp assign_general_settings(socket) do
@@ -59,11 +66,23 @@ defmodule EquuleusWeb.SettingsLive do
           name: name,
           module: module,
           spec: module.config_spec(),
-          capabilities: module.capabilities()
+          capabilities: module.capabilities(),
+          field_values: provider_field_values(module)
         }
       end
 
     assign(socket, providers: providers)
+  end
+
+  # Snapshotting values (instead of letting the card read Config at render)
+  # makes the cards re-render when they change, e.g. after a database switch.
+  # Secrets are reduced to a "set" marker so they never sit in assigns.
+  defp provider_field_values(module) do
+    Map.new(module.config_spec(), fn field ->
+      value = Config.get(module, field.key)
+      value = if field.type == :secret and not is_nil(value), do: "set", else: value
+      {to_string(field.key), value}
+    end)
   end
 
   defp assign_backend_pickers(socket) do
@@ -101,7 +120,10 @@ defmodule EquuleusWeb.SettingsLive do
           save_provider_field(module, field, Map.get(field_params, to_string(field.key)))
         end)
 
-        {:noreply, put_flash(socket, :info, "Saved #{backend} settings.")}
+        {:noreply,
+         socket
+         |> assign_providers()
+         |> put_flash(:info, "Saved #{backend} settings.")}
 
       {:error, :unknown_backend} ->
         {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
@@ -406,6 +428,12 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, ProviderCard.put_connection_test_result(socket, backend, result)}
   end
 
+  # Only the most recent pick counts: an earlier, slower evaluation (or one
+  # started against a database that has since been switched away) is dropped.
+  def handle_async({:embed_switch, backend}, _result, socket)
+      when backend != socket.assigns.embed_switching,
+      do: {:noreply, socket}
+
   def handle_async({:embed_switch, backend}, result, socket) do
     {:noreply,
      socket
@@ -429,6 +457,7 @@ defmodule EquuleusWeb.SettingsLive do
   def handle_info({:database_switched, path}, socket) do
     {:noreply,
      socket
+     |> assign_database_settings()
      |> assign(current_database_path: path)
      |> check_embedding_conflict()}
   end
@@ -546,6 +575,7 @@ defmodule EquuleusWeb.SettingsLive do
             module={provider.module}
             spec={provider.spec}
             capabilities={provider.capabilities}
+            field_values={provider.field_values}
             test_result={@test_results[provider.name]}
             testing={MapSet.member?(@testing_backends, provider.name)}
           />

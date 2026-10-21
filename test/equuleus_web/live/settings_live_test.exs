@@ -400,6 +400,46 @@ defmodule EquuleusWeb.SettingsLiveTest do
       assert LLM.embed_backend_name() == "ollama"
       assert RAG.committed_embedding_dimension() == 768
     end
+
+    test "a slower, superseded embedding switch evaluation is ignored", %{conn: conn} do
+      original = LLM.embed_backend_name()
+      on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
+      RAG.put_committed_embedding("ollama", "nomic-embed-text", 768)
+      stub_ollama_embeddings()
+
+      parent = self()
+
+      Req.Test.stub(Equuleus.LLM.Backend.OpenAI, fn conn ->
+        send(parent, {:openai_waiting, self()})
+
+        receive do
+          :release -> :ok
+        after
+          5_000 -> raise "timed out waiting to release OpenAI stub"
+        end
+
+        Req.Test.json(conn, %{
+          "data" => [%{"index" => 0, "embedding" => List.duplicate(0.1, 768)}]
+        })
+      end)
+
+      Req.Test.stub(Equuleus.LLM.Backend.Gemini, fn conn ->
+        Req.Test.json(conn, %{"embeddings" => [%{"values" => List.duplicate(0.3, 768)}]})
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view |> element("#embed-backend-form") |> render_change(%{"backend" => "openai"})
+      assert_receive {:openai_waiting, openai_request}, 2_000
+
+      view |> element("#embed-backend-form") |> render_change(%{"backend" => "gemini"})
+      eventually(fn -> LLM.embed_backend_name() == "gemini" end)
+
+      send(openai_request, :release)
+      render_async(view)
+
+      assert LLM.embed_backend_name() == "gemini"
+    end
   end
 
   describe "SEC EDGAR section" do
@@ -630,7 +670,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/settings")
 
-      assert has_element?(view, "#prompt-presets-empty")
+      refute render(view) =~ "From new DB"
       refute has_element?(view, "#prompt-presets")
     end
   end
@@ -726,6 +766,32 @@ defmodule EquuleusWeb.SettingsLiveTest do
       view |> element("#cancel-db-migration") |> render_click()
       refute has_element?(view, "#db-migration-modal[open]")
       assert has_element?(view, "#current-database-path", "equuleus_test.db")
+    end
+
+    test "a database-switched broadcast reloads settings from the new database", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      refute render(view) =~ "From new DB"
+
+      # Stand-in for the newly opened database's contents.
+      {:ok, preset} = Chat.create_prompt_preset(%{name: "From new DB", content: "Content"})
+      Settings.put(Config.settings_key(Equuleus.Edgar, :user_agent), "New DB agent@example.com")
+
+      Settings.put(
+        Config.settings_key(Equuleus.LLM.Backend.Ollama, :base_url),
+        "http://new-db-ollama:1234"
+      )
+
+      send(view.pid, {:database_switched, "/tmp/opened.db"})
+
+      assert has_element?(view, "#prompt-preset-#{preset.id}", "From new DB")
+      assert has_element?(view, "#edgar-user-agent[value='New DB agent@example.com']")
+
+      assert has_element?(
+               view,
+               "#provider-ollama-base_url[value='http://new-db-ollama:1234']"
+             )
+
+      assert has_element?(view, "#current-database-path", "/tmp/opened.db")
     end
 
     test "a database-switched broadcast with a conflicting embedding dimension offers re-embed",

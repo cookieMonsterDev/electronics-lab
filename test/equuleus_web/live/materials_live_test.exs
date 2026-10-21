@@ -127,6 +127,61 @@ defmodule EquuleusWeb.MaterialsLiveTest do
     assert_enqueued(worker: Equuleus.Workers.MaterialIngest)
   end
 
+  defp add_url_material(view, title) do
+    view |> element("#add-material-button") |> render_click()
+    view |> element("#add-mode-url") |> render_click()
+
+    view
+    |> form("#add-material-url-form", %{
+      "title" => title,
+      "source_url" => "https://example.com/article"
+    })
+    |> render_submit()
+  end
+
+  test "adding a material that doesn't match the status filter leaves the list alone", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/materials?status=ready")
+    assert has_element?(view, "#materials-empty")
+
+    html = add_url_material(view, "A Great Article")
+
+    assert html =~ "Added A Great Article."
+    refute has_element?(view, "#materials tr", "A Great Article")
+    assert has_element?(view, "#materials-empty")
+    assert_enqueued(worker: Equuleus.Workers.MaterialIngest)
+  end
+
+  test "adding a material only shows it when it matches the active search", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/materials?search=great")
+
+    html = add_url_material(view, "Unrelated Piece")
+    assert html =~ "Added Unrelated Piece."
+    refute has_element?(view, "#materials tr", "Unrelated Piece")
+    assert has_element?(view, "#materials-empty")
+
+    add_url_material(view, "A GREAT Article")
+    assert has_element?(view, "#materials tr", "A GREAT Article")
+  end
+
+  test "the upload Add button stays disabled until the file finishes uploading", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/materials")
+
+    view |> element("#add-material-button") |> render_click()
+
+    upload =
+      file_input(view, "#add-material-upload-form", :material_file, [
+        %{name: "notes.txt", content: "Some uploaded notes.", type: "text/plain"}
+      ])
+
+    render_upload(upload, "notes.txt", 50)
+    assert has_element?(view, "#submit-add-material-upload[disabled]")
+
+    render_upload(upload, "notes.txt", 50)
+    refute has_element?(view, "#submit-add-material-upload[disabled]")
+  end
+
   test "adding a material via file upload enqueues an ingestion job", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/materials")
 

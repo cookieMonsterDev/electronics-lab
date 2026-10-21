@@ -214,35 +214,57 @@ defmodule EquuleusWeb.MaterialsLive do
       stream: :materials,
       count_key: :materials_count,
       ids_key: :subscribed_material_ids,
-      visible?:
-        socket.assigns.status in [nil, ""] or
-          to_string(material.status) == socket.assigns.status,
+      visible?: visible?(socket, material),
       unsubscribe: &Materials.unsubscribe_from_sync/1
     )
   end
 
+  # In-memory mirror of `Materials.list_materials/1`'s status and search
+  # filters (SQLite's LIKE only folds ASCII case).
+  defp visible?(socket, material) do
+    %{status: status, search: search} = socket.assigns
+
+    status_match? = status in [nil, ""] or to_string(material.status) == status
+
+    search_match? =
+      search == "" or
+        Enum.any?([material.title, material.author], fn value ->
+          is_binary(value) and
+            String.contains?(String.downcase(value, :ascii), String.downcase(search, :ascii))
+        end)
+
+    status_match? and search_match?
+  end
+
   defp finish_enqueue(socket, material) do
-    {flash_kind, flash_message} =
+    {material, flash_kind, flash_message} =
       case Materials.enqueue_ingest(material) do
         {:error, _reason} ->
-          {:error,
+          {material, :error,
            "Added #{material.title}, but couldn't start ingestion. Try again from the material page."}
 
-        {:ok, _material} ->
-          {:info, "Added #{material.title}."}
+        {:ok, material} ->
+          {material, :info, "Added #{material.title}."}
       end
 
-    if connected?(socket), do: Materials.subscribe_to_sync(material.id)
+    socket =
+      socket
+      |> assign(show_add_modal: false)
+      |> put_flash(flash_kind, flash_message)
 
-    {:noreply,
-     socket
-     |> assign(
-       show_add_modal: false,
-       materials_count: socket.assigns.materials_count + 1,
-       subscribed_material_ids: MapSet.put(socket.assigns.subscribed_material_ids, material.id)
-     )
-     |> stream_insert(:materials, material, at: 0)
-     |> put_flash(flash_kind, flash_message)}
+    if visible?(socket, material) do
+      if connected?(socket), do: Materials.subscribe_to_sync(material.id)
+
+      {:noreply,
+       socket
+       |> assign(
+         materials_count: socket.assigns.materials_count + 1,
+         subscribed_material_ids: MapSet.put(socket.assigns.subscribed_material_ids, material.id)
+       )
+       |> stream_insert(:materials, material, at: 0)}
+    else
+      {:noreply, socket}
+    end
   end
 
   defp build_path(socket, overrides) do
@@ -269,6 +291,15 @@ defmodule EquuleusWeb.MaterialsLive do
 
   defp kind_label(kind), do: Labels.kind_label(kind)
   defp material_status_tone(status), do: Labels.status_tone(status)
+
+  # Submitting before every entry finished uploading (or while one is
+  # rejected) would consume nothing and silently drop the file.
+  defp upload_pending?(upload) do
+    upload.errors != [] or
+      Enum.any?(upload.entries, fn entry ->
+        not entry.done? or upload_errors(upload, entry) != []
+      end)
+  end
 
   defp upload_error_messages(upload) do
     general = Enum.map(upload.errors, &error_to_string/1)
@@ -492,7 +523,13 @@ defmodule EquuleusWeb.MaterialsLive do
             >
               Cancel
             </button>
-            <.button id="submit-add-material-upload" phx-disable-with="Adding…">Add</.button>
+            <.button
+              id="submit-add-material-upload"
+              phx-disable-with="Adding…"
+              disabled={upload_pending?(@uploads.material_file)}
+            >
+              Add
+            </.button>
           </div>
         </form>
 
