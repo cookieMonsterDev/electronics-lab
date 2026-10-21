@@ -16,8 +16,11 @@ defmodule EquuleusWeb.OnboardingLive do
   alias Equuleus.Paths
   alias Equuleus.Settings
   alias EquuleusWeb.Components.PathPicker
+  alias EquuleusWeb.Components.ProviderCard
+  alias EquuleusWeb.DatabaseActions
 
   import EquuleusWeb.Components.ProviderCard, only: [provider_card: 1]
+  import EquuleusWeb.Components.SettingsControls
 
   @steps [:welcome, :data, :edgar, :ai, :finish]
 
@@ -32,8 +35,9 @@ defmodule EquuleusWeb.OnboardingLive do
      socket
      |> assign(page_title: "Welcome")
      |> assign(step: :welcome, steps: @steps)
-     |> assign(test_results: %{})
+     |> assign(test_results: %{}, testing_backends: MapSet.new())
      |> assign(pending_db_migration: nil)
+     |> assign(onboarding_completed?: Config.onboarding_completed?())
      |> assign(show_welcome_on_startup: false)
      |> assign(
        ollama_status: :checking,
@@ -67,22 +71,23 @@ defmodule EquuleusWeb.OnboardingLive do
           :embeddings in module.capabilities(),
           do: name
 
-    provider_drafts =
-      Map.new(socket.assigns[:providers] || [], fn provider ->
-        values =
-          Map.new(provider.spec, fn field ->
-            {to_string(field.key), draft_field_seed(provider.module, field)}
-          end)
+    provider_seeds =
+      Map.new(socket.assigns.providers, &{&1.name, provider_seed_values(&1.module)})
 
-        {provider.name, values}
-      end)
-
+    # Seeds are kept beside the drafts so Finish persists only what the user
+    # changed — persisting seeded values would pin today's env/app config
+    # (e.g. OLLAMA_BASE_URL) into Settings and shadow it from then on.
     assign(socket,
       active_chat_backend: LLM.default_backend(),
       embed_backend: LLM.embed_backend_name(),
       embed_capable_backends: embed_capable_backends,
-      provider_drafts: provider_drafts
+      provider_drafts: provider_seeds,
+      provider_seeds: provider_seeds
     )
+  end
+
+  defp provider_seed_values(module) do
+    Map.new(module.config_spec(), &{to_string(&1.key), draft_field_seed(module, &1)})
   end
 
   defp draft_field_seed(module, %{type: :secret, key: key}) do
@@ -105,10 +110,15 @@ defmodule EquuleusWeb.OnboardingLive do
   end
 
   defp assign_edgar_draft(socket) do
+    edgar_seed = Config.get(Equuleus.Edgar, :user_agent, "")
+    scraper_seed = Config.get(Equuleus.Scraper, :user_agent, "")
+
     assign(socket,
       edgar_email: "",
-      edgar_user_agent: Config.get(Equuleus.Edgar, :user_agent, ""),
-      scraper_user_agent: Config.get(Equuleus.Scraper, :user_agent, "")
+      edgar_seed: edgar_seed,
+      scraper_seed: scraper_seed,
+      edgar_user_agent: edgar_seed,
+      scraper_user_agent: scraper_seed
     )
   end
 
@@ -147,27 +157,11 @@ defmodule EquuleusWeb.OnboardingLive do
   # --- Data location -------------------------------------------------------
 
   def handle_event("create_database", _params, socket) do
-    case Dialog.save_file(
-           title: "Create new database",
-           extensions: [{"SQLite database", "*.db"}],
-           default_path: socket.assigns.current_database_path
-         ) do
-      {:ok, path} -> do_create_database(path, socket)
-      :cancelled -> {:noreply, socket}
-      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
-    end
+    {:noreply, DatabaseActions.create_via_dialog(socket)}
   end
 
   def handle_event("open_database", _params, socket) do
-    case Dialog.open_file(
-           title: "Open existing database",
-           extensions: [{"SQLite database", "*.db"}],
-           default_path: socket.assigns.current_database_path
-         ) do
-      {:ok, path} -> do_open_database(path, socket)
-      :cancelled -> {:noreply, socket}
-      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
-    end
+    {:noreply, DatabaseActions.open_via_dialog(socket)}
   end
 
   def handle_event("choose_materials_dir", _params, socket) do
@@ -179,41 +173,12 @@ defmodule EquuleusWeb.OnboardingLive do
         {:noreply, socket}
 
       {:error, reason} ->
-        {:noreply, dialog_error(socket, reason)}
-    end
-  end
-
-  def handle_event("set_materials_dir", %{"path" => path}, socket) do
-    path = String.trim(path)
-
-    if path == "" do
-      {:noreply, socket}
-    else
-      {:noreply, assign(socket, materials_dir_draft: Path.expand(path))}
+        {:noreply, DatabaseActions.dialog_error(socket, reason)}
     end
   end
 
   def handle_event("confirm_db_migration", _params, socket) do
-    case socket.assigns.pending_db_migration do
-      nil ->
-        {:noreply, socket}
-
-      %{path: path} ->
-        socket = assign(socket, pending_db_migration: nil)
-
-        case Database.backup_for_migration(path) do
-          {:ok, _backup} ->
-            {:noreply, commit_database_switch(socket, path)}
-
-          {:error, reason} ->
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Couldn't back up the database before upgrading: #{inspect(reason)}"
-             )}
-        end
-    end
+    {:noreply, DatabaseActions.confirm_migration(socket)}
   end
 
   def handle_event("cancel_db_migration", _params, socket) do
@@ -222,22 +187,22 @@ defmodule EquuleusWeb.OnboardingLive do
 
   # --- SEC EDGAR -----------------------------------------------------------
 
-  def handle_event("save_edgar_draft", %{"edgar_email" => email} = params, socket) do
+  def handle_event("save_edgar_draft", %{"edgar_email" => email}, socket) do
     email = String.trim(email)
-    ua = if email == "", do: Map.get(params, "edgar_user_agent", ""), else: "Equuleus (#{email})"
 
-    scraper =
-      case Map.get(params, "scraper_user_agent") do
-        nil -> ua
-        "" -> ua
-        custom -> String.trim(custom)
+    {edgar_user_agent, scraper_user_agent} =
+      if email == "" do
+        {socket.assigns.edgar_seed, socket.assigns.scraper_seed}
+      else
+        user_agent = "Equuleus (#{email})"
+        {user_agent, user_agent}
       end
 
     {:noreply,
      assign(socket,
        edgar_email: email,
-       edgar_user_agent: String.trim(ua),
-       scraper_user_agent: scraper
+       edgar_user_agent: edgar_user_agent,
+       scraper_user_agent: scraper_user_agent
      )}
   end
 
@@ -283,17 +248,10 @@ defmodule EquuleusWeb.OnboardingLive do
 
   def handle_event("test_connection", %{"backend" => backend}, socket) do
     # Persist this backend's draft first so test_connection sees it via Settings/Config.
-    socket = persist_provider_draft!(socket, backend)
-
-    case LLM.backend_module(backend) do
-      {:ok, module} ->
-        result = module.test_connection([])
-        test_results = Map.put(socket.assigns.test_results, backend, result)
-        {:noreply, assign(socket, test_results: test_results)}
-
-      {:error, :unknown_backend} ->
-        {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
-    end
+    socket
+    |> persist_provider_draft!(backend)
+    |> ProviderCard.start_connection_test(backend)
+    |> then(&{:noreply, &1})
   end
 
   def handle_event("set_active_chat_backend", %{"backend" => backend}, socket) do
@@ -336,12 +294,17 @@ defmodule EquuleusWeb.OnboardingLive do
   # --- PubSub / PathPicker -------------------------------------------------
 
   @impl true
+  def handle_async({:test_connection, backend}, result, socket) do
+    {:noreply, ProviderCard.put_connection_test_result(socket, backend, result)}
+  end
+
+  @impl true
   def handle_info({:path_selected, "create-database-picker", path}, socket) do
-    do_create_database(path, socket)
+    {:noreply, DatabaseActions.create(socket, path)}
   end
 
   def handle_info({:path_selected, "open-database-picker", path}, socket) do
-    do_open_database(path, socket)
+    {:noreply, DatabaseActions.open(socket, path)}
   end
 
   def handle_info({:path_selected, "materials-dir-picker", path}, socket) do
@@ -352,7 +315,7 @@ defmodule EquuleusWeb.OnboardingLive do
     # After opening an existing DB, re-seed drafts from that DB's settings.
     {:noreply,
      socket
-     |> assign(current_database_path: path)
+     |> assign(current_database_path: path, onboarding_completed?: Config.onboarding_completed?())
      |> assign_edgar_draft()
      |> assign_backend_drafts()
      |> assign(materials_dir_draft: Materials.materials_dir())}
@@ -368,23 +331,22 @@ defmodule EquuleusWeb.OnboardingLive do
 
   defp commit_all_drafts!(socket) do
     Enum.each(socket.assigns.providers, fn provider ->
-      persist_provider_fields!(provider.module, provider.name, socket.assigns.provider_drafts)
+      persist_provider_fields!(provider.module, provider.name, socket.assigns)
     end)
 
     Settings.put(Config.settings_key(LLM, :default_backend), socket.assigns.active_chat_backend)
     Settings.put(Config.settings_key(LLM, :embed_backend), socket.assigns.embed_backend)
 
-    if socket.assigns.edgar_user_agent not in [nil, ""] do
+    # Without an email the user agents are just the seeded config values.
+    if socket.assigns.edgar_email != "" do
       Settings.put(
         Config.settings_key(Equuleus.Edgar, :user_agent),
-        String.trim(socket.assigns.edgar_user_agent)
+        socket.assigns.edgar_user_agent
       )
-    end
 
-    if socket.assigns.scraper_user_agent not in [nil, ""] do
       Settings.put(
         Config.settings_key(Equuleus.Scraper, :user_agent),
-        String.trim(socket.assigns.scraper_user_agent)
+        socket.assigns.scraper_user_agent
       )
     end
 
@@ -392,19 +354,23 @@ defmodule EquuleusWeb.OnboardingLive do
     socket
   end
 
+  # What's persisted now becomes the new baseline, so changing a field back
+  # to its original value before Finish still gets written.
   defp persist_provider_draft!(socket, backend) do
     case LLM.backend_module(backend) do
       {:ok, module} ->
-        persist_provider_fields!(module, backend, socket.assigns.provider_drafts)
-        socket
+        persist_provider_fields!(module, backend, socket.assigns)
+
+        update(socket, :provider_seeds, &Map.put(&1, backend, provider_seed_values(module)))
 
       _ ->
         socket
     end
   end
 
-  defp persist_provider_fields!(module, backend, drafts) do
+  defp persist_provider_fields!(module, backend, %{provider_drafts: drafts, provider_seeds: seeds}) do
     values = Map.get(drafts, backend, %{})
+    seeded = Map.get(seeds, backend, %{})
 
     Enum.each(module.config_spec(), fn field ->
       key = to_string(field.key)
@@ -417,7 +383,7 @@ defmodule EquuleusWeb.OnboardingLive do
         field.type == :secret ->
           Settings.put_secret(Config.settings_key(module, field.key), String.trim(value))
 
-        value in [nil, ""] ->
+        value in [nil, ""] or value == Map.get(seeded, key) ->
           :ok
 
         true ->
@@ -428,54 +394,6 @@ defmodule EquuleusWeb.OnboardingLive do
 
   defp secret_presence_token(module, key) do
     if is_nil(Config.get(module, key)), do: "", else: :__secret_present__
-  end
-
-  defp do_create_database(path, socket) do
-    case Database.create_new(path) do
-      :ok ->
-        {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
-
-      {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't create the database: #{inspect(reason)}.")}
-    end
-  end
-
-  defp do_open_database(path, socket) do
-    case Database.open(path) do
-      :ok ->
-        {:noreply, put_flash(socket, :info, "Switched to #{Path.basename(path)}.")}
-
-      {:needs_migration, pending} ->
-        {:noreply, assign(socket, pending_db_migration: %{path: path, count: length(pending)})}
-
-      {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
-
-      {:error, reason} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Can't open that database: #{Database.describe_error(reason)}."
-         )}
-    end
-  end
-
-  defp commit_database_switch(socket, path) do
-    case Database.switch_to(path) do
-      :ok ->
-        put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
-
-      {:error, {:restart_failed, _reason}} ->
-        put_flash(socket, :error, Database.restart_failed_message(path))
-    end
-  end
-
-  defp dialog_error(socket, reason) do
-    put_flash(socket, :error, "Couldn't open the file dialog: #{inspect(reason)}.")
   end
 
   defp next_step(step) do
@@ -512,7 +430,7 @@ defmodule EquuleusWeb.OnboardingLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.onboarding flash={@flash}>
+    <Layouts.onboarding flash={@flash} show_exit={@onboarding_completed?}>
       <div id="onboarding-wizard" class="space-y-6">
         <div class="flex flex-wrap items-center gap-2 text-sm text-base-content/60">
           <span
@@ -538,13 +456,13 @@ defmodule EquuleusWeb.OnboardingLive do
           :if={@step == :edgar}
           edgar_email={@edgar_email}
           edgar_user_agent={@edgar_user_agent}
-          scraper_user_agent={@scraper_user_agent}
         />
         <.ai_step
           :if={@step == :ai}
           providers={@providers}
           provider_drafts={@provider_drafts}
           test_results={@test_results}
+          testing_backends={@testing_backends}
           active_chat_backend={@active_chat_backend}
           embed_backend={@embed_backend}
           embed_capable_backends={@embed_capable_backends}
@@ -601,30 +519,7 @@ defmodule EquuleusWeb.OnboardingLive do
         </div>
       </div>
 
-      <dialog id="db-migration-modal" class="modal" open={!!@pending_db_migration}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Upgrade required</h3>
-          <p :if={@pending_db_migration} class="py-2 text-sm">
-            This database has <span class="font-semibold">{@pending_db_migration.count}</span>
-            pending migration(s) and will be upgraded to the current schema. A backup copy will be
-            made next to it first.
-          </p>
-          <div class="modal-action">
-            <button
-              id="cancel-db-migration"
-              type="button"
-              class="btn btn-sm"
-              phx-click="cancel_db_migration"
-            >
-              Cancel
-            </button>
-            <.button id="confirm-db-migration" variant="primary" phx-click="confirm_db_migration">
-              Back up and upgrade
-            </.button>
-          </div>
-        </div>
-        <button class="modal-backdrop" phx-click="cancel_db_migration" aria-label="Close"></button>
-      </dialog>
+      <.db_migration_modal pending={@pending_db_migration} />
     </Layouts.onboarding>
     """
   end
@@ -671,36 +566,7 @@ defmodule EquuleusWeb.OnboardingLive do
           <code id="onboarding-db-path" class="ml-1 break-all">{@current_database_path}</code>
         </p>
 
-        <div :if={@desktop?} class="flex flex-wrap gap-2">
-          <.button id="create-database-button" phx-click="create_database">
-            Create new database…
-          </.button>
-          <button
-            id="open-database-button"
-            type="button"
-            class="btn btn-sm"
-            phx-click="open_database"
-          >
-            Open existing database…
-          </button>
-        </div>
-
-        <div :if={!@desktop?} class="space-y-3">
-          <.live_component
-            module={PathPicker}
-            id="create-database-picker"
-            label="Create new database (full path, .db)"
-            placeholder={@current_database_path}
-            button_label="Create & switch"
-          />
-          <.live_component
-            module={PathPicker}
-            id="open-database-picker"
-            label="Open existing database (full path)"
-            placeholder={@current_database_path}
-            button_label="Open & switch"
-          />
-        </div>
+        <.database_controls desktop?={@desktop?} current_database_path={@current_database_path} />
       </.panel>
 
       <.panel class="p-4 space-y-3">
@@ -736,7 +602,6 @@ defmodule EquuleusWeb.OnboardingLive do
 
   attr :edgar_email, :string, required: true
   attr :edgar_user_agent, :string, required: true
-  attr :scraper_user_agent, :string, required: true
 
   defp edgar_step(assigns) do
     ~H"""
@@ -768,8 +633,6 @@ defmodule EquuleusWeb.OnboardingLive do
           <span class="text-base-content/60">User agent:</span>
           <code id="edgar-ua-preview" class="ml-1">{@edgar_user_agent}</code>
         </p>
-        <input type="hidden" name="edgar_user_agent" value={@edgar_user_agent} />
-        <input type="hidden" name="scraper_user_agent" value={@scraper_user_agent} />
       </form>
     </section>
     """
@@ -778,6 +641,7 @@ defmodule EquuleusWeb.OnboardingLive do
   attr :providers, :list, required: true
   attr :provider_drafts, :map, required: true
   attr :test_results, :map, required: true
+  attr :testing_backends, MapSet, required: true
   attr :active_chat_backend, :string, required: true
   attr :embed_backend, :string, required: true
   attr :embed_capable_backends, :list, required: true
@@ -807,7 +671,7 @@ defmodule EquuleusWeb.OnboardingLive do
             <% {:error, _} -> %>
               <span id="ollama-status" class="text-warning">
                 not reachable — install from
-                <a href="https://ollama.com" target="_blank" rel="noreferrer" class="link">ollama.com</a>
+                <a href="https://ollama.com" target="_blank" rel="noopener noreferrer" class="link">ollama.com</a>
                 then <code>ollama pull</code>
                 a chat and embedding model.
               </span>
@@ -826,39 +690,11 @@ defmodule EquuleusWeb.OnboardingLive do
         </p>
       </.panel>
 
-      <div class="grid gap-4 sm:grid-cols-2">
-        <.panel class="p-4">
-          <h3 class="font-semibold mb-2">Active chat backend</h3>
-          <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
-            <div :for={name <- LLM.backend_names()} class="flex items-center gap-2 mb-1">
-              <input
-                type="radio"
-                id={"active-chat-backend-#{name}"}
-                name="backend"
-                value={name}
-                checked={name == @active_chat_backend}
-                class="radio radio-sm"
-              />
-              <label for={"active-chat-backend-#{name}"} class="capitalize">{name}</label>
-            </div>
-          </form>
-        </.panel>
-
-        <.panel class="p-4">
-          <h3 class="font-semibold mb-2">Active embedding backend</h3>
-          <form phx-change="set_embed_backend" id="embed-backend-form">
-            <select id="embed-backend-picker" name="backend" class="w-full select">
-              <option
-                :for={name <- @embed_capable_backends}
-                value={name}
-                selected={name == @embed_backend}
-              >
-                {name}
-              </option>
-            </select>
-          </form>
-        </.panel>
-      </div>
+      <.backend_pickers
+        active_chat_backend={@active_chat_backend}
+        embed_backend={@embed_backend}
+        embed_capable_backends={@embed_capable_backends}
+      />
 
       <div class="grid gap-4 sm:grid-cols-2">
         <.provider_card
@@ -868,6 +704,7 @@ defmodule EquuleusWeb.OnboardingLive do
           spec={provider.spec}
           capabilities={provider.capabilities}
           test_result={@test_results[provider.name]}
+          testing={MapSet.member?(@testing_backends, provider.name)}
           field_values={Map.get(@provider_drafts, provider.name)}
         />
       </div>

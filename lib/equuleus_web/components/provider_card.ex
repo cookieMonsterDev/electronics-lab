@@ -3,16 +3,52 @@ defmodule EquuleusWeb.Components.ProviderCard do
   Generic, `config_spec/0`-driven AI provider card used by Settings and the
   onboarding wizard. Events (`save_provider`, `test_connection`) are emitted
   to the parent LiveView — no phx-target — so each host handles persistence.
+
+  Connection tests run off the LiveView process: hosts assign `test_results`
+  (map) and `testing_backends` (MapSet), call `start_connection_test/2` from
+  their `test_connection` handler and route
+  `handle_async({:test_connection, backend}, result, socket)` to
+  `put_connection_test_result/3`.
   """
   use EquuleusWeb, :html
 
+  import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
+
   alias Equuleus.Config
+  alias Equuleus.LLM
+
+  @doc "Probes `backend` asynchronously and marks it as testing until the result lands."
+  def start_connection_test(socket, backend) do
+    case LLM.backend_module(backend) do
+      {:ok, module} ->
+        socket
+        |> update(:testing_backends, &MapSet.put(&1, backend))
+        |> start_async({:test_connection, backend}, fn -> module.test_connection([]) end)
+
+      {:error, :unknown_backend} ->
+        put_flash(socket, :error, "Unknown backend: #{backend}")
+    end
+  end
+
+  @doc "Stores a finished (or crashed) connection test's result for `backend`."
+  def put_connection_test_result(socket, backend, async_result) do
+    result =
+      case async_result do
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, reason}
+      end
+
+    socket
+    |> update(:test_results, &Map.put(&1, backend, result))
+    |> update(:testing_backends, &MapSet.delete(&1, backend))
+  end
 
   attr :name, :string, required: true
   attr :module, :atom, required: true
   attr :spec, :list, required: true
   attr :capabilities, :list, required: true
   attr :test_result, :any, default: nil
+  attr :testing, :boolean, default: false
 
   attr :field_values, :map,
     default: nil,
@@ -50,10 +86,13 @@ defmodule EquuleusWeb.Components.ProviderCard do
             class="btn btn-sm"
             phx-click="test_connection"
             phx-value-backend={@name}
+            phx-disable-with="Testing…"
+            disabled={@testing}
           >
-            Test connection
+            {if @testing, do: "Testing…", else: "Test connection"}
           </button>
-          <.test_result_badge name={@name} result={@test_result} />
+          <.loading_indicator :if={@testing} id={"test-pending-#{@name}"} label="Checking…" />
+          <.test_result_badge :if={!@testing} name={@name} result={@test_result} />
         </div>
       </form>
     </div>
@@ -65,47 +104,26 @@ defmodule EquuleusWeb.Components.ProviderCard do
   attr :name, :string, required: true
   attr :field_values, :map, default: nil
 
-  defp provider_field(assigns) do
-    ~H"""
-    <label class="fieldset mb-2 block">
-      <span class="label mb-1">
-        {@field.label}<span :if={@field.required} class="text-error">*</span>
-      </span>
-      <.provider_input
-        field={@field}
-        module={@module}
-        name={@name}
-        field_values={@field_values}
-      />
-    </label>
-    """
-  end
-
-  attr :field, :map, required: true
-  attr :module, :atom, required: true
-  attr :name, :string, required: true
-  attr :field_values, :map, default: nil
-
-  defp provider_input(%{field: %{type: :secret}} = assigns) do
+  defp provider_field(%{field: %{type: :secret}} = assigns) do
     configured? =
       provider_field_configured?(assigns.module, assigns.field.key, assigns.field_values)
 
     assigns = assign(assigns, :configured?, configured?)
 
     ~H"""
-    <input
+    <.input
       type="password"
       id={"provider-#{@name}-#{@field.key}"}
       name={"field[#{@field.key}]"}
+      label={field_label(@field)}
       value=""
       placeholder={if @configured?, do: "•••• (set)", else: ""}
       autocomplete="new-password"
-      class="w-full input"
     />
     """
   end
 
-  defp provider_input(%{field: %{type: :select}} = assigns) do
+  defp provider_field(%{field: %{type: :select}} = assigns) do
     assigns =
       assign(
         assigns,
@@ -114,15 +132,18 @@ defmodule EquuleusWeb.Components.ProviderCard do
       )
 
     ~H"""
-    <select id={"provider-#{@name}-#{@field.key}"} name={"field[#{@field.key}]"} class="w-full select">
-      <option :for={opt <- @field[:options] || []} value={opt} selected={opt == @current}>
-        {opt}
-      </option>
-    </select>
+    <.input
+      type="select"
+      id={"provider-#{@name}-#{@field.key}"}
+      name={"field[#{@field.key}]"}
+      label={field_label(@field)}
+      value={@current}
+      options={@field[:options] || []}
+    />
     """
   end
 
-  defp provider_input(assigns) do
+  defp provider_field(assigns) do
     assigns =
       assign(
         assigns,
@@ -131,15 +152,19 @@ defmodule EquuleusWeb.Components.ProviderCard do
       )
 
     ~H"""
-    <input
+    <.input
       type="text"
       id={"provider-#{@name}-#{@field.key}"}
       name={"field[#{@field.key}]"}
+      label={field_label(@field)}
       value={@current}
-      class="w-full input"
+      required={@field.required}
     />
     """
   end
+
+  defp field_label(%{required: true, label: label}), do: label <> " *"
+  defp field_label(%{label: label}), do: label
 
   defp provider_field_value(module, key, nil) do
     case Config.get(module, key) do
