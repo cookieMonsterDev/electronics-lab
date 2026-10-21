@@ -103,7 +103,7 @@ config :equuleus, Equuleus.LLM.Backend.Ollama,
 
 config :equuleus, Equuleus.LLM.Backend.Anthropic,
   base_url: "https://api.anthropic.com",
-  chat_model: "claude-opus-4-8",
+  chat_model: System.get_env("ANTHROPIC_CHAT_MODEL", "claude-opus-4-8"),
   max_tokens: 16_000
 
 config :equuleus, Equuleus.LLM.Backend.OpenAI,
@@ -116,9 +116,11 @@ config :equuleus, Equuleus.LLM.Backend.Gemini,
   chat_model: System.get_env("GEMINI_CHAT_MODEL", "gemini-3.5-flash"),
   embed_model: System.get_env("GEMINI_EMBED_MODEL", "gemini-embedding-001")
 
-# Anthropic has no embeddings endpoint, so Equuleus.RAG always embeds
-# through the local backend.
-config :equuleus, Equuleus.LLM, embed_backend: Equuleus.LLM.Backend.Ollama
+# Default embedding backend for Equuleus.RAG. Switchable to "openai" or
+# "gemini" from the Settings screen (stored in Equuleus.Settings, which takes
+# precedence over this); Anthropic has no embeddings endpoint, so it can't
+# be used here.
+config :equuleus, Equuleus.LLM, embed_backend: "ollama"
 
 # Only set each key when present, so the test environment's stub keys (set
 # in config/test.exs) aren't clobbered by this file loading after it.
