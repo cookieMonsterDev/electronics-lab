@@ -16,8 +16,9 @@ defmodule Equuleus.Scraper do
   hosts that obviously point at the local machine or network: `localhost`,
   `*.localhost`, `*.local`, and literal IPv4/IPv6 addresses in the
   unspecified, loopback, private, carrier-grade NAT, link-local,
-  unique-local, multicast, and reserved ranges (including IPv4-mapped IPv6
-  and shorthand/numeric IPv4 forms such as `127.1` or `2130706433`).
+  unique-local, multicast, documentation, benchmarking, and reserved ranges
+  (including IPv4-mapped and NAT64 IPv6 and shorthand/numeric IPv4 forms
+  such as `127.1` or `2130706433`).
   Redirects are followed manually (at most 5 hops) so each hop is re-checked.
 
   Not covered: hostnames are *not* resolved before connecting, so a public
@@ -86,16 +87,23 @@ defmodule Equuleus.Scraper do
   end
 
   # IPv4: unspecified/"this network", private, loopback, CGNAT, link-local,
-  # multicast and reserved (224.0.0.0 and above).
-  defp blocked_ip?({a, b, _c, _d}) do
+  # IETF protocol assignments (192.0.0.0/24), documentation (TEST-NET-1/2/3),
+  # benchmarking (198.18.0.0/15), multicast and reserved (224.0.0.0 and
+  # above, which covers 240.0.0.0/4).
+  defp blocked_ip?({a, b, c, _d}) do
     a in [0, 10, 127] or a >= 224 or (a == 100 and b in 64..127) or
-      (a == 169 and b == 254) or (a == 172 and b in 16..31) or (a == 192 and b == 168)
+      (a == 169 and b == 254) or (a == 172 and b in 16..31) or (a == 192 and b == 168) or
+      {a, b, c} in [{192, 0, 0}, {192, 0, 2}, {198, 51, 100}, {203, 0, 113}] or
+      (a == 198 and b in 18..19)
   end
 
   # IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) IPv6;
   # `::` and `::1` land here as 0.0.0.0/0.0.0.1, both blocked.
   defp blocked_ip?({0, 0, 0, 0, 0, prefix, hi, lo}) when prefix in [0, 0xFFFF],
     do: blocked_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF})
+
+  # NAT64 (64:ff9b::/96) embeds an IPv4 address the gateway connects to.
+  defp blocked_ip?({0x64, 0xFF9B, 0, 0, 0, 0, _hi, _lo}), do: true
 
   # IPv6: link-local fe80::/10, unique-local fc00::/7, multicast ff00::/8.
   defp blocked_ip?({first, _, _, _, _, _, _, _}) do

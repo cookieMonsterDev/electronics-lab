@@ -126,6 +126,25 @@ defmodule Equuleus.RAGTest do
                {:needs_reembed,
                 %{old_dimension: 768, new_dimension: 1536, chunk_count: chunk_count}}
     end
+
+    # Regression: only the dimension was compared, so switching to another
+    # model with the same width silently mixed incompatible vector spaces.
+    test "requires confirmation when the provider or model changes at the same dimension", %{
+      filing: filing
+    } do
+      html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+      {:ok, {_document, :inserted}} = RAG.ingest_filing(filing, html)
+      %{"provider" => provider, "model" => model} = RAG.committed_embedding()
+      chunk_count = RAG.chunk_count()
+
+      assert RAG.compare_embedding_dimension(768, provider, model) == :ok
+
+      for {other_provider, other_model} <- [{provider, "other-model"}, {"gemini", model}] do
+        assert RAG.compare_embedding_dimension(768, other_provider, other_model) ==
+                 {:needs_reembed,
+                  %{old_dimension: 768, new_dimension: 768, chunk_count: chunk_count}}
+      end
+    end
   end
 
   describe "insert_embeddings/2" do
@@ -237,6 +256,23 @@ defmodule Equuleus.RAGTest do
                )
 
       refute_enqueued(worker: EmbedChunk)
+    end
+
+    test "re-enqueues every chunk, keeping the table, when only the model changes" do
+      {:ok, material} = Materials.create_material(%{kind: :note, title: "Note"})
+      {:ok, {document, :inserted}} = RAG.ingest_material(material, "Note text.")
+      [chunk] = Repo.preload(document, :chunks).chunks
+      %{"provider" => provider} = RAG.committed_embedding()
+
+      assert :ok = RAG.switch_embedding_dimension(provider, "another-embed-model", 768)
+
+      # Same width: the table is kept (the old vector stays until replaced).
+      assert {:ok, %{rows: [[_chunk_id]]}} =
+               Ecto.Adapters.SQL.query(Repo, "SELECT chunk_id FROM chunk_embeddings", [])
+
+      assert [%{args: %{"chunk_ids" => [chunk_id]}}] = all_enqueued(worker: EmbedChunk)
+      assert chunk_id == chunk.id
+      assert RAG.committed_embedding()["model"] == "another-embed-model"
     end
   end
 

@@ -64,28 +64,37 @@ defmodule Equuleus.Materials.TextExtractor do
   # never materializes every entry as binaries in the BEAM heap at once
   # (`:zip.unzip(..., [:memory])` + `map_join`).
   defp extract_epub(file_path) do
-    tmp_dir =
-      Path.join(
-        System.tmp_dir!(),
-        "equuleus-epub-#{System.unique_integer([:positive])}"
-      )
+    with {:ok, tmp_dir} <- make_epub_tmp_dir() do
+      try do
+        case :zip.unzip(String.to_charlist(file_path), cwd: String.to_charlist(tmp_dir)) do
+          {:ok, entries} ->
+            entries
+            |> Enum.map(&List.to_string/1)
+            |> Enum.filter(&html_path?/1)
+            |> Enum.sort()
+            |> extract_html_files(tmp_dir)
 
-    File.mkdir_p!(tmp_dir)
-
-    try do
-      case :zip.unzip(String.to_charlist(file_path), cwd: String.to_charlist(tmp_dir)) do
-        {:ok, entries} ->
-          entries
-          |> Enum.map(&List.to_string/1)
-          |> Enum.filter(&html_path?/1)
-          |> Enum.sort()
-          |> extract_html_files(tmp_dir)
-
-        {:error, reason} ->
-          {:error, "Couldn't read EPUB: #{inspect(reason)}"}
+          {:error, reason} ->
+            {:error, "Couldn't read EPUB: #{inspect(reason)}"}
+        end
+      after
+        File.rm_rf(tmp_dir)
       end
-    after
-      File.rm_rf(tmp_dir)
+    end
+  end
+
+  defp make_epub_tmp_dir do
+    case System.tmp_dir() do
+      nil ->
+        {:error, "Couldn't read EPUB: no writable temporary directory"}
+
+      base ->
+        tmp_dir = Path.join(base, "equuleus-epub-#{System.unique_integer([:positive])}")
+
+        case File.mkdir_p(tmp_dir) do
+          :ok -> {:ok, tmp_dir}
+          {:error, reason} -> {:error, "Couldn't read EPUB: can't create a temp dir (#{reason})"}
+        end
     end
   end
 

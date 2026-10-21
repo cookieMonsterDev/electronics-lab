@@ -245,29 +245,29 @@ defmodule Equuleus.DatabaseTest do
   end
 
   describe "create_new/1" do
-    setup do
-      original = Application.get_env(:equuleus, Equuleus.Repo)
-      bootstrap_path = Equuleus.Paths.bootstrap_path()
-      original_bootstrap = if File.exists?(bootstrap_path), do: File.read!(bootstrap_path)
+    setup :preserve_bootstrap_and_repo
 
-      on_exit(fn ->
-        case original_bootstrap do
-          nil -> File.rm(bootstrap_path)
-          contents -> File.write!(bootstrap_path, contents)
-        end
+    test "refuses to truncate the database currently in use" do
+      current = Database.current_path()
+      size = File.stat!(current).size
+      same_file = Path.join([Path.dirname(current), ".", Path.basename(current)])
 
-        Application.put_env(:equuleus, Equuleus.Repo, original)
-        restore_sandboxed_repo()
-      end)
-
-      {:ok, original_repo_config: original}
+      assert {:error, :current_database} = Database.create_new(same_file)
+      assert {:error, :current_database} = Database.create_new(current)
+      assert File.stat!(current).size == size
+      assert Database.describe_error(:current_database) =~ "currently in use"
     end
 
     # Regression: the migrator used to be skipped outside releases, so a
     # "create new" database stayed a 0-byte file with no schema.
     test "switches to a fully migrated database", %{original_repo_config: original} do
       new_db = tmp_path()
-      on_exit(fn -> File.rm(new_db) end)
+      on_exit(fn -> Enum.each(["", "-wal", "-shm"], &File.rm(new_db <> &1)) end)
+
+      # Stale WAL/shm siblings from a previous database at this path would be
+      # replayed into the fresh file, so "create new" must remove them.
+      File.write!(new_db <> "-wal", "stale wal")
+      File.write!(new_db <> "-shm", "stale shm")
 
       Application.put_env(:equuleus, Equuleus.Repo, Keyword.delete(original, :pool))
 
@@ -279,7 +279,52 @@ defmodule Equuleus.DatabaseTest do
 
       assert Database.current_path() == new_db
       assert {:ok, %{pending_migrations: []}} = Database.validate_candidate(new_db)
+      refute File.read(new_db <> "-wal") == {:ok, "stale wal"}
     end
+  end
+
+  describe "switch_to/1" do
+    setup :preserve_bootstrap_and_repo
+
+    # Regression: the bootstrap path used to be written before the restart,
+    # so a file the migrator couldn't handle left Persistence down and the
+    # next launch failing at boot on the same file.
+    test "rolls back to the previous database when the new one fails to start", %{
+      original_repo_config: original
+    } do
+      bootstrap_path = Equuleus.Paths.bootstrap_path()
+      bootstrap_before = File.read(bootstrap_path)
+
+      bad = tmp_path(".db")
+      File.write!(bad, String.duplicate("not a sqlite database ", 200))
+      on_exit(fn -> File.rm(bad) end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, {:restart_failed, _reason}} = Database.switch_to(bad)
+      end)
+
+      assert Database.current_path() == Keyword.fetch!(original, :database)
+      assert File.read(bootstrap_path) == bootstrap_before
+      assert Process.whereis(Equuleus.Repo)
+    end
+  end
+
+  defp preserve_bootstrap_and_repo(_context) do
+    original = Application.get_env(:equuleus, Equuleus.Repo)
+    bootstrap_path = Equuleus.Paths.bootstrap_path()
+    original_bootstrap = if File.exists?(bootstrap_path), do: File.read!(bootstrap_path)
+
+    on_exit(fn ->
+      case original_bootstrap do
+        nil -> File.rm(bootstrap_path)
+        contents -> File.write!(bootstrap_path, contents)
+      end
+
+      Application.put_env(:equuleus, Equuleus.Repo, original)
+      restore_sandboxed_repo()
+    end)
+
+    {:ok, original_repo_config: original}
   end
 
   describe "query/2 release on fetch error" do
