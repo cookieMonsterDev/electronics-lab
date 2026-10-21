@@ -83,4 +83,57 @@ defmodule Equuleus.Companies.TickerCacheTest do
     assert Enum.all?(results, fn {_i, found} -> match?([%{ticker: "NVDA"}], found) end)
     assert :counters.get(call_count, 1) == 1
   end
+
+  test "a refresher dying mid-download hands the checkout to a waiting caller" do
+    parent = self()
+    refresher = spawn_checked_out_refresher()
+
+    waiter =
+      Task.async(fn ->
+        Req.Test.allow(Equuleus.Edgar, parent, self())
+        TickerCache.refresh()
+      end)
+
+    # Let the waiter queue up behind the stuck refresher before killing it.
+    wait_until(fn -> length(:sys.get_state(TickerCache).waiters) == 1 end)
+    Process.exit(refresher, :kill)
+
+    assert :ok = Task.await(waiter, 5_000)
+    assert %{refresher: nil, waiters: []} = :sys.get_state(TickerCache)
+  end
+
+  test "a refresher dying with nobody waiting releases the checkout" do
+    refresher = spawn_checked_out_refresher()
+    Process.exit(refresher, :kill)
+
+    wait_until(fn -> :sys.get_state(TickerCache).refresher == nil end)
+    assert :ok = TickerCache.refresh()
+  end
+
+  defp spawn_checked_out_refresher do
+    parent = self()
+
+    refresher =
+      spawn(fn ->
+        send(parent, {:checked_out, GenServer.call(TickerCache, :checkout_refresh)})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:checked_out, :proceed}
+    refresher
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition never became true")
+
+      true ->
+        Process.sleep(10)
+        wait_until(fun, attempts - 1)
+    end
+  end
 end
