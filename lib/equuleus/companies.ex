@@ -5,7 +5,7 @@ defmodule Equuleus.Companies do
   """
 
   import Ecto.Query, warn: false
-  import Equuleus.EctoHelpers, only: [like_escaped: 2]
+  import Equuleus.EctoHelpers, only: [contains: 2]
 
   alias Equuleus.Companies.Company
   alias Equuleus.Companies.Filing
@@ -33,13 +33,10 @@ defmodule Equuleus.Companies do
   defp filter_search(query, search) when search in [nil, ""], do: query
 
   defp filter_search(query, term) do
-    pattern = EctoHelpers.contains_pattern(term)
-
     where(
       query,
       [c],
-      like_escaped(c.name, ^pattern) or like_escaped(c.ticker, ^pattern) or
-        like_escaped(c.cik, ^pattern)
+      contains(c.name, ^term) or contains(c.ticker, ^term) or contains(c.cik, ^term)
     )
   end
 

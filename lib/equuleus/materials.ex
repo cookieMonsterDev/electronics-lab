@@ -6,10 +6,9 @@ defmodule Equuleus.Materials do
   """
 
   import Ecto.Query, warn: false
-  import Equuleus.EctoHelpers, only: [like_escaped: 2]
+  import Equuleus.EctoHelpers, only: [contains: 2]
 
   alias Equuleus.Config
-  alias Equuleus.EctoHelpers
   alias Equuleus.Materials.Material
   alias Equuleus.Paths
   alias Equuleus.RAG
@@ -40,8 +39,7 @@ defmodule Equuleus.Materials do
   defp filter_search(query, search) when search in [nil, ""], do: query
 
   defp filter_search(query, term) do
-    pattern = EctoHelpers.contains_pattern(term)
-    where(query, [m], like_escaped(m.title, ^pattern) or like_escaped(m.author, ^pattern))
+    where(query, [m], contains(m.title, ^term) or contains(m.author, ^term))
   end
 
   @sortable_fields ~w(title author kind status inserted_at)a

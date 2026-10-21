@@ -97,6 +97,7 @@ defmodule Equuleus.Companies.TickerCache do
   @impl true
   def init(_opts) do
     :ets.new(@table, [:named_table, :public, read_concurrency: true])
+    # `waiters` is newest-first (O(1) prepend); reversed wherever served.
     {:ok, %{refresher: nil, waiters: []}}
   end
 
@@ -106,7 +107,7 @@ defmodule Equuleus.Companies.TickerCache do
   end
 
   def handle_call(:checkout_refresh, from, state) do
-    {:noreply, %{state | waiters: state.waiters ++ [from]}}
+    {:noreply, %{state | waiters: [from | state.waiters]}}
   end
 
   def handle_call({:replace_and_checkin, entries}, _from, state) do
@@ -121,13 +122,13 @@ defmodule Equuleus.Companies.TickerCache do
 
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{refresher: ref} = state) do
-    case state.waiters do
+    case Enum.reverse(state.waiters) do
       [] ->
         {:noreply, %{state | refresher: nil}}
 
       [{pid, _tag} = next | rest] ->
         GenServer.reply(next, :proceed)
-        {:noreply, %{refresher: Process.monitor(pid), waiters: rest}}
+        {:noreply, %{refresher: Process.monitor(pid), waiters: Enum.reverse(rest)}}
     end
   end
 
@@ -140,7 +141,7 @@ defmodule Equuleus.Companies.TickerCache do
   end
 
   defp reply_waiters(waiters, reply) do
-    Enum.each(waiters, &GenServer.reply(&1, reply))
+    waiters |> Enum.reverse() |> Enum.each(&GenServer.reply(&1, reply))
   end
 
   defp fetch_entries do
