@@ -956,7 +956,10 @@ defmodule Equuleus.Chat.AgentTest do
     {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
     {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
 
+    test_pid = self()
+
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      send(test_pid, {:stream_started, self()})
       Process.sleep(:infinity)
       conn
     end)
@@ -964,11 +967,20 @@ defmodule Equuleus.Chat.AgentTest do
     assert {:ok, _ref, first_pid} = Agent.run(conversation, self())
     first_monitor = Process.monitor(first_pid)
 
+    # Only cancel once the first run is parked waiting on its stream: killing
+    # it mid-query would drop the shared sandbox connection and leave SQLite's
+    # write lock held for the next test.
+    assert_receive {:stream_started, _stream_pid}, 1000
+
     assert {:ok, second_ref, second_pid} = Agent.run(conversation, self())
 
     assert_receive {:DOWN, ^first_monitor, :process, ^first_pid, _reason}, 1000
     assert Process.alive?(second_pid)
     assert %{ref: ^second_ref} = Chat.active_agent_run(conversation.id)
+
+    # Same reason as above: let the second run reach its stream before the
+    # on_exit cancellation terminates it.
+    assert_receive {:stream_started, _stream_pid}, 1000
   end
 
   defp anthropic_end_turn do
