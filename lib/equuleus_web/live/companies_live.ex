@@ -2,6 +2,7 @@ defmodule EquuleusWeb.CompaniesLive do
   use EquuleusWeb, :live_view
 
   alias Equuleus.Companies
+  alias EquuleusWeb.LiveHelpers
 
   @impl true
   def mount(_params, _session, socket) do
@@ -31,28 +32,22 @@ defmodule EquuleusWeb.CompaniesLive do
         status: status
       )
 
-    new_ids = MapSet.new(Enum.map(companies, & &1.id))
-
-    if connected?(socket) do
-      sync_subscriptions(socket.assigns.subscribed_company_ids, new_ids)
-    end
-
     {:noreply,
      socket
+     |> LiveHelpers.sync_row_subscriptions(
+       :subscribed_company_ids,
+       MapSet.new(companies, & &1.id),
+       &Companies.subscribe_to_sync/1,
+       &Companies.unsubscribe_from_sync/1
+     )
      |> assign(
        search: search,
        sort_by: sort_by,
        sort_dir: sort_dir,
        status: status,
-       companies_count: length(companies),
-       subscribed_company_ids: new_ids
+       companies_count: length(companies)
      )
      |> stream(:companies, companies, reset: true)}
-  end
-
-  defp sync_subscriptions(old_ids, new_ids) do
-    Enum.each(MapSet.difference(old_ids, new_ids), &Companies.unsubscribe_from_sync/1)
-    Enum.each(MapSet.difference(new_ids, old_ids), &Companies.subscribe_to_sync/1)
   end
 
   @impl true
@@ -206,17 +201,14 @@ defmodule EquuleusWeb.CompaniesLive do
 
   @impl true
   def handle_info({:company_sync, company_id, _message}, socket) do
-    if MapSet.member?(socket.assigns.subscribed_company_ids, company_id) do
-      case Companies.get_company(company_id) do
-        # The company was deleted from another tab/session between the
-        # sync broadcast firing and this handler running — nothing to
-        # refresh in the stream.
-        nil -> {:noreply, socket}
-        company -> {:noreply, stream_insert(socket, :companies, company)}
-      end
-    else
-      {:noreply, socket}
-    end
+    {:noreply,
+     LiveHelpers.refresh_subscribed_row(
+       socket,
+       :subscribed_company_ids,
+       company_id,
+       &Companies.get_company/1,
+       &refresh_row/2
+     )}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -224,18 +216,13 @@ defmodule EquuleusWeb.CompaniesLive do
   # A status change can move a row out of the active filter (e.g. archiving
   # while viewing "Active"), so drop it from the stream instead of updating it.
   defp refresh_row(socket, company) do
-    if visible_in_current_filter?(company, socket.assigns) do
-      stream_insert(socket, :companies, company)
-    else
-      Companies.unsubscribe_from_sync(company.id)
-
-      socket
-      |> assign(
-        companies_count: socket.assigns.companies_count - 1,
-        subscribed_company_ids: MapSet.delete(socket.assigns.subscribed_company_ids, company.id)
-      )
-      |> stream_delete(:companies, company)
-    end
+    LiveHelpers.refresh_stream_row(socket, company,
+      stream: :companies,
+      count_key: :companies_count,
+      ids_key: :subscribed_company_ids,
+      visible?: visible_in_current_filter?(company, socket.assigns),
+      unsubscribe: &Companies.unsubscribe_from_sync/1
+    )
   end
 
   defp visible_in_current_filter?(company, assigns) do
@@ -278,7 +265,7 @@ defmodule EquuleusWeb.CompaniesLive do
   defp parse_sort_by("status"), do: :status
   defp parse_sort_by(_other), do: :name
 
-  defp parse_sort_dir(value), do: EquuleusWeb.LiveHelpers.parse_sort_dir(value, :asc)
+  defp parse_sort_dir(value), do: LiveHelpers.parse_sort_dir(value, :asc)
 
   defp company_status_tone("active"), do: :success
   defp company_status_tone("archived"), do: :ghost

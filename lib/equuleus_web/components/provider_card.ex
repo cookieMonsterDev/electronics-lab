@@ -16,6 +16,7 @@ defmodule EquuleusWeb.Components.ProviderCard do
 
   alias Equuleus.Config
   alias Equuleus.LLM
+  alias EquuleusWeb.LiveHelpers
 
   @doc "Probes `backend` asynchronously and marks it as testing until the result lands."
   def start_connection_test(socket, backend) do
@@ -31,15 +32,9 @@ defmodule EquuleusWeb.Components.ProviderCard do
   end
 
   @doc "Stores a finished (or crashed) connection test's result for `backend`."
-  def put_connection_test_result(socket, backend, async_result) do
-    result =
-      case async_result do
-        {:ok, result} -> result
-        {:exit, reason} -> {:error, reason}
-      end
-
+  def put_connection_test_result(socket, backend, result) do
     socket
-    |> update(:test_results, &Map.put(&1, backend, result))
+    |> update(:test_results, &Map.put(&1, backend, LiveHelpers.async_result(result)))
     |> update(:testing_backends, &MapSet.delete(&1, backend))
   end
 

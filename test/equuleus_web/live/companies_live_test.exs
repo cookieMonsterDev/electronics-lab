@@ -251,4 +251,17 @@ defmodule EquuleusWeb.CompaniesLiveTest do
 
     assert has_element?(view, "#company-#{company.id}-sync", "idle")
   end
+
+  test "a sync broadcast drops a row archived elsewhere from the Active filter", %{conn: conn} do
+    company = create_company!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/companies?status=active")
+    assert has_element?(view, "#companies-#{company.id}")
+
+    {:ok, _} = Companies.archive_company(company)
+    Companies.broadcast_sync(company.id, {:company_sync, company.id, :done})
+
+    refute has_element?(view, "#companies-#{company.id}")
+    assert has_element?(view, "#companies-empty")
+  end
 end

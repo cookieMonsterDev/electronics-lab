@@ -3,6 +3,7 @@ defmodule EquuleusWeb.MaterialsLive do
 
   alias Equuleus.Materials
   alias Equuleus.Materials.Labels
+  alias EquuleusWeb.LiveHelpers
 
   @accepted_extensions ~w(.pdf .epub .txt .md)
 
@@ -38,32 +39,23 @@ defmodule EquuleusWeb.MaterialsLive do
         status: status
       )
 
-    new_ids = MapSet.new(materials, & &1.id)
-
-    if connected?(socket) do
-      sync_subscriptions(socket.assigns.subscribed_material_ids, new_ids)
-    end
-
     {:noreply,
      socket
+     |> LiveHelpers.sync_row_subscriptions(
+       :subscribed_material_ids,
+       MapSet.new(materials, & &1.id),
+       &Materials.subscribe_to_sync/1,
+       &Materials.unsubscribe_from_sync/1
+     )
      |> assign(
        search: search,
        sort_by: sort_by,
        sort_dir: sort_dir,
        status: status,
-       materials_count: length(materials),
-       subscribed_material_ids: new_ids
+       materials_count: length(materials)
      )
      |> stream(:materials, materials, reset: true)}
   end
-
-  defp sync_subscriptions(old_ids, new_ids) do
-    Enum.each(MapSet.difference(old_ids, new_ids), &unsubscribe_from_ingest/1)
-    Enum.each(MapSet.difference(new_ids, old_ids), &Materials.subscribe_to_sync/1)
-  end
-
-  defp unsubscribe_from_ingest(material_id),
-    do: Phoenix.PubSub.unsubscribe(Equuleus.PubSub, Materials.sync_topic(material_id))
 
   @impl true
   def handle_event("search", %{"value" => term}, socket) do
@@ -203,15 +195,14 @@ defmodule EquuleusWeb.MaterialsLive do
 
   @impl true
   def handle_info({:material_ingest, material_id, _message}, socket) do
-    if MapSet.member?(socket.assigns.subscribed_material_ids, material_id) do
-      case Materials.get_material(material_id) do
-        # Deleted from another tab between the broadcast and this handler.
-        nil -> {:noreply, socket}
-        material -> {:noreply, refresh_row(socket, material)}
-      end
-    else
-      {:noreply, socket}
-    end
+    {:noreply,
+     LiveHelpers.refresh_subscribed_row(
+       socket,
+       :subscribed_material_ids,
+       material_id,
+       &Materials.get_material/1,
+       &refresh_row/2
+     )}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
@@ -219,19 +210,15 @@ defmodule EquuleusWeb.MaterialsLive do
   # Ingest moves a material between statuses, so under a status filter the
   # row may no longer belong in the list.
   defp refresh_row(socket, material) do
-    if socket.assigns.status in [nil, ""] or to_string(material.status) == socket.assigns.status do
-      stream_insert(socket, :materials, material)
-    else
-      unsubscribe_from_ingest(material.id)
-
-      socket
-      |> assign(
-        materials_count: socket.assigns.materials_count - 1,
-        subscribed_material_ids:
-          MapSet.delete(socket.assigns.subscribed_material_ids, material.id)
-      )
-      |> stream_delete(:materials, material)
-    end
+    LiveHelpers.refresh_stream_row(socket, material,
+      stream: :materials,
+      count_key: :materials_count,
+      ids_key: :subscribed_material_ids,
+      visible?:
+        socket.assigns.status in [nil, ""] or
+          to_string(material.status) == socket.assigns.status,
+      unsubscribe: &Materials.unsubscribe_from_sync/1
+    )
   end
 
   defp finish_enqueue(socket, material) do
@@ -278,7 +265,7 @@ defmodule EquuleusWeb.MaterialsLive do
   defp parse_sort_by("inserted_at"), do: :inserted_at
   defp parse_sort_by(_other), do: :title
 
-  defp parse_sort_dir(value), do: EquuleusWeb.LiveHelpers.parse_sort_dir(value, :desc)
+  defp parse_sort_dir(value), do: LiveHelpers.parse_sort_dir(value, :desc)
 
   defp kind_label(kind), do: Labels.kind_label(kind)
   defp material_status_tone(status), do: Labels.status_tone(status)

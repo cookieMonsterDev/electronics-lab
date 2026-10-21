@@ -12,6 +12,7 @@ defmodule EquuleusWeb.SettingsLive do
   alias EquuleusWeb.Components.PathPicker
   alias EquuleusWeb.Components.ProviderCard
   alias EquuleusWeb.DatabaseActions
+  alias EquuleusWeb.LiveHelpers
   alias EquuleusWeb.LLMErrorMessage
 
   import EquuleusWeb.Components.ProviderCard, only: [provider_card: 1]
@@ -127,7 +128,9 @@ defmodule EquuleusWeb.SettingsLive do
       {:noreply,
        socket
        |> assign(embed_switching: backend)
-       |> start_async(:embed_switch, fn -> RAG.evaluate_embedding_switch(backend) end)}
+       |> start_async({:embed_switch, backend}, fn ->
+         RAG.evaluate_embedding_switch(backend)
+       end)}
     else
       {:noreply, put_flash(socket, :error, "#{backend} doesn't support embeddings.")}
     end
@@ -356,26 +359,19 @@ defmodule EquuleusWeb.SettingsLive do
 
   defp apply_embed_switch_evaluation(socket, backend, evaluation) do
     case evaluation do
-      {:ok, {:ok, :no_conflict, %{model: model, dimension: dimension}}} ->
+      {:ok, :no_conflict, %{model: model, dimension: dimension}} ->
         commit_embed_backend_switch(backend, model, dimension, socket)
 
-      {:ok, {:ok, :needs_reembed, pending}} ->
+      {:ok, :needs_reembed, pending} ->
         assign(socket, pending_embed_switch: pending)
 
-      {:ok, {:error, reason}} ->
-        embed_dimension_error(socket, backend, reason)
-
-      {:exit, reason} ->
-        embed_dimension_error(socket, backend, reason)
+      {:error, reason} ->
+        put_flash(
+          socket,
+          :error,
+          "Couldn't determine #{backend}'s embedding dimension: #{LLMErrorMessage.format(reason)}"
+        )
     end
-  end
-
-  defp embed_dimension_error(socket, backend, reason) do
-    put_flash(
-      socket,
-      :error,
-      "Couldn't determine #{backend}'s embedding dimension: #{LLMErrorMessage.format(reason)}"
-    )
   end
 
   defp open_preset_modal(socket, preset) do
@@ -410,13 +406,11 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, ProviderCard.put_connection_test_result(socket, backend, result)}
   end
 
-  def handle_async(:embed_switch, result, socket) do
-    backend = socket.assigns.embed_switching
-
+  def handle_async({:embed_switch, backend}, result, socket) do
     {:noreply,
      socket
      |> assign(embed_switching: nil)
-     |> apply_embed_switch_evaluation(backend, result)}
+     |> apply_embed_switch_evaluation(backend, LiveHelpers.async_result(result))}
   end
 
   @impl true

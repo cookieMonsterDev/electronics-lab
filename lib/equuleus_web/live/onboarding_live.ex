@@ -110,17 +110,12 @@ defmodule EquuleusWeb.OnboardingLive do
   end
 
   defp assign_edgar_draft(socket) do
-    edgar_seed = Config.get(Equuleus.Edgar, :user_agent, "")
-    scraper_seed = Config.get(Equuleus.Scraper, :user_agent, "")
-
-    assign(socket,
-      edgar_email: "",
-      edgar_seed: edgar_seed,
-      scraper_seed: scraper_seed,
-      edgar_user_agent: edgar_seed,
-      scraper_user_agent: scraper_seed
-    )
+    assign(socket, edgar_email: "", edgar_seed: Config.get(Equuleus.Edgar, :user_agent, ""))
   end
+
+  # Without an email the SEC user agent stays at its seeded config value.
+  defp edgar_user_agent("", seed), do: seed
+  defp edgar_user_agent(email, _seed), do: "Equuleus (#{email})"
 
   defp assign_detection(socket) do
     ollama =
@@ -188,22 +183,7 @@ defmodule EquuleusWeb.OnboardingLive do
   # --- SEC EDGAR -----------------------------------------------------------
 
   def handle_event("save_edgar_draft", %{"edgar_email" => email}, socket) do
-    email = String.trim(email)
-
-    {edgar_user_agent, scraper_user_agent} =
-      if email == "" do
-        {socket.assigns.edgar_seed, socket.assigns.scraper_seed}
-      else
-        user_agent = "Equuleus (#{email})"
-        {user_agent, user_agent}
-      end
-
-    {:noreply,
-     assign(socket,
-       edgar_email: email,
-       edgar_user_agent: edgar_user_agent,
-       scraper_user_agent: scraper_user_agent
-     )}
+    {:noreply, assign(socket, edgar_email: String.trim(email))}
   end
 
   # --- AI providers (draft until Finish) -----------------------------------
@@ -339,15 +319,9 @@ defmodule EquuleusWeb.OnboardingLive do
 
     # Without an email the user agents are just the seeded config values.
     if socket.assigns.edgar_email != "" do
-      Settings.put(
-        Config.settings_key(Equuleus.Edgar, :user_agent),
-        socket.assigns.edgar_user_agent
-      )
-
-      Settings.put(
-        Config.settings_key(Equuleus.Scraper, :user_agent),
-        socket.assigns.scraper_user_agent
-      )
+      user_agent = edgar_user_agent(socket.assigns.edgar_email, socket.assigns.edgar_seed)
+      Settings.put(Config.settings_key(Equuleus.Edgar, :user_agent), user_agent)
+      Settings.put(Config.settings_key(Equuleus.Scraper, :user_agent), user_agent)
     end
 
     Materials.put_materials_dir(socket.assigns.materials_dir_draft)
@@ -418,7 +392,8 @@ defmodule EquuleusWeb.OnboardingLive do
     [
       {"Database", assigns.current_database_path},
       {"Materials", assigns.materials_dir_draft},
-      {"SEC user agent", blank_as_skipped(assigns.edgar_user_agent)},
+      {"SEC user agent",
+       blank_as_skipped(edgar_user_agent(assigns.edgar_email, assigns.edgar_seed))},
       {"Chat backend", assigns.active_chat_backend},
       {"Embedding backend", assigns.embed_backend}
     ]
@@ -455,7 +430,7 @@ defmodule EquuleusWeb.OnboardingLive do
         <.edgar_step
           :if={@step == :edgar}
           edgar_email={@edgar_email}
-          edgar_user_agent={@edgar_user_agent}
+          edgar_user_agent={edgar_user_agent(@edgar_email, @edgar_seed)}
         />
         <.ai_step
           :if={@step == :ai}

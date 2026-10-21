@@ -318,6 +318,10 @@ defmodule Equuleus.Materials do
   def subscribe_to_sync(material_id),
     do: Phoenix.PubSub.subscribe(@pubsub, sync_topic(material_id))
 
+  @doc "Undoes `subscribe_to_sync/1` for `material_id`."
+  def unsubscribe_from_sync(material_id),
+    do: Phoenix.PubSub.unsubscribe(@pubsub, sync_topic(material_id))
+
   def broadcast_sync(material_id, message),
     do: Phoenix.PubSub.broadcast(@pubsub, sync_topic(material_id), message)
 end
