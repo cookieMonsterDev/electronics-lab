@@ -1,10 +1,11 @@
 defmodule Equuleus.Chat.Agent do
   @moduledoc """
-  The manual agentic loop: builds provider-shaped message history from a
-  conversation's `Equuleus.Chat.Message` rows, streams a turn from the
-  configured backend (`Equuleus.LLM.stream_chat/5`, so tools *and* live text
-  deltas both work), executes `Equuleus.Chat.Tools` when the model asks to,
-  persists every turn, and loops until the model gives a final answer or
+  The manual agentic loop: rebuilds a valid, budget-trimmed history from a
+  conversation's `Equuleus.Chat.Message` rows, has the backend encode it
+  (`Equuleus.LLM.encode_messages/2`), streams a turn
+  (`Equuleus.LLM.stream_chat/5`, so tools *and* live text deltas both
+  work), executes `Equuleus.Chat.Tools` when the model asks to, persists
+  every turn, and loops until the model gives a final answer or
   `@max_iterations` is hit.
 
   Sends progress to `pid`:
@@ -25,24 +26,27 @@ defmodule Equuleus.Chat.Agent do
       otherwise not a clean completion, so the UI should flag it rather
       than treat it as done
     * `{:agent_error, ref, reason}` — aborted with no turn persisted
-      (backend/network error, timeout, `:max_iterations_reached`, or
+      (backend/network error, timeout, `:max_iterations_reached`,
       `{:persist_failed, changeset}` if the assistant's own turn couldn't
-      be saved)
+      be saved, or `{:exception, exception}` / `{:exit, reason}` if the
+      loop itself crashed)
   """
 
   require Logger
 
   alias Equuleus.Chat
+  alias Equuleus.Chat.Message
   alias Equuleus.Chat.RunTracker
   alias Equuleus.Chat.Tools
   alias Equuleus.LLM
+  alias Equuleus.LLM.Backend.Shared
 
   @max_iterations 8
   # Local models (and follow-up turns with large tool payloads) often need
   # far longer than a cloud API call — give the stream room before aborting.
   @stream_timeout :timer.minutes(10)
-  # Soft cap on reconstructed history sent to the model each iteration.
-  # Prefer persisted token counts; fall back to a rough char/4 estimate.
+  # Soft cap on reconstructed history sent to the model each iteration,
+  # estimated per message (see `message_token_cost/1`).
   @context_token_budget 100_000
 
   @doc "Maximum tool/answer iterations per `run/2` (also used by the chat UI)."
@@ -68,7 +72,8 @@ defmodule Equuleus.Chat.Agent do
   after a remount, and optionally also sent to `notify_pid` (tests/evals).
   Callers that want to cancel should use `Chat.cancel_agent_run/1` (or
   `Task.Supervisor.terminate_child/2` on `task_pid`) — do **not** cancel
-  merely because ChatLive navigated away.
+  merely because ChatLive navigated away. Starting a run for a
+  conversation that already has one in flight cancels the older run.
   """
   @spec run(map(), pid() | nil) :: {:ok, reference(), pid()}
   def run(conversation, notify_pid \\ nil) do
@@ -87,40 +92,39 @@ defmodule Equuleus.Chat.Agent do
 
   # `Task.Supervisor.start_child/2` is deliberately unlinked from the
   # caller (a LiveView crashing every time the agent does would be worse
-  # than the bug it's supervising against), so without this rescue an
-  # unhandled exception here would vanish silently and leave the UI stuck
-  # on "thinking" forever instead of surfacing an error.
+  # than the bug it's supervising against), so without this rescue/catch
+  # a crash here would vanish silently and leave the UI stuck on
+  # "thinking" forever instead of surfacing an error.
   defp run_loop(conversation, ref, notify_pid) do
     loop(conversation, ref, notify_pid, 0)
   rescue
     exception ->
       notify(conversation.id, notify_pid, {:agent_error, ref, {:exception, exception}})
       reraise exception, __STACKTRACE__
+  catch
+    :exit, reason ->
+      notify(conversation.id, notify_pid, {:agent_error, ref, {:exit, reason}})
+      exit(reason)
   end
 
   defp loop(conversation, ref, notify_pid, iteration) when iteration < @max_iterations do
-    # `backend_tool_defs/1` and `to_backend_message/2` below only match the
-    # known backend names — a conversation created against a backend this
-    # build no longer registers (a stale row after a backend is removed,
-    # say) would otherwise blow up on a FunctionClauseError instead of the
-    # `{:error, :unknown_backend}` `LLM.backend_module/1` already reports.
-    with {:ok, _module} <- LLM.backend_module(conversation.backend) do
-      messages = build_messages(conversation)
-      tools = backend_tool_defs(conversation.backend)
-      opts = [model: conversation.model, system: system_prompt(conversation)]
+    %{backend: backend} = conversation
+    history = Chat.list_messages(conversation.id)
+    opts = [model: conversation.model, system: system_prompt(conversation)]
 
-      case LLM.stream_chat(conversation.backend, messages, tools, opts, self()) do
-        {:ok, stream_ref, stream_pid} ->
-          case with_stream_cleanup(stream_pid, fn ->
-                 await_stream(stream_ref, stream_pid, conversation.id, ref, iteration, notify_pid)
-               end) do
-            {:ok, response} -> handle_turn(conversation, response, ref, notify_pid, iteration)
-            {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
-          end
+    with {:ok, messages} <- LLM.encode_messages(backend, build_history(history)),
+         {:ok, tools} <- LLM.encode_tools(backend, Tools.definitions()),
+         {:ok, stream_ref, stream_pid} <- LLM.stream_chat(backend, messages, tools, opts, self()),
+         {:ok, response} <-
+           with_stream_cleanup(stream_pid, fn ->
+             await_stream(stream_ref, stream_pid, conversation.id, ref, iteration, notify_pid)
+           end) do
+      tool_context = %{
+        conversation_id: conversation.id,
+        citation_offset: citation_offset(history)
+      }
 
-        {:error, reason} ->
-          notify(conversation.id, notify_pid, {:agent_error, ref, reason})
-      end
+      handle_turn(conversation, response, ref, notify_pid, iteration, tool_context)
     else
       {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
     end
@@ -184,7 +188,14 @@ defmodule Equuleus.Chat.Agent do
   defp stream_timeout,
     do: Application.get_env(:equuleus, __MODULE__, [])[:stream_timeout] || @stream_timeout
 
-  defp handle_turn(conversation, %{stop_reason: :tool_use} = response, ref, notify_pid, iteration) do
+  defp handle_turn(
+         conversation,
+         %{stop_reason: :tool_use} = response,
+         ref,
+         notify_pid,
+         iteration,
+         tool_context
+       ) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
         notify(
@@ -193,7 +204,7 @@ defmodule Equuleus.Chat.Agent do
           {:agent_turn_result, ref, iteration, message, response.tool_calls}
         )
 
-        run_tools(conversation, response.tool_calls)
+        run_tools(conversation, response.tool_calls, tool_context)
         loop(conversation, ref, notify_pid, iteration + 1)
 
       {:error, changeset} ->
@@ -201,35 +212,26 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
-  # Truncated, refused, or unrecognized stop reasons still get their
-  # (possibly partial) content persisted and shown — the message isn't
-  # lost — but the loop doesn't report `:agent_done`, since that's reserved
-  # for a genuine natural stop the UI can treat as a clean, complete answer.
-  defp handle_turn(conversation, %{stop_reason: reason} = response, ref, notify_pid, iteration)
-       when reason in [:max_tokens, :refusal, :error] do
+  # Every other stop reason ends the loop. Truncated, refused, or
+  # unrecognized stops still get their (possibly partial) content persisted
+  # and shown, but report `:agent_stopped` — `:agent_done` is reserved for a
+  # genuine natural stop the UI can treat as a clean, complete answer.
+  defp handle_turn(conversation, response, ref, notify_pid, iteration, _tool_context) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
         notify(conversation.id, notify_pid, {:agent_turn_result, ref, iteration, message, []})
         Chat.touch_conversation(conversation)
-        notify(conversation.id, notify_pid, {:agent_stopped, ref, reason})
+        notify(conversation.id, notify_pid, final_event(ref, response.stop_reason))
 
       {:error, changeset} ->
         notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
     end
   end
 
-  # :end_turn / :pause_turn — a genuine natural stop.
-  defp handle_turn(conversation, response, ref, notify_pid, iteration) do
-    case persist_assistant_turn(conversation, response) do
-      {:ok, message} ->
-        notify(conversation.id, notify_pid, {:agent_turn_result, ref, iteration, message, []})
-        Chat.touch_conversation(conversation)
-        notify(conversation.id, notify_pid, {:agent_done, ref})
+  defp final_event(ref, reason) when reason in [:max_tokens, :refusal, :error],
+    do: {:agent_stopped, ref, reason}
 
-      {:error, changeset} ->
-        notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
-    end
-  end
+  defp final_event(ref, _end_turn_or_pause_turn), do: {:agent_done, ref}
 
   defp notify(conversation_id, notify_pid, message) do
     track_run(conversation_id, message)
@@ -261,7 +263,7 @@ defmodule Equuleus.Chat.Agent do
   defp track_run(_conversation_id, _message), do: :ok
 
   defp persist_assistant_turn(conversation, response) do
-    content_blocks =
+    tool_uses =
       Enum.map(response.tool_calls, fn tc ->
         %{"type" => "tool_use", "id" => tc.id, "name" => tc.name, "input" => tc.input}
       end)
@@ -269,20 +271,16 @@ defmodule Equuleus.Chat.Agent do
     Chat.create_message(conversation.id, %{
       role: :assistant,
       content: response.content,
-      content_blocks: content_blocks,
+      content_blocks: Map.get(response, :thinking_blocks, []) ++ tool_uses,
       input_tokens: response.input_tokens,
       output_tokens: response.output_tokens
     })
   end
 
-  defp run_tools(conversation, tool_calls) do
-    Enum.each(tool_calls, fn %{id: id, name: name, input: input} ->
-      result =
-        case Tools.execute(name, input) do
-          {:ok, data} -> Jason.encode!(data)
-          {:error, reason} -> Jason.encode!(%{error: to_string(reason)})
-        end
-
+  # Each search numbers its sources after the highest citation already
+  # persisted, so `[source:N]` stays unique across the whole conversation.
+  defp run_tools(conversation, tool_calls, tool_context) do
+    Enum.reduce(tool_calls, tool_context, fn %{id: id, name: name, input: input}, context ->
       case Chat.create_message(conversation.id, %{
              role: :tool,
              content_blocks: [
@@ -290,23 +288,52 @@ defmodule Equuleus.Chat.Agent do
                  "type" => "tool_result",
                  "tool_use_id" => id,
                  "name" => name,
-                 "content" => result
+                 "content" => execute_tool(name, input, context)
                }
              ]
            }) do
-        {:ok, _message} ->
-          :ok
+        {:ok, message} ->
+          %{context | citation_offset: max(context.citation_offset, citation_offset([message]))}
 
         {:error, changeset} ->
-          # Not fatal to the turn (the model already has its answer to work
-          # with in-memory) — logged rather than raised, but the next turn's
-          # rebuilt history will be missing this tool_result, which some
-          # backends reject if a tool_use has no matching result.
+          # Not fatal: `build_history/1` synthesizes an error result for the
+          # unanswered tool_use, so the next request is still well-formed.
           Logger.error(
             "Equuleus.Chat.Agent: failed to persist tool_result for #{name}: #{inspect(changeset)}"
           )
+
+          context
       end
     end)
+  end
+
+  # A tool must always produce a result: the assistant's tool_use turn is
+  # already persisted, so a crash here would otherwise end the run with an
+  # unanswered tool call.
+  defp execute_tool(name, input, context) do
+    result =
+      case Tools.execute(name, input, context) do
+        {:ok, data} -> data
+        {:error, reason} -> %{error: to_string(reason)}
+      end
+
+    Jason.encode!(result)
+  rescue
+    exception ->
+      Logger.error("Equuleus.Chat.Agent: tool #{name} raised: #{Exception.message(exception)}")
+      Jason.encode!(%{error: "Tool #{name} failed: #{Exception.message(exception)}"})
+  catch
+    kind, reason ->
+      Logger.error("Equuleus.Chat.Agent: tool #{name} failed: #{inspect({kind, reason})}")
+      Jason.encode!(%{error: "Tool #{name} failed unexpectedly"})
+  end
+
+  defp citation_offset(messages) do
+    messages
+    |> Chat.collect_citations()
+    |> Map.keys()
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> 0 end)
   end
 
   # Precedence: a per-conversation override wins; otherwise the preset
@@ -326,236 +353,113 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
-  defp build_messages(conversation) do
-    conversation.id
-    |> Chat.list_messages()
+  # Providers reject histories with a tool_use lacking its tool_result (or
+  # vice versa), or that open with a non-user turn, so the rebuilt history
+  # is repaired and trimmed in whole units that keep those invariants.
+  defp build_history(messages) do
+    messages
+    |> group_into_units()
     |> trim_to_context_budget()
-    |> Enum.map(&to_backend_message(&1, conversation.backend))
+    |> Enum.drop_while(fn [first | _] -> first.role != :user end)
+    |> Enum.concat()
   end
 
-  # Trim oldest units first until under budget. An assistant `tool_use`
-  # turn and all of its following `:tool` results are one unit so we never
-  # keep an orphaned `tool_result` after dropping its `tool_use`.
-  defp trim_to_context_budget(messages) do
-    {kept_units, _tokens} =
-      messages
-      |> group_into_trim_units()
-      |> Enum.reverse()
-      |> Enum.reduce({[], 0}, fn unit, {acc, tokens} ->
-        cost = Enum.reduce(unit, 0, fn message, sum -> sum + message_token_cost(message) end)
+  # The current turn (from the latest user message on) is always kept;
+  # older units are added newest-first until the budget runs out.
+  defp trim_to_context_budget(units) do
+    {older, current} = split_at_last_user_unit(units)
+    current_cost = units_cost(current)
 
-        if tokens + cost > @context_token_budget and acc != [] do
-          {acc, tokens}
-        else
-          {[unit | acc], tokens + cost}
+    {kept_older, _cost} =
+      older
+      |> Enum.reverse()
+      |> Enum.reduce_while({[], current_cost}, fn unit, {acc, cost} ->
+        unit_cost = units_cost([unit])
+
+        if cost + unit_cost > @context_token_budget,
+          do: {:halt, {acc, cost}},
+          else: {:cont, {[unit | acc], cost + unit_cost}}
+      end)
+
+    kept_older ++ current
+  end
+
+  defp split_at_last_user_unit(units) do
+    case Enum.find_index(Enum.reverse(units), fn [first | _] -> first.role == :user end) do
+      nil -> {[], units}
+      index_from_end -> Enum.split(units, length(units) - 1 - index_from_end)
+    end
+  end
+
+  defp units_cost(units) do
+    units |> Enum.concat() |> Enum.map(&message_token_cost/1) |> Enum.sum()
+  end
+
+  # `input_tokens` is the whole prompt of that turn (all prior history), so
+  # it must never be summed. A message costs roughly what it adds: its
+  # content and blocks (chars/4), or its generated `output_tokens` when that
+  # is larger (e.g. thinking).
+  defp message_token_cost(message) do
+    chars = byte_size(message.content || "") + byte_size(Jason.encode!(message.content_blocks))
+    max(message.output_tokens || 0, div(chars, 4) + 1)
+  end
+
+  defp group_into_units([]), do: []
+
+  # A tool result not preceded by its assistant tool_use turn can't be
+  # sent on its own.
+  defp group_into_units([%{role: :tool} | rest]), do: group_into_units(rest)
+
+  defp group_into_units([%{role: :assistant} = assistant | rest]) do
+    case Shared.tool_use_blocks(assistant) do
+      # An empty turn (e.g. a stream that failed before any text) is
+      # rejected by providers that require non-empty assistant content.
+      [] when assistant.content in [nil, ""] ->
+        group_into_units(rest)
+
+      [] ->
+        [[assistant] | group_into_units(rest)]
+
+      tool_uses ->
+        {results, rest} = Enum.split_while(rest, &(&1.role == :tool))
+        [[assistant | pair_tool_results(tool_uses, results)] | group_into_units(rest)]
+    end
+  end
+
+  defp group_into_units([message | rest]), do: [[message] | group_into_units(rest)]
+
+  # One result per tool_use, in call order. Ids are `nil` for backends that
+  # don't assign them (Ollama, Gemini), so those pair positionally. Results
+  # matching no tool_use are dropped; a tool_use without a result (its
+  # execution crashed or couldn't be persisted) gets a synthesized error.
+  defp pair_tool_results(tool_uses, results) do
+    {paired, _unmatched} =
+      Enum.map_reduce(tool_uses, results, fn tool_use, remaining ->
+        case Enum.find_index(remaining, &(result_tool_use_id(&1) == tool_use["id"])) do
+          nil -> {missing_tool_result(tool_use), remaining}
+          index -> List.pop_at(remaining, index)
         end
       end)
 
-    Enum.flat_map(kept_units, & &1)
+    paired
   end
 
-  defp group_into_trim_units([]), do: []
+  defp result_tool_use_id(%{content_blocks: [%{"type" => "tool_result"} = block | _]}),
+    do: block["tool_use_id"]
 
-  # Orphaned tool results at the head (no preceding tool_use) must not be
-  # sent to providers — drop them rather than emitting a broken pair.
-  defp group_into_trim_units([%{role: :tool} | rest]), do: group_into_trim_units(rest)
+  defp result_tool_use_id(_message), do: :no_tool_result
 
-  defp group_into_trim_units([%{role: :assistant, content_blocks: blocks} = assistant | rest])
-       when is_list(blocks) and blocks != [] do
-    if Enum.any?(blocks, &tool_use_block?/1) do
-      {tools, rest} = Enum.split_while(rest, &(&1.role == :tool))
-      [[assistant | tools] | group_into_trim_units(rest)]
-    else
-      [[assistant] | group_into_trim_units(rest)]
-    end
-  end
-
-  defp group_into_trim_units([message | rest]), do: [[message] | group_into_trim_units(rest)]
-
-  defp tool_use_block?(%{"type" => "tool_use"}), do: true
-  defp tool_use_block?(%{type: "tool_use"}), do: true
-  defp tool_use_block?(_), do: false
-
-  defp message_token_cost(message) do
-    input = message.input_tokens || 0
-    output = message.output_tokens || 0
-
-    if input + output > 0 do
-      input + output
-    else
-      content_chars = byte_size(message.content || "")
-      blocks_chars = Jason.encode!(message.content_blocks || []) |> byte_size()
-      div(content_chars + blocks_chars, 4) + 1
-    end
-  end
-
-  # Gemini's Contents.Content uses `parts`, not OpenAI/Anthropic-style
-  # `content` — sending `content` on a user turn triggers a 400:
-  # "Unknown name \"content\" at 'contents[0]'".
-  defp to_backend_message(%{role: :user} = message, "gemini"),
-    do: %{role: "user", parts: [%{text: message.content || ""}]}
-
-  defp to_backend_message(%{role: :user} = message, _backend),
-    do: %{role: "user", content: message.content || ""}
-
-  defp to_backend_message(%{role: :assistant} = message, "anthropic") do
-    blocks =
-      [text_block(message.content) | Enum.map(message.content_blocks, &anthropic_tool_use/1)]
-      |> Enum.reject(&is_nil/1)
-
-    %{role: "assistant", content: blocks}
-  end
-
-  defp to_backend_message(%{role: :assistant} = message, "ollama") do
-    base = %{role: "assistant", content: message.content || ""}
-
-    case message.content_blocks do
-      [] -> base
-      blocks -> Map.put(base, :tool_calls, Enum.map(blocks, &ollama_tool_call/1))
-    end
-  end
-
-  defp to_backend_message(%{role: :assistant} = message, "openai") do
-    base = %{role: "assistant", content: message.content}
-
-    case message.content_blocks do
-      [] -> base
-      blocks -> Map.put(base, :tool_calls, Enum.map(blocks, &openai_tool_call/1))
-    end
-  end
-
-  defp to_backend_message(%{role: :assistant} = message, "gemini") do
-    parts =
-      [
-        gemini_text_part(message.content)
-        | Enum.map(message.content_blocks, &gemini_function_call/1)
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    %{role: "model", parts: parts}
-  end
-
-  defp to_backend_message(%{role: :tool} = message, "anthropic") do
-    block = tool_result_block(message)
-
-    %{
-      role: "user",
-      content: [
-        %{type: "tool_result", tool_use_id: block["tool_use_id"], content: block["content"]}
-      ]
-    }
-  end
-
-  defp to_backend_message(%{role: :tool} = message, "ollama") do
-    %{role: "tool", content: tool_result_block(message)["content"]}
-  end
-
-  defp to_backend_message(%{role: :tool} = message, "openai") do
-    block = tool_result_block(message)
-    %{role: "tool", tool_call_id: block["tool_use_id"], content: block["content"]}
-  end
-
-  defp to_backend_message(%{role: :tool} = message, "gemini") do
-    block = tool_result_block(message)
-
-    %{
-      role: "user",
-      parts: [
+  defp missing_tool_result(tool_use) do
+    %Message{
+      role: :tool,
+      content_blocks: [
         %{
-          functionResponse: %{name: block["name"], response: decode_tool_result(block["content"])}
+          "type" => "tool_result",
+          "tool_use_id" => tool_use["id"],
+          "name" => tool_use["name"],
+          "content" => Jason.encode!(%{error: "The tool did not return a result."})
         }
       ]
     }
   end
-
-  # A tool-result message is only ever persisted with exactly one block
-  # (see `run_tools/2`), but a `[block] = message.content_blocks` match
-  # would crash the whole turn on a message that somehow has zero or
-  # several — fall back to the first block, or an empty one, instead.
-  defp tool_result_block(%{content_blocks: [block | _]}), do: block
-  defp tool_result_block(_message), do: %{}
-
-  defp text_block(nil), do: nil
-  defp text_block(""), do: nil
-  defp text_block(text), do: %{type: "text", text: text}
-
-  defp gemini_text_part(nil), do: nil
-  defp gemini_text_part(""), do: nil
-  defp gemini_text_part(text), do: %{text: text}
-
-  defp anthropic_tool_use(block),
-    do: %{type: "tool_use", id: block["id"], name: block["name"], input: block["input"]}
-
-  defp ollama_tool_call(block),
-    do: %{function: %{name: block["name"], arguments: block["input"]}}
-
-  # OpenAI's wire format wants a JSON *string* for tool call arguments
-  # (unlike Ollama's/Gemini's native objects), and needs the call's `id`
-  # echoed back so a matching `tool_call_id` on the result can reference it.
-  defp openai_tool_call(block),
-    do: %{
-      id: block["id"],
-      type: "function",
-      function: %{name: block["name"], arguments: Jason.encode!(block["input"] || %{})}
-    }
-
-  defp gemini_function_call(block),
-    do: %{functionCall: %{name: block["name"], args: block["input"] || %{}}}
-
-  # A tool result's `content` is always a JSON-encoded string (see
-  # `run_tools/2`) — Gemini's `functionResponse.response` wants the
-  # decoded object back, not the raw string.
-  defp decode_tool_result(nil), do: %{}
-
-  defp decode_tool_result(content) do
-    case Jason.decode(content) do
-      {:ok, decoded} -> decoded
-      {:error, _reason} -> %{}
-    end
-  end
-
-  defp backend_tool_defs("anthropic") do
-    Enum.map(Tools.definitions(), fn t ->
-      %{name: t.name, description: t.description, input_schema: t.parameters}
-    end)
-  end
-
-  defp backend_tool_defs(backend) when backend in ["ollama", "openai"] do
-    Enum.map(Tools.definitions(), fn t ->
-      %{
-        type: "function",
-        function: %{name: t.name, description: t.description, parameters: t.parameters}
-      }
-    end)
-  end
-
-  defp backend_tool_defs("gemini") do
-    [
-      %{
-        functionDeclarations: Enum.map(Tools.definitions(), &gemini_function_declaration/1)
-      }
-    ]
-  end
-
-  # Gemini rejects OBJECT schemas with empty `properties` (400: "should be
-  # non-empty for OBJECT type"). Parameterless tools must omit `parameters`
-  # entirely rather than send `%{"type" => "object", "properties" => %{}}`.
-  defp gemini_function_declaration(%{name: name, description: description, parameters: parameters}) do
-    declaration = %{name: name, description: description}
-
-    case gemini_parameters(parameters) do
-      nil -> declaration
-      params -> Map.put(declaration, :parameters, params)
-    end
-  end
-
-  defp gemini_parameters(%{"properties" => properties} = parameters)
-       when map_size(properties) > 0 do
-    case parameters do
-      %{"required" => []} -> Map.delete(parameters, "required")
-      _ -> parameters
-    end
-  end
-
-  defp gemini_parameters(_parameters), do: nil
 end

@@ -39,6 +39,33 @@ defmodule Equuleus.LLM.Backend.Ollama do
     end
   end
 
+  @impl true
+  def encode_messages(messages), do: Enum.map(messages, &encode_message/1)
+
+  defp encode_message(%{role: :user} = message),
+    do: %{role: "user", content: message.content || ""}
+
+  defp encode_message(%{role: :assistant} = message) do
+    base = %{role: "assistant", content: message.content || ""}
+
+    case Shared.tool_use_blocks(message) do
+      [] ->
+        base
+
+      blocks ->
+        tool_calls =
+          Enum.map(blocks, &%{function: %{name: &1["name"], arguments: &1["input"]}})
+
+        Map.put(base, :tool_calls, tool_calls)
+    end
+  end
+
+  defp encode_message(%{role: :tool} = message),
+    do: %{role: "tool", content: Shared.tool_result_block(message)["content"]}
+
+  @impl true
+  def encode_tools(tools), do: Shared.function_tools(tools)
+
   defp run_stream(req, body, pid, ref) do
     StreamParser.run(
       req,
@@ -64,7 +91,13 @@ defmodule Equuleus.LLM.Backend.Ollama do
 
   defp process_ndjson_chunk(chunk, state, pid, ref) do
     {lines, rest} = StreamParser.split_buffer(state.buffer <> chunk, "\n")
-    Enum.reduce(lines, %{state | buffer: rest}, &apply_ndjson_line(&1, &2, pid, ref))
+
+    Enum.reduce_while(lines, %{state | buffer: rest}, fn line, acc ->
+      case apply_ndjson_line(line, acc, pid, ref) do
+        {:error, _reason} = error -> {:halt, error}
+        new_state -> {:cont, new_state}
+      end
+    end)
   end
 
   # The last line of a stream isn't always newline-terminated (a single
@@ -82,6 +115,11 @@ defmodule Equuleus.LLM.Backend.Ollama do
     end
   end
 
+  # Ollama reports failures mid-stream (e.g. the model crashing or running
+  # out of memory) as an `{"error": ...}` line after the 200 status.
+  defp apply_ndjson_event(%{"error" => _} = event, _state, _pid, _ref),
+    do: {:error, {:provider_error, event}}
+
   defp apply_ndjson_event(event, state, pid, ref) do
     state = apply_content_delta(event["message"], state, pid, ref)
     state = apply_tool_calls(event["message"], state)
@@ -89,7 +127,7 @@ defmodule Equuleus.LLM.Backend.Ollama do
     if event["done"] do
       %{
         state
-        | done_reason: event["done_reason"],
+        | done_reason: done_reason(event),
           input_tokens: event["prompt_eval_count"],
           output_tokens: event["eval_count"]
       }
@@ -198,7 +236,7 @@ defmodule Equuleus.LLM.Backend.Ollama do
     %{
       content: message["content"],
       tool_calls: tool_calls,
-      stop_reason: normalize_stop_reason(tool_calls, body["done_reason"]),
+      stop_reason: normalize_stop_reason(tool_calls, done_reason(body)),
       input_tokens: body["prompt_eval_count"],
       output_tokens: body["eval_count"]
     }
@@ -221,6 +259,14 @@ defmodule Equuleus.LLM.Backend.Ollama do
     Shared.stop_reason(tool_calls, done_reason, &map_done_reason/1)
   end
 
+  # Older Ollama versions send `done: true` without a `done_reason`; a
+  # stream that never sent `done: true` at all was cut off, so its reason
+  # stays `nil` and maps to `:error` rather than a clean answer.
+  defp done_reason(%{"done_reason" => reason}) when is_binary(reason), do: reason
+  defp done_reason(%{"done" => true}), do: "stop"
+  defp done_reason(_event), do: nil
+
+  defp map_done_reason(nil), do: :error
   defp map_done_reason("length"), do: :max_tokens
   defp map_done_reason(_done_reason), do: :end_turn
 end

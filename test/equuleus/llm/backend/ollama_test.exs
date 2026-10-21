@@ -230,4 +230,70 @@ defmodule Equuleus.LLM.Backend.OllamaTest do
     assert_receive {:llm_stream_end, ^ref, response}
     assert response.content == "still works"
   end
+
+  defp stream_lines(lines) do
+    Req.Test.stub(Ollama, fn conn ->
+      Plug.Conn.send_resp(conn, 200, Enum.map_join(lines, "\n", &Jason.encode!/1))
+    end)
+
+    assert {:ok, ref, _task_pid} =
+             Ollama.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    receive do
+      {:llm_stream_end, ^ref, response} -> {:ok, response}
+      {:llm_stream_error, ^ref, reason} -> {:error, reason}
+    after
+      1000 -> flunk("no stream result")
+    end
+  end
+
+  test "stream_chat/4 reports :error when the stream ends without a done line" do
+    assert {:ok, response} =
+             stream_lines([%{message: %{role: "assistant", content: "Half"}, done: false}])
+
+    assert response.content == "Half"
+    assert response.stop_reason == :error
+  end
+
+  test "stream_chat/4 treats a done line without done_reason as a clean stop" do
+    assert {:ok, %{stop_reason: :end_turn}} =
+             stream_lines([%{message: %{role: "assistant", content: "Hi"}, done: true}])
+  end
+
+  test "stream_chat/4 surfaces an error line as a stream error" do
+    assert {:error, {:provider_error, %{"error" => "model runner crashed"}}} =
+             stream_lines([
+               %{message: %{role: "assistant", content: "Hi"}, done: false},
+               %{error: "model runner crashed"}
+             ])
+  end
+
+  test "encode_messages/1 sends tool calls as native objects and ignores non-tool blocks" do
+    history = [
+      %{
+        role: :assistant,
+        content: nil,
+        content_blocks: [
+          %{"type" => "thinking", "thinking" => "x", "signature" => "s"},
+          %{"type" => "tool_use", "id" => nil, "name" => "get_financials", "input" => %{"a" => 1}}
+        ]
+      },
+      %{role: :assistant, content: "plain", content_blocks: [%{"type" => "thinking"}]},
+      %{
+        role: :tool,
+        content: nil,
+        content_blocks: [%{"type" => "tool_result", "content" => "{}"}]
+      }
+    ]
+
+    assert Ollama.encode_messages(history) == [
+             %{
+               role: "assistant",
+               content: "",
+               tool_calls: [%{function: %{name: "get_financials", arguments: %{"a" => 1}}}]
+             },
+             %{role: "assistant", content: "plain"},
+             %{role: "tool", content: "{}"}
+           ]
+  end
 end

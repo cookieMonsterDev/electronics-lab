@@ -20,6 +20,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   @anthropic_version "2023-06-01"
   @default_max_tokens 16_000
+  @thinking_block_types ["thinking", "redacted_thinking"]
 
   @impl true
   def chat(messages, opts \\ []) do
@@ -44,6 +45,44 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
       StreamParser.start_stream_task(fn ref -> run_stream(req, body, pid, ref) end)
     end
+  end
+
+  @impl true
+  def encode_messages(messages), do: Enum.map(messages, &encode_message/1)
+
+  defp encode_message(%{role: :user} = message),
+    do: %{role: "user", content: message.content || ""}
+
+  # Thinking blocks must lead the assistant turn and be replayed unmodified
+  # (signature included), or Anthropic rejects the next tool-use iteration.
+  defp encode_message(%{role: :assistant} = message) do
+    thinking = Enum.filter(message.content_blocks, &(&1["type"] in @thinking_block_types))
+
+    tool_uses =
+      Enum.map(Shared.tool_use_blocks(message), fn block ->
+        %{type: "tool_use", id: block["id"], name: block["name"], input: block["input"]}
+      end)
+
+    %{role: "assistant", content: thinking ++ text_blocks(message.content) ++ tool_uses}
+  end
+
+  defp encode_message(%{role: :tool} = message) do
+    block = Shared.tool_result_block(message)
+
+    %{
+      role: "user",
+      content: [
+        %{type: "tool_result", tool_use_id: block["tool_use_id"], content: block["content"]}
+      ]
+    }
+  end
+
+  defp text_blocks(text) when text in [nil, ""], do: []
+  defp text_blocks(text), do: [%{type: "text", text: text}]
+
+  @impl true
+  def encode_tools(tools) do
+    Enum.map(tools, &%{name: &1.name, description: &1.description, input_schema: &1.parameters})
   end
 
   @impl true
@@ -95,7 +134,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     }
 
   defp apply_event(%{"type" => "message_start", "message" => message}, state, _pid, _ref) do
-    %{state | input_tokens: get_in(message, ["usage", "input_tokens"])}
+    %{state | input_tokens: total_input_tokens(message["usage"])}
   end
 
   defp apply_event(
@@ -131,12 +170,23 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     }
   end
 
+  # e.g. `overloaded_error` mid-stream, after the 200 status was sent.
+  defp apply_event(%{"type" => "error"} = event, _state, _pid, _ref),
+    do: {:error, {:provider_error, event}}
+
   defp apply_event(_event, state, _pid, _ref), do: state
 
   defp new_block(%{"type" => "tool_use", "id" => id, "name" => name}),
     do: %{type: :tool_use, id: id, name: name, json: ""}
 
   defp new_block(%{"type" => "text"} = block), do: %{type: :text, text: block["text"] || ""}
+
+  defp new_block(%{"type" => "thinking"} = block),
+    do: %{type: :thinking, thinking: block["thinking"] || "", signature: block["signature"]}
+
+  defp new_block(%{"type" => "redacted_thinking"} = block),
+    do: %{type: :redacted_thinking, data: block["data"]}
+
   defp new_block(_block), do: %{type: :other}
 
   defp apply_block_delta(%{"type" => "text_delta", "text" => text}, index, state, pid, ref) do
@@ -154,6 +204,26 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     update_in(state, [Access.key!(:blocks), index, :json], &((&1 || "") <> partial))
   end
 
+  defp apply_block_delta(
+         %{"type" => "thinking_delta", "thinking" => text},
+         index,
+         state,
+         _pid,
+         _ref
+       ) do
+    update_in(state, [Access.key!(:blocks), index, :thinking], &((&1 || "") <> text))
+  end
+
+  defp apply_block_delta(
+         %{"type" => "signature_delta", "signature" => signature},
+         index,
+         state,
+         _pid,
+         _ref
+       ) do
+    put_in(state, [Access.key!(:blocks), index, :signature], signature)
+  end
+
   defp apply_block_delta(_delta, _index, state, _pid, _ref), do: state
 
   defp finalize_stream(state) do
@@ -167,12 +237,21 @@ defmodule Equuleus.LLM.Backend.Anthropic do
         %{
           content: finalize_text(blocks),
           tool_calls: tool_calls,
-          stop_reason: normalize_stop_reason(state.stop_reason || "end_turn"),
+          thinking_blocks: Enum.flat_map(blocks, &persisted_thinking_block/1),
+          stop_reason: normalize_stop_reason(tool_calls, state.stop_reason),
           input_tokens: state.input_tokens,
           output_tokens: state.output_tokens
         }
     end
   end
+
+  defp persisted_thinking_block(%{type: :thinking} = block),
+    do: [%{"type" => "thinking", "thinking" => block.thinking, "signature" => block.signature}]
+
+  defp persisted_thinking_block(%{type: :redacted_thinking} = block),
+    do: [%{"type" => "redacted_thinking", "data" => block.data}]
+
+  defp persisted_thinking_block(_block), do: []
 
   defp finalize_text(blocks) do
     case Enum.filter(blocks, &(&1.type == :text)) do
@@ -199,17 +278,33 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   defp build_body(messages, opts, model) do
     %{
       model: model,
-      max_tokens:
-        Keyword.get(
-          opts,
-          :max_tokens,
-          Equuleus.Config.get(__MODULE__, :max_tokens, @default_max_tokens)
-        ),
+      max_tokens: max_tokens(opts),
       messages: messages,
       thinking: %{type: "adaptive"}
     }
     |> maybe_put_system(opts[:system])
     |> Shared.maybe_put_tools(opts[:tools])
+  end
+
+  # The Settings form stores `:max_tokens` as a trimmed string, which the
+  # API rejects — anything that isn't a positive integer falls back to the
+  # default.
+  defp max_tokens(opts) do
+    case Keyword.get_lazy(opts, :max_tokens, fn ->
+           Equuleus.Config.get(__MODULE__, :max_tokens)
+         end) do
+      value when is_integer(value) and value > 0 ->
+        value
+
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {parsed, ""} when parsed > 0 -> parsed
+          _invalid -> @default_max_tokens
+        end
+
+      _missing ->
+        @default_max_tokens
+    end
   end
 
   defp maybe_put_system(body, nil), do: body
@@ -219,11 +314,14 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   end
 
   defp normalize_chat(%{"content" => content, "stop_reason" => stop_reason, "usage" => usage}) do
+    tool_calls = extract_tool_calls(content)
+
     %{
       content: extract_text(content),
-      tool_calls: extract_tool_calls(content),
-      stop_reason: normalize_stop_reason(stop_reason),
-      input_tokens: usage["input_tokens"],
+      tool_calls: tool_calls,
+      thinking_blocks: Enum.filter(content, &(&1["type"] in @thinking_block_types)),
+      stop_reason: normalize_stop_reason(tool_calls, stop_reason),
+      input_tokens: total_input_tokens(usage),
       output_tokens: usage["output_tokens"]
     }
   end
@@ -243,12 +341,25 @@ defmodule Equuleus.LLM.Backend.Anthropic do
     |> Enum.map(fn block -> %{id: block["id"], name: block["name"], input: block["input"]} end)
   end
 
-  defp normalize_stop_reason("end_turn"), do: :end_turn
-  defp normalize_stop_reason("tool_use"), do: :tool_use
-  defp normalize_stop_reason("max_tokens"), do: :max_tokens
-  defp normalize_stop_reason("pause_turn"), do: :pause_turn
-  defp normalize_stop_reason("refusal"), do: :refusal
-  defp normalize_stop_reason(_other), do: :error
+  # Prompt-cache reads/writes are reported separately from `input_tokens`;
+  # folding them in keeps the prompt size and cost estimate honest (see
+  # `Equuleus.LLM.Pricing` for the rate approximation).
+  defp total_input_tokens(%{"input_tokens" => input} = usage) when is_integer(input) do
+    input + (usage["cache_creation_input_tokens"] || 0) + (usage["cache_read_input_tokens"] || 0)
+  end
+
+  defp total_input_tokens(_usage), do: nil
+
+  # A missing stop reason means the stream ended before `message_delta`
+  # (e.g. a dropped connection), so it is an error rather than a clean answer.
+  defp normalize_stop_reason(tool_calls, stop_reason),
+    do: Shared.stop_reason(tool_calls, stop_reason, &map_stop_reason/1)
+
+  defp map_stop_reason("end_turn"), do: :end_turn
+  defp map_stop_reason("max_tokens"), do: :max_tokens
+  defp map_stop_reason("pause_turn"), do: :pause_turn
+  defp map_stop_reason("refusal"), do: :refusal
+  defp map_stop_reason(_other), do: :error
 
   defp request(opts, api_key) do
     Shared.new_request(__MODULE__, opts,

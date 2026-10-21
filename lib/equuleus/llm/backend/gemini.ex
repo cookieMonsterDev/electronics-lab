@@ -22,6 +22,10 @@ defmodule Equuleus.LLM.Backend.Gemini do
   alias Equuleus.LLM.Backend.Shared
   alias Equuleus.LLM.StreamParser
 
+  # Internal finish reason for a stream whose prompt was blocked outright
+  # (`promptFeedback.blockReason`, no candidates).
+  @prompt_blocked "PROMPT_BLOCKED"
+
   @impl true
   def chat(messages, opts \\ []) do
     with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
@@ -42,6 +46,75 @@ defmodule Equuleus.LLM.Backend.Gemini do
       StreamParser.start_stream_task(fn ref -> run_stream(req, model, body, pid, ref) end)
     end
   end
+
+  # Gemini's `Content` uses `parts`, not `content` — sending `content`
+  # 400s with "Unknown name \"content\" at 'contents[0]'".
+  @impl true
+  def encode_messages(messages), do: Enum.map(messages, &encode_message/1)
+
+  defp encode_message(%{role: :user} = message),
+    do: %{role: "user", parts: [%{text: message.content || ""}]}
+
+  defp encode_message(%{role: :assistant} = message) do
+    function_calls =
+      Enum.map(Shared.tool_use_blocks(message), fn block ->
+        %{functionCall: %{name: block["name"], args: block["input"] || %{}}}
+      end)
+
+    %{role: "model", parts: text_parts(message.content) ++ function_calls}
+  end
+
+  defp encode_message(%{role: :tool} = message) do
+    block = Shared.tool_result_block(message)
+
+    %{
+      role: "user",
+      parts: [
+        %{
+          functionResponse: %{name: block["name"], response: decode_tool_result(block["content"])}
+        }
+      ]
+    }
+  end
+
+  defp text_parts(text) when text in [nil, ""], do: []
+  defp text_parts(text), do: [%{text: text}]
+
+  # Tool result `content` is persisted as a JSON string, but
+  # `functionResponse.response` wants the decoded object.
+  defp decode_tool_result(content) when is_binary(content) do
+    case Jason.decode(content) do
+      {:ok, decoded} when is_map(decoded) -> decoded
+      _other -> %{}
+    end
+  end
+
+  defp decode_tool_result(_content), do: %{}
+
+  @impl true
+  def encode_tools(tools),
+    do: [%{functionDeclarations: Enum.map(tools, &function_declaration/1)}]
+
+  # Gemini rejects OBJECT schemas with empty `properties` (400: "should be
+  # non-empty for OBJECT type"), so parameterless tools omit `parameters`.
+  defp function_declaration(%{name: name, description: description, parameters: parameters}) do
+    declaration = %{name: name, description: description}
+
+    case function_parameters(parameters) do
+      nil -> declaration
+      params -> Map.put(declaration, :parameters, params)
+    end
+  end
+
+  defp function_parameters(%{"properties" => properties} = parameters)
+       when map_size(properties) > 0 do
+    case parameters do
+      %{"required" => []} -> Map.delete(parameters, "required")
+      _ -> parameters
+    end
+  end
+
+  defp function_parameters(_parameters), do: nil
 
   @impl true
   def embed(texts, opts \\ []) do
@@ -111,6 +184,9 @@ defmodule Equuleus.LLM.Backend.Gemini do
     apply_usage(event["usageMetadata"], state)
   end
 
+  defp apply_event(%{"promptFeedback" => %{"blockReason" => _}} = event, state, _pid, _ref),
+    do: apply_usage(event["usageMetadata"], %{state | finish_reason: @prompt_blocked})
+
   defp apply_event(event, state, _pid, _ref), do: apply_usage(event["usageMetadata"], state)
 
   defp apply_usage(nil, state), do: state
@@ -119,8 +195,16 @@ defmodule Equuleus.LLM.Backend.Gemini do
     do: %{
       state
       | input_tokens: usage["promptTokenCount"] || state.input_tokens,
-        output_tokens: usage["candidatesTokenCount"] || state.output_tokens
+        output_tokens: output_tokens(usage) || state.output_tokens
     }
+
+  # Thinking tokens are billed as output but reported separately.
+  defp output_tokens(%{"candidatesTokenCount" => candidates} = usage)
+       when is_integer(candidates),
+       do: candidates + (usage["thoughtsTokenCount"] || 0)
+
+  defp output_tokens(%{"thoughtsTokenCount" => thoughts}) when is_integer(thoughts), do: thoughts
+  defp output_tokens(_usage), do: nil
 
   defp apply_part(%{"text" => text}, state, pid, ref) when is_binary(text) and text != "" do
     send(pid, {:llm_stream_delta, ref, text})
@@ -177,13 +261,13 @@ defmodule Equuleus.LLM.Backend.Gemini do
       tool_calls: tool_calls,
       stop_reason: normalize_stop_reason(candidate["finishReason"], tool_calls),
       input_tokens: usage["promptTokenCount"],
-      output_tokens: usage["candidatesTokenCount"]
+      output_tokens: output_tokens(usage)
     }
   end
 
-  # A response blocked before generating any candidate (e.g. a prompt-level
-  # safety block) has no `"candidates"` key at all.
-  defp normalize_chat(body) do
+  # A prompt blocked before generating any candidate has no `"candidates"`
+  # key, only `promptFeedback.blockReason`.
+  defp normalize_chat(%{"promptFeedback" => %{"blockReason" => _}} = body) do
     %{
       content: nil,
       tool_calls: [],
@@ -192,6 +276,8 @@ defmodule Equuleus.LLM.Backend.Gemini do
       output_tokens: nil
     }
   end
+
+  defp normalize_chat(body), do: Shared.unexpected_response(body)
 
   defp extract_text(parts) do
     case Enum.filter(parts, &Map.has_key?(&1, "text")) do
@@ -219,7 +305,14 @@ defmodule Equuleus.LLM.Backend.Gemini do
   defp map_finish_reason("MAX_TOKENS"), do: :max_tokens
 
   defp map_finish_reason(reason)
-       when reason in ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"],
+       when reason in [
+              "SAFETY",
+              "RECITATION",
+              "BLOCKLIST",
+              "PROHIBITED_CONTENT",
+              "SPII",
+              @prompt_blocked
+            ],
        do: :refusal
 
   defp map_finish_reason(_other), do: :error

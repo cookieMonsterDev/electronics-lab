@@ -61,4 +61,18 @@ defmodule EquuleusWeb.LLMErrorMessageTest do
     assert LLMErrorMessage.format({:decode_error, %Jason.DecodeError{}}) =~ "Couldn't parse"
     assert LLMErrorMessage.format({:exception, %RuntimeError{message: "boom"}}) == "boom"
   end
+
+  test "formats mid-stream provider errors from Anthropic and Ollama" do
+    anthropic = %{
+      "type" => "error",
+      "error" => %{"type" => "overloaded_error", "message" => "Overloaded"}
+    }
+
+    assert LLMErrorMessage.format({:provider_error, anthropic}) == "Overloaded"
+
+    assert LLMErrorMessage.format({:provider_error, %{"error" => "out of memory"}}) ==
+             "out of memory"
+
+    assert LLMErrorMessage.format({:provider_error, %{}}) =~ "mid-response"
+  end
 end

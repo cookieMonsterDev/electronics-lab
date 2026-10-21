@@ -4,7 +4,8 @@ defmodule Equuleus.LLM do
   `Equuleus.LLM.Backend.Anthropic`), so embeddings always route to a local
   backend — `Equuleus.LLM.Backend.Ollama` by default. Chat/streaming is
   picked per conversation instead (see `Equuleus.Chat.Conversation.backend`),
-  so `chat/3` and `stream_chat/5` take the backend name explicitly.
+  so `stream_chat/5` and the `encode_*` functions take the backend name
+  explicitly.
 
   Configured under `config :equuleus, Equuleus.LLM` with `:embed_backend`.
   """
@@ -70,13 +71,26 @@ defmodule Equuleus.LLM do
   end
 
   @doc """
-  Sends a non-streaming chat completion request through `backend`. Returns
-  `{:error, :unknown_backend}` (without hitting the network) if `backend`
-  isn't a registered backend name.
+  Encodes persisted conversation history into `backend`'s wire messages
+  (see `c:Equuleus.LLM.Backend.encode_messages/1`).
   """
-  def chat(backend, messages, opts \\ []) do
+  @spec encode_messages(String.t() | atom(), [Equuleus.LLM.Backend.history_message()]) ::
+          {:ok, [Equuleus.LLM.Backend.message()]} | {:error, :unknown_backend}
+  def encode_messages(backend, messages) do
     with {:ok, module} <- backend_module(backend) do
-      module.chat(messages, opts)
+      {:ok, module.encode_messages(messages)}
+    end
+  end
+
+  @doc """
+  Encodes backend-neutral tool definitions into `backend`'s wire format
+  (see `c:Equuleus.LLM.Backend.encode_tools/1`).
+  """
+  @spec encode_tools(String.t() | atom(), [Equuleus.LLM.Backend.tool_def()]) ::
+          {:ok, [map()]} | {:error, :unknown_backend}
+  def encode_tools(backend, tools) do
+    with {:ok, module} <- backend_module(backend) do
+      {:ok, module.encode_tools(tools)}
     end
   end
 

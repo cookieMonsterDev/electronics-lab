@@ -85,16 +85,11 @@ defmodule Equuleus.LLM.Backend.Shared do
   def stop_reason([_ | _], _finish_reason, _map_fun), do: :tool_use
   def stop_reason([], finish_reason, map_fun), do: map_fun.(finish_reason)
 
-  @doc "Resolves `:api_key` from `opts` or config (may be `nil`)."
-  @spec api_key(module(), keyword()) :: String.t() | nil
-  def api_key(module, opts),
-    do: Keyword.get(opts, :api_key, Equuleus.Config.get(module, :api_key))
-
-  @doc "Like `api_key/2`, but `nil` becomes `{:error, :missing_api_key}`."
+  @doc "Resolves `:api_key` from `opts` or config; `nil` becomes `{:error, :missing_api_key}`."
   @spec require_api_key(module(), keyword()) ::
           {:ok, String.t()} | {:error, :missing_api_key}
   def require_api_key(module, opts) do
-    case api_key(module, opts) do
+    case Keyword.get_lazy(opts, :api_key, fn -> Equuleus.Config.get(module, :api_key) end) do
       nil -> {:error, :missing_api_key}
       key -> {:ok, key}
     end
@@ -162,6 +157,33 @@ defmodule Equuleus.LLM.Backend.Shared do
       {:ok, _response} -> {:ok, %{}}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  @doc "The `tool_use` blocks of a persisted assistant message, ignoring any other block types."
+  @spec tool_use_blocks(Equuleus.LLM.Backend.history_message()) :: [map()]
+  def tool_use_blocks(%{content_blocks: blocks}) when is_list(blocks),
+    do: Enum.filter(blocks, &(&1["type"] == "tool_use"))
+
+  def tool_use_blocks(_message), do: []
+
+  @doc """
+  The `tool_result` block of a persisted `:tool` message. One is always
+  persisted per message, but a malformed row falls back to an empty block
+  rather than crashing the whole turn.
+  """
+  @spec tool_result_block(Equuleus.LLM.Backend.history_message()) :: map()
+  def tool_result_block(%{content_blocks: [block | _]}), do: block
+  def tool_result_block(_message), do: %{}
+
+  @doc "OpenAI-style `function` tool definitions (shared by OpenAI and Ollama)."
+  @spec function_tools([Equuleus.LLM.Backend.tool_def()]) :: [map()]
+  def function_tools(tools) do
+    Enum.map(tools, fn tool ->
+      %{
+        type: "function",
+        function: %{name: tool.name, description: tool.description, parameters: tool.parameters}
+      }
+    end)
   end
 
   defp fetch_required(opts, opt_key, module, config_key) do

@@ -373,7 +373,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> render_change(%{"backend" => "made-up"})
 
     assert render(view) =~ "Unknown backend"
-    assert Chat.get_conversation!(conversation.id).backend == "anthropic"
+    assert Chat.get_conversation(conversation.id).backend == "anthropic"
   end
 
   test "loading an existing conversation renders its message history", %{conn: conn} do
@@ -399,7 +399,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("#backend-form")
     |> render_change(%{"backend" => "ollama"})
 
-    updated = Chat.get_conversation!(conversation.id)
+    updated = Chat.get_conversation(conversation.id)
     assert updated.backend == "ollama"
     assert updated.model == Equuleus.LLM.default_model("ollama")
   end
@@ -494,7 +494,9 @@ defmodule EquuleusWeb.ChatLiveTest do
     [user_message, _assistant] = Chat.list_messages(conversation.id)
     assert user_message.content =~ "[Attached: notes.txt]"
 
-    assert [attachment] = Chat.list_attachments(user_message.id)
+    assert [attachment] =
+             Repo.all_by(Equuleus.Chat.MessageAttachment, message_id: user_message.id)
+
     assert attachment.filename == "notes.txt"
 
     assert {:ok, [%{chunk: chunk}]} =
@@ -569,7 +571,7 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     [conversation] = Chat.list_conversations()
     [user_message, _assistant] = Chat.list_messages(conversation.id)
-    assert Chat.list_attachments(user_message.id) == []
+    assert Repo.all_by(Equuleus.Chat.MessageAttachment, message_id: user_message.id) == []
   end
 
   test "shows a flash error when the backend fails", %{conn: conn} do
