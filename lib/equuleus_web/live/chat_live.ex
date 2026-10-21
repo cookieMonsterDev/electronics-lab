@@ -508,6 +508,16 @@ defmodule EquuleusWeb.ChatLive do
 
   def handle_info({:agent_done, _ref}, socket), do: {:noreply, socket}
 
+  # Broadcast by RunTracker when a run is cancelled (Stop in another tab, a
+  # replacing run, or a database switch). The tab that pressed Stop already
+  # cleared its `agent_ref`, so it falls through to the catch-all below.
+  def handle_info({:agent_stopped, ref, :cancelled}, %{assigns: %{agent_ref: ref}} = socket) do
+    {:noreply,
+     socket
+     |> clear_streaming_placeholders()
+     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})}
+  end
+
   def handle_info({:agent_stopped, ref, reason}, %{assigns: %{agent_ref: ref}} = socket) do
     {:noreply,
      socket

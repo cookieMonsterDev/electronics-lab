@@ -102,10 +102,7 @@ defmodule Equuleus.Chat.RunTracker do
   end
 
   def handle_call(:cancel_all, _from, runs) do
-    Enum.each(runs, fn {_id, %__MODULE__{task_pid: pid, monitor_ref: monitor_ref}} ->
-      Process.demonitor(monitor_ref, [:flush])
-      _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
-    end)
+    Enum.each(Map.keys(runs), &cancel_run(runs, &1))
 
     {:reply, :ok, %{}}
   end
@@ -172,6 +169,8 @@ defmodule Equuleus.Chat.RunTracker do
     {:noreply, runs}
   end
 
+  # The killed task can no longer report its own end, so every subscriber
+  # (other tabs, remounted LiveViews) is told the run stopped here.
   defp cancel_run(runs, conversation_id) do
     case Map.pop(runs, conversation_id) do
       {nil, runs} ->
@@ -180,6 +179,7 @@ defmodule Equuleus.Chat.RunTracker do
       {%__MODULE__{ref: ref, task_pid: pid, monitor_ref: monitor_ref}, runs} ->
         Process.demonitor(monitor_ref, [:flush])
         _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
+        Equuleus.Chat.broadcast_agent(conversation_id, {:agent_stopped, ref, :cancelled})
         {ref, runs}
     end
   end

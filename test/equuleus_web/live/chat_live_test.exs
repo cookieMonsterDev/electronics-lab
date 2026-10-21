@@ -932,6 +932,42 @@ defmodule EquuleusWeb.ChatLiveTest do
     refute has_element?(view, "[data-role='thinking']")
   end
 
+  test "stop in one tab clears streaming in another tab on the same conversation", %{
+    conn: conn
+  } do
+    parent = self()
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      send(parent, {:anthropic_waiting, self()})
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "hello"})
+
+    assert_receive {:anthropic_waiting, _request_pid}, 2_000
+    eventually(fn -> match?([_ | _], Chat.list_conversations()) end)
+    [%{id: conversation_id} | _] = Chat.list_conversations()
+
+    {:ok, other_view, _html} = live(conn, ~p"/conversations/#{conversation_id}")
+    eventually(fn -> has_element?(other_view, "#stop-generation") end)
+    assert has_element?(other_view, "[data-role='thinking']")
+
+    view
+    |> element("#stop-generation")
+    |> render_click()
+
+    eventually(fn -> not has_element?(other_view, "#stop-generation") end)
+    refute has_element?(other_view, "[data-role='thinking']")
+    refute has_element?(other_view, "[data-role='error']")
+    refute has_element?(view, "[data-role='error']")
+    refute Chat.active_agent_run(conversation_id)
+  end
+
   test "sanitizes unsafe HTML in assistant markdown before rendering", %{conn: conn} do
     stub_anthropic_reply(~s{Hello <script>alert("xss")</script> **world**})
 
