@@ -31,6 +31,7 @@ defmodule Equuleus.DataCase do
 
   setup tags do
     Equuleus.DataCase.setup_sandbox(tags)
+    Equuleus.DataCase.reset_settings_cache()
     :ok
   end
 
@@ -40,6 +41,17 @@ defmodule Equuleus.DataCase do
   def setup_sandbox(tags) do
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Equuleus.Repo, shared: not tags[:async])
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
+  end
+
+  @doc """
+  Empties the `Equuleus.Settings` ETS cache now and again when the test
+  exits. `Settings.put/2` writes through to that cache, which the SQL
+  sandbox doesn't roll back, so without this a value written in one test
+  would leak into later ones.
+  """
+  def reset_settings_cache do
+    Equuleus.Settings.clear_cache()
+    on_exit(&Equuleus.Settings.clear_cache/0)
   end
 
   @doc """

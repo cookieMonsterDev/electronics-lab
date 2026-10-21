@@ -35,6 +35,7 @@ defmodule EquuleusWeb.ConnCase do
 
   setup tags do
     Equuleus.DataCase.setup_sandbox(tags)
+    Equuleus.DataCase.reset_settings_cache()
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 end

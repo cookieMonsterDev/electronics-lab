@@ -1,25 +1,18 @@
 defmodule Equuleus.LLM.Backend.OllamaLiveTest do
   @moduledoc """
-  Hits a locally running Ollama for embed + chat smoke coverage. Skips when
-  Ollama is not reachable so CI without the daemon stays green.
+  Hits a locally running Ollama (`OLLAMA_BASE_URL`, default
+  `http://localhost:11434`; models `nomic-embed-text` and `qwen3:8b`
+  pulled) for embed + chat smoke coverage.
+  Tagged `:live`, which `test/test_helper.exs` excludes by default; run with
+  `mix test --include live`.
   """
   use ExUnit.Case, async: false
 
   alias Equuleus.LLM.Backend.Ollama
 
-  @ollama_base "http://127.0.0.1:11434"
-  @live_opts [req_options: [], receive_timeout: 60_000]
+  @moduletag :live
 
-  # `{:skip, reason}` is not a valid setup return on Elixir 1.17 — tag the
-  # module instead. `skip: nil` (Ollama up) does not skip; a binary does.
-  @ollama_skip_reason (case Req.get("#{@ollama_base}/api/tags",
-                              receive_timeout: 500,
-                              retry: false
-                            ) do
-                         {:ok, %{status: 200}} -> nil
-                         _ -> "Ollama is not running at #{@ollama_base}"
-                       end)
-  @moduletag skip: @ollama_skip_reason
+  @live_opts [req_options: [], receive_timeout: 60_000]
 
   test "available?/1 lists installed models from the local daemon" do
     assert {:ok, models} = Ollama.available?(@live_opts)
