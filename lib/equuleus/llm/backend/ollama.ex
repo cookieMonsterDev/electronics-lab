@@ -158,6 +158,7 @@ defmodule Equuleus.LLM.Backend.Ollama do
     %{
       content: if(state.content == "", do: nil, else: state.content),
       tool_calls: tool_calls,
+      thinking_blocks: [],
       stop_reason: normalize_stop_reason(tool_calls, state.done_reason),
       input_tokens: state.input_tokens,
       output_tokens: state.output_tokens
@@ -236,6 +237,7 @@ defmodule Equuleus.LLM.Backend.Ollama do
     %{
       content: message["content"],
       tool_calls: tool_calls,
+      thinking_blocks: [],
       stop_reason: normalize_stop_reason(tool_calls, done_reason(body)),
       input_tokens: body["prompt_eval_count"],
       output_tokens: body["eval_count"]

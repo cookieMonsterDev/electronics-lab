@@ -295,6 +295,24 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
     refute_received {:llm_stream_end, ^ref, _response}
   end
 
+  test "stream_chat/4 surfaces a mid-stream error event as a provider error" do
+    body =
+      sse([
+        %{candidates: [%{content: %{role: "model", parts: [%{text: "Half"}]}}]},
+        %{error: %{code: 503, message: "The model is overloaded.", status: "UNAVAILABLE"}}
+      ])
+
+    Req.Test.stub(Gemini, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Gemini.stream_chat([%{role: "user", parts: [%{text: "hi"}]}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref,
+                    {:provider_error, %{"error" => %{"message" => "The model is overloaded."}}}}
+
+    refute_received {:llm_stream_end, ^ref, _response}
+  end
+
   test "config_spec/0 and capabilities/0 describe the backend" do
     assert [%{key: :api_key, type: :secret} | _] = Gemini.config_spec()
     assert :chat in Gemini.capabilities()

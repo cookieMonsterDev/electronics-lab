@@ -142,6 +142,10 @@ defmodule Equuleus.LLM.Backend.OpenAI do
     apply_usage(event["usage"], state)
   end
 
+  # e.g. a rate-limit or server error mid-stream, after the 200 status was sent.
+  defp apply_event(%{"error" => _} = event, _state, _pid, _ref),
+    do: {:error, {:provider_error, event}}
+
   defp apply_event(event, state, _pid, _ref), do: apply_usage(event["usage"], state)
 
   defp apply_usage(nil, state), do: state
@@ -188,6 +192,7 @@ defmodule Equuleus.LLM.Backend.OpenAI do
         %{
           content: if(state.content == "", do: nil, else: state.content),
           tool_calls: tool_calls,
+          thinking_blocks: [],
           stop_reason: normalize_stop_reason(state.finish_reason, tool_calls),
           input_tokens: state.input_tokens,
           output_tokens: state.output_tokens
@@ -233,6 +238,7 @@ defmodule Equuleus.LLM.Backend.OpenAI do
         %{
           content: message["content"],
           tool_calls: tool_calls,
+          thinking_blocks: [],
           stop_reason: normalize_stop_reason(choice["finish_reason"], tool_calls),
           input_tokens: usage["prompt_tokens"],
           output_tokens: usage["completion_tokens"]

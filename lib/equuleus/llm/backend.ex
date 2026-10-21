@@ -37,9 +37,10 @@ defmodule Equuleus.LLM.Backend do
   @type tool_call :: %{id: String.t() | nil, name: String.t(), input: map()}
 
   @typedoc """
-  A normalized completion. `:thinking_blocks` (Anthropic only) carries
+  A normalized completion. `:thinking_blocks` carries Anthropic
   `"thinking"`/`"redacted_thinking"` blocks, signature included, that must
-  be persisted and replayed unmodified on later turns of a tool-use loop.
+  be persisted and replayed unmodified on later turns of a tool-use loop;
+  other backends always return `[]`.
   """
   @type chat_response :: %{
           required(:content) => String.t() | nil,
@@ -48,7 +49,7 @@ defmodule Equuleus.LLM.Backend do
             :end_turn | :tool_use | :max_tokens | :pause_turn | :refusal | :error,
           required(:input_tokens) => non_neg_integer() | nil,
           required(:output_tokens) => non_neg_integer() | nil,
-          optional(:thinking_blocks) => [map()]
+          required(:thinking_blocks) => [map()]
         }
 
   @typedoc """

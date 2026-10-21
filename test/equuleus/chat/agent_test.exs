@@ -904,6 +904,39 @@ defmodule Equuleus.Chat.AgentTest do
     assert citations[1].title == "Book"
   end
 
+  test "a later search in the same run numbers its sources after the earlier one's" do
+    {:ok, company} =
+      Companies.create_company(%{cik: "1045810", name: "NVIDIA Corp", ticker: "NVDA"})
+
+    stub_ollama_turns([
+      ollama_tool_call_turn("search_knowledge_base", %{query: "GPUs"}),
+      ollama_tool_call_turn("search_knowledge_base", %{query: "GPUs"}),
+      ollama_final_turn("NVIDIA designs GPUs [source:1] [source:2].")
+    ])
+
+    {:ok, _} =
+      Equuleus.RAG.ingest_filing(
+        %{
+          id: 1,
+          company_id: company.id,
+          form: "10-K",
+          filing_date: ~D[2026-02-25],
+          report_date: ~D[2026-01-25],
+          primary_doc_url: "https://example.com/nvda.htm"
+        },
+        "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+      )
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "GPUs?"})
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_done, ^ref}, 1000
+
+    citations = Chat.collect_citations(Chat.list_messages(conversation.id))
+    assert Enum.sort(Map.keys(citations)) == [1, 2]
+  end
+
   test "an empty assistant turn (e.g. a failed stream) is left out of the rebuilt history" do
     {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
     {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "q1"})

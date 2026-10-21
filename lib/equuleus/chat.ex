@@ -102,13 +102,7 @@ defmodule Equuleus.Chat do
   """
   def delete_conversation(%Conversation{} = conversation) do
     _ = RunTracker.cancel(conversation.id)
-
-    Message
-    |> where([m], m.conversation_id == ^conversation.id and m.role == :user)
-    |> select([m], m.id)
-    |> Repo.all()
-    |> Enum.each(&RAG.delete_source_document(:chat_upload, &1))
-
+    _ = RAG.delete_conversation_uploads(conversation.id)
     Repo.delete(conversation)
   end
 

@@ -187,6 +187,10 @@ defmodule Equuleus.LLM.Backend.Gemini do
   defp apply_event(%{"promptFeedback" => %{"blockReason" => _}} = event, state, _pid, _ref),
     do: apply_usage(event["usageMetadata"], %{state | finish_reason: @prompt_blocked})
 
+  # e.g. a quota or overload error mid-stream, after the 200 status was sent.
+  defp apply_event(%{"error" => _} = event, _state, _pid, _ref),
+    do: {:error, {:provider_error, event}}
+
   defp apply_event(event, state, _pid, _ref), do: apply_usage(event["usageMetadata"], state)
 
   defp apply_usage(nil, state), do: state
@@ -228,6 +232,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
     %{
       content: if(state.content == "", do: nil, else: state.content),
       tool_calls: tool_calls,
+      thinking_blocks: [],
       stop_reason: normalize_stop_reason(state.finish_reason, tool_calls),
       input_tokens: state.input_tokens,
       output_tokens: state.output_tokens
@@ -259,6 +264,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
     %{
       content: extract_text(parts),
       tool_calls: tool_calls,
+      thinking_blocks: [],
       stop_reason: normalize_stop_reason(candidate["finishReason"], tool_calls),
       input_tokens: usage["promptTokenCount"],
       output_tokens: output_tokens(usage)
@@ -271,6 +277,7 @@ defmodule Equuleus.LLM.Backend.Gemini do
     %{
       content: nil,
       tool_calls: [],
+      thinking_blocks: [],
       stop_reason: :refusal,
       input_tokens: get_in(body, ["usageMetadata", "promptTokenCount"]),
       output_tokens: nil
