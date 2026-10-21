@@ -1,11 +1,8 @@
 @echo off
-REM Launch Equuleus as a desktop app with the branded window/taskbar icon.
-REM Window chrome uses priv\icon.png via Desktop.Window and WX_APP_ICON.
+REM Launch Equuleus as a desktop app (loads .env if present). The window/taskbar
+REM icon comes from priv\icon.png via Desktop.Window.
 setlocal
 cd /d "%~dp0\..\.."
-
-if not defined WX_APP_ICON set "WX_APP_ICON=%CD%\priv\icon.png"
-if not defined WX_APP_TITLE set "WX_APP_TITLE=Equuleus"
 
 if exist "%CD%\.env" (
   for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%CD%\.env") do (

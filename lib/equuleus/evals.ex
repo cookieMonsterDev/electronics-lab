@@ -3,9 +3,10 @@ defmodule Equuleus.Evals do
   A small grounding/tool-use eval harness: a fixed set of Q/A pairs run
   against a real chat backend (not `Req.Test`
   stubs) to measure whether the agent grounds answers in tool data and
-  cites sources, before considering any fine-tuning. Run via `mix eval` —
-  this is a manual reporting tool, not a `mix test`/`mix precommit` gate,
-  since it needs a real chat backend and the local embedding model.
+  cites sources, before considering any fine-tuning. Run via
+  `mix equuleus.eval` — this is a manual reporting tool, not a
+  `mix test`/`mix ci` gate, since it needs a real chat backend and a real
+  embedding backend (Ollama by default; see `Equuleus.LLM`).
 
   Seeds two synthetic companies (not real SEC data) and a synthetic
   material so the harness is self-contained and reproducible, independent

@@ -1,14 +1,12 @@
 #!/bin/bash
-# Launch Equuleus as a desktop app with the branded window/taskbar icon.
+# Launch Equuleus as a desktop app (loads .env if present). The window/taskbar
+# icon comes from priv/icon.png via Desktop.Window.
 # On macOS the Dock icon still comes from the .app bundle — use
 # `open macos/Equuleus.app` (or double-click it) for that.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
-
-export WX_APP_ICON="${WX_APP_ICON:-$ROOT/priv/icon.png}"
-export WX_APP_TITLE="${WX_APP_TITLE:-Equuleus}"
 
 # Ubuntu/WebKit workaround used by elixir-desktop's example app.
 export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"

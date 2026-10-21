@@ -6,9 +6,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 cd "$ROOT"
 
-export WX_APP_ICON="$ROOT/priv/icon.png"
-export WX_APP_TITLE="Equuleus"
-
 # Load local env if present (same convention as README).
 if [[ -f "$ROOT/.env" ]]; then
   set -a
@@ -27,7 +24,7 @@ else
   osascript <<EOF
 tell application "Terminal"
   activate
-  do script "cd $(printf %q "$ROOT") && export WX_APP_ICON=$(printf %q "$WX_APP_ICON") WX_APP_TITLE=Equuleus && { [[ -f .env ]] && set -a && source .env && set +a; true; }; exec mix phx.server"
+  do script "cd $(printf %q "$ROOT") && { [[ -f .env ]] && set -a && source .env && set +a; true; }; exec mix phx.server"
 end tell
 EOF
 fi
