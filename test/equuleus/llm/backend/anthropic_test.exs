@@ -349,4 +349,159 @@ defmodule Equuleus.LLM.Backend.AnthropicTest do
     assert_receive {:llm_stream_error, ^ref, {:decode_error, _reason}}
     refute_received {:llm_stream_end, ^ref, _response}
   end
+
+  defp stream_result(body, opts \\ []) do
+    test_pid = self()
+
+    Req.Test.stub(Anthropic, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:request_body, Jason.decode!(raw_body)})
+      Plug.Conn.send_resp(conn, 200, body)
+    end)
+
+    assert {:ok, ref, _task_pid} =
+             Anthropic.stream_chat([%{role: "user", content: "hi"}], [], opts, self())
+
+    assert_receive {:request_body, request_body}
+
+    receive do
+      {:llm_stream_end, ^ref, response} -> {:ok, response, request_body}
+      {:llm_stream_error, ^ref, reason} -> {:error, reason}
+    after
+      1000 -> flunk("no stream result")
+    end
+  end
+
+  test "stream_chat/4 reports :error, not :end_turn, when the stream ends without a stop reason" do
+    body =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 5}}}},
+        {"content_block_start",
+         %{type: "content_block_start", index: 0, content_block: %{type: "text", text: "Half"}}}
+      ])
+
+    assert {:ok, response, _request} = stream_result(body)
+    assert response.content == "Half"
+    assert response.stop_reason == :error
+  end
+
+  test "stream_chat/4 surfaces an SSE error event as a stream error" do
+    error = %{type: "error", error: %{type: "overloaded_error", message: "Overloaded"}}
+
+    body =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 5}}}},
+        {"error", error}
+      ])
+
+    assert {:error, {:provider_error, %{"error" => %{"message" => "Overloaded"}}}} =
+             stream_result(body)
+  end
+
+  test "stream_chat/4 captures thinking blocks with their signature and counts cached tokens" do
+    body =
+      sse([
+        {"message_start",
+         %{
+           type: "message_start",
+           message: %{
+             usage: %{
+               input_tokens: 10,
+               cache_creation_input_tokens: 100,
+               cache_read_input_tokens: 1000
+             }
+           }
+         }},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 0,
+           content_block: %{type: "thinking", thinking: ""}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "thinking_delta", thinking: "Hm"}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "signature_delta", signature: "s1"}
+         }},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 1,
+           content_block: %{type: "redacted_thinking", data: "opaque"}
+         }},
+        {"content_block_start",
+         %{type: "content_block_start", index: 2, content_block: %{type: "text", text: "Hi"}}},
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "end_turn"}, usage: %{output_tokens: 7}}}
+      ])
+
+    assert {:ok, response, _request} = stream_result(body)
+    assert response.content == "Hi"
+    assert response.stop_reason == :end_turn
+    assert response.input_tokens == 1110
+
+    assert response.thinking_blocks == [
+             %{"type" => "thinking", "thinking" => "Hm", "signature" => "s1"},
+             %{"type" => "redacted_thinking", "data" => "opaque"}
+           ]
+  end
+
+  test "stream_chat/4 sends max_tokens as an integer, falling back to the default on garbage" do
+    body =
+      sse([
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "end_turn"}, usage: %{output_tokens: 1}}}
+      ])
+
+    assert {:ok, _response, %{"max_tokens" => 4096}} = stream_result(body, max_tokens: " 4096 ")
+    assert {:ok, _response, %{"max_tokens" => 16_000}} = stream_result(body, max_tokens: "lots")
+    assert {:ok, _response, %{"max_tokens" => 16_000}} = stream_result(body, max_tokens: "")
+    assert {:ok, _response, %{"max_tokens" => 2048}} = stream_result(body, max_tokens: 2048)
+  end
+
+  test "encode_messages/1 replays thinking blocks first and encodes tool turns" do
+    thinking = %{"type" => "thinking", "thinking" => "Hm", "signature" => "s1"}
+
+    history = [
+      %{role: :user, content: "hi", content_blocks: []},
+      %{
+        role: :assistant,
+        content: "Let me check.",
+        content_blocks: [
+          thinking,
+          %{"type" => "tool_use", "id" => "toolu_1", "name" => "list_companies", "input" => %{}}
+        ]
+      },
+      %{
+        role: :tool,
+        content: nil,
+        content_blocks: [
+          %{"type" => "tool_result", "tool_use_id" => "toolu_1", "content" => "{}"}
+        ]
+      }
+    ]
+
+    assert Anthropic.encode_messages(history) == [
+             %{role: "user", content: "hi"},
+             %{
+               role: "assistant",
+               content: [
+                 thinking,
+                 %{type: "text", text: "Let me check."},
+                 %{type: "tool_use", id: "toolu_1", name: "list_companies", input: %{}}
+               ]
+             },
+             %{
+               role: "user",
+               content: [%{type: "tool_result", tool_use_id: "toolu_1", content: "{}"}]
+             }
+           ]
+  end
 end

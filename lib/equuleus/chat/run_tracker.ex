@@ -80,9 +80,11 @@ defmodule Equuleus.Chat.RunTracker do
   @impl true
   def init(runs), do: {:ok, runs}
 
+  # Two runs on one conversation would interleave their persisted turns, so
+  # a new registration cancels whatever run was already in flight.
   @impl true
   def handle_call({:register, conversation_id, ref, task_pid}, _from, runs) do
-    runs = drop_run(runs, conversation_id)
+    {_cancelled, runs} = cancel_run(runs, conversation_id)
     monitor_ref = Process.monitor(task_pid)
     run = %__MODULE__{ref: ref, task_pid: task_pid, monitor_ref: monitor_ref}
     {:reply, :ok, Map.put(runs, conversation_id, run)}
@@ -93,14 +95,9 @@ defmodule Equuleus.Chat.RunTracker do
   end
 
   def handle_call({:cancel, conversation_id}, _from, runs) do
-    case Map.pop(runs, conversation_id) do
-      {nil, runs} ->
-        {:reply, :ok, runs}
-
-      {%__MODULE__{ref: ref, task_pid: pid, monitor_ref: monitor_ref}, runs} ->
-        Process.demonitor(monitor_ref, [:flush])
-        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
-        {:reply, {:ok, ref}, runs}
+    case cancel_run(runs, conversation_id) do
+      {nil, runs} -> {:reply, :ok, runs}
+      {ref, runs} -> {:reply, {:ok, ref}, runs}
     end
   end
 
@@ -175,14 +172,15 @@ defmodule Equuleus.Chat.RunTracker do
     {:noreply, runs}
   end
 
-  defp drop_run(runs, conversation_id) do
+  defp cancel_run(runs, conversation_id) do
     case Map.pop(runs, conversation_id) do
       {nil, runs} ->
-        runs
+        {nil, runs}
 
-      {%__MODULE__{monitor_ref: monitor_ref}, runs} ->
+      {%__MODULE__{ref: ref, task_pid: pid, monitor_ref: monitor_ref}, runs} ->
         Process.demonitor(monitor_ref, [:flush])
-        runs
+        _ = Task.Supervisor.terminate_child(Equuleus.TaskSupervisor, pid)
+        {ref, runs}
     end
   end
 

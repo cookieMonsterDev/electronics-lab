@@ -301,4 +301,50 @@ defmodule Equuleus.LLM.Backend.OpenAITest do
 
     assert {:error, {:http_error, 401, _body}} = OpenAI.test_connection()
   end
+
+  test "encode_messages/1 sends tool call arguments as a JSON string with the call id" do
+    history = [
+      %{
+        role: :assistant,
+        content: nil,
+        content_blocks: [
+          %{
+            "type" => "tool_use",
+            "id" => "call_1",
+            "name" => "get_financials",
+            "input" => %{"t" => "X"}
+          }
+        ]
+      },
+      %{
+        role: :tool,
+        content: nil,
+        content_blocks: [%{"type" => "tool_result", "tool_use_id" => "call_1", "content" => "{}"}]
+      }
+    ]
+
+    assert OpenAI.encode_messages(history) == [
+             %{
+               role: "assistant",
+               content: nil,
+               tool_calls: [
+                 %{
+                   id: "call_1",
+                   type: "function",
+                   function: %{name: "get_financials", arguments: ~s({"t":"X"})}
+                 }
+               ]
+             },
+             %{role: "tool", tool_call_id: "call_1", content: "{}"}
+           ]
+
+    tool = %{name: "t", description: "d", parameters: %{"type" => "object"}}
+
+    assert OpenAI.encode_tools([tool]) == [
+             %{
+               type: "function",
+               function: %{name: "t", description: "d", parameters: %{"type" => "object"}}
+             }
+           ]
+  end
 end

@@ -139,7 +139,11 @@ defmodule Equuleus.Chat.ToolsTest do
          company: company
        } do
     {:ok, amd} =
-      Companies.create_company(%{cik: "0000002488", name: "Advanced Micro Devices", ticker: "AMD"})
+      Companies.create_company(%{
+        cik: "0000002488",
+        name: "Advanced Micro Devices",
+        ticker: "AMD"
+      })
 
     Financials.sync_facts(company.id, %{
       "facts" => %{
@@ -202,7 +206,6 @@ defmodule Equuleus.Chat.ToolsTest do
     assert nope.ticker == "NOPE"
     assert nope.error =~ "NOPE"
   end
-
 
   test "execute/2 get_filing_section fetches a named section's full text", %{company: company} do
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
@@ -315,5 +318,88 @@ defmodule Equuleus.Chat.ToolsTest do
   test "execute/2 rejects an unknown tool name" do
     assert {:error, message} = Tools.execute("delete_everything", %{})
     assert message =~ "delete_everything"
+  end
+
+  test "execute/3 returns an error instead of raising on missing or mistyped arguments" do
+    for {name, input} <- [
+          {"get_company_profile", %{}},
+          {"get_financials", %{"ticker" => 42}},
+          {"get_financials", %{"ticker" => "NVDA", "tag" => ["Revenues"]}},
+          {"compare_companies", %{"tag" => "Revenues"}},
+          {"compare_companies", %{"tickers" => "NVDA", "tag" => "Revenues"}},
+          {"compare_companies", %{"tickers" => [], "tag" => "Revenues"}},
+          {"compare_companies", %{"tickers" => ["NVDA", 1], "tag" => "Revenues"}},
+          {"compare_companies", %{"tickers" => ["NVDA"]}},
+          {"search_knowledge_base", %{}},
+          {"get_filing_section", %{"ticker" => "NVDA", "form" => "10-K"}},
+          {"search_materials", %{"query" => nil}},
+          {"list_companies", "not a map"}
+        ] do
+      assert {:error, message} = Tools.execute(name, input), "#{name} #{inspect(input)}"
+      assert is_binary(message)
+    end
+  end
+
+  test "execute/3 list_recent_filings clamps limit to 1..50 and ignores non-integers" do
+    for limit <- [-5, 0, 1_000_000, "10", 2.5, nil] do
+      assert {:ok, %{filings: []}} = Tools.execute("list_recent_filings", %{"limit" => limit})
+    end
+  end
+
+  test "execute/3 compare_companies returns at most the latest 12 periods per company", %{
+    company: company
+  } do
+    facts =
+      for year <- 2010..2024 do
+        %{
+          "end" => "#{year}-12-31",
+          "val" => year,
+          "accn" => "acc-#{year}",
+          "fy" => year,
+          "fp" => "FY",
+          "form" => "10-K",
+          "filed" => "#{year + 1}-02-01"
+        }
+      end
+
+    Financials.sync_facts(company.id, %{
+      "facts" => %{"us-gaap" => %{"Revenues" => %{"units" => %{"USD" => facts}}}}
+    })
+
+    assert {:ok, %{comparison: [nvda]}} =
+             Tools.execute("compare_companies", %{"tickers" => ["NVDA"], "tag" => "Revenues"})
+
+    assert length(nvda.facts) == 12
+    assert hd(nvda.facts).fiscal_year == 2024
+    assert List.last(nvda.facts).fiscal_year == 2013
+  end
+
+  test "execute/3 numbers search sources after the context's citation_offset", %{
+    company: company
+  } do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, _} =
+      RAG.ingest_filing(
+        %{
+          id: 1,
+          company_id: company.id,
+          form: "10-K",
+          filing_date: ~D[2026-02-25],
+          report_date: ~D[2026-01-25],
+          primary_doc_url: "https://example.com/nvda.htm"
+        },
+        "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+      )
+
+    assert {:ok, %{sources: [source]}} =
+             Tools.execute("search_knowledge_base", %{"query" => "GPUs"}, %{
+               conversation_id: 1,
+               citation_offset: 4
+             })
+
+    assert source.source == 5
   end
 end

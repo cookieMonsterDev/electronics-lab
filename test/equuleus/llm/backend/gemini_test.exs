@@ -321,4 +321,97 @@ defmodule Equuleus.LLM.Backend.GeminiTest do
 
     assert {:error, {:http_error, 401, _body}} = Gemini.test_connection()
   end
+
+  test "chat/2 reports an unexpected response, not a refusal, for a 200 body without candidates" do
+    Req.Test.stub(Gemini, fn conn -> Req.Test.json(conn, %{"modelVersion" => "x"}) end)
+
+    assert {:error, {:unexpected_response, _body}} =
+             Gemini.chat([%{role: "user", parts: [%{text: "hi"}]}])
+  end
+
+  test "chat/2 counts thinking tokens as output" do
+    Req.Test.stub(Gemini, fn conn ->
+      Req.Test.json(conn, %{
+        "candidates" => [
+          %{"content" => %{"parts" => [%{"text" => "ok"}]}, "finishReason" => "STOP"}
+        ],
+        "usageMetadata" => %{
+          "promptTokenCount" => 5,
+          "candidatesTokenCount" => 3,
+          "thoughtsTokenCount" => 40
+        }
+      })
+    end)
+
+    assert {:ok, %{output_tokens: 43}} = Gemini.chat([%{role: "user", parts: [%{text: "hi"}]}])
+  end
+
+  test "stream_chat/4 maps a blocked prompt to :refusal" do
+    body = sse([%{promptFeedback: %{blockReason: "SAFETY"}}])
+    Req.Test.stub(Gemini, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             Gemini.stream_chat([%{role: "user", parts: [%{text: "hi"}]}], [], [], self())
+
+    assert_receive {:llm_stream_end, ^ref, %{stop_reason: :refusal}}
+  end
+
+  test "encode_messages/1 and encode_tools/1 produce Gemini's parts/functionDeclarations shapes" do
+    history = [
+      %{role: :user, content: "hi", content_blocks: []},
+      %{
+        role: :assistant,
+        content: nil,
+        content_blocks: [
+          %{"type" => "thinking", "thinking" => "x", "signature" => "s"},
+          %{"type" => "tool_use", "id" => nil, "name" => "list_companies", "input" => nil}
+        ]
+      },
+      %{
+        role: :tool,
+        content: nil,
+        content_blocks: [
+          %{"type" => "tool_result", "name" => "list_companies", "content" => ~s({"a":1})}
+        ]
+      }
+    ]
+
+    assert Gemini.encode_messages(history) == [
+             %{role: "user", parts: [%{text: "hi"}]},
+             %{role: "model", parts: [%{functionCall: %{name: "list_companies", args: %{}}}]},
+             %{
+               role: "user",
+               parts: [%{functionResponse: %{name: "list_companies", response: %{"a" => 1}}}]
+             }
+           ]
+
+    tools = [
+      %{name: "none", description: "d", parameters: %{"type" => "object", "properties" => %{}}},
+      %{
+        name: "some",
+        description: "d",
+        parameters: %{
+          "type" => "object",
+          "properties" => %{"q" => %{"type" => "string"}},
+          "required" => []
+        }
+      }
+    ]
+
+    assert Gemini.encode_tools(tools) == [
+             %{
+               functionDeclarations: [
+                 %{name: "none", description: "d"},
+                 %{
+                   name: "some",
+                   description: "d",
+                   parameters: %{
+                     "type" => "object",
+                     "properties" => %{"q" => %{"type" => "string"}}
+                   }
+                 }
+               ]
+             }
+           ]
+  end
 end

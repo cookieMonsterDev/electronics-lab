@@ -29,8 +29,13 @@ defmodule EquuleusWeb.LLMErrorMessage do
   def format({:decode_error, _reason}),
     do: "Couldn't parse the model's stream response. Please try again."
 
+  def format({:provider_error, body}),
+    do: extract_message(body) || "The provider reported an error mid-response. Please try again."
+
   def format({:error, reason}), do: format(reason)
-  def format({:exception, exception}) when is_exception(exception), do: Exception.message(exception)
+
+  def format({:exception, exception}) when is_exception(exception),
+    do: Exception.message(exception)
 
   def format(%{message: message}) when is_binary(message), do: message
   def format(%{"error" => _} = body), do: extract_message(body) || fallback()

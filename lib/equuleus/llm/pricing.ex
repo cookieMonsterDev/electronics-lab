@@ -5,6 +5,12 @@ defmodule Equuleus.LLM.Pricing do
   expose a pricing API — so this needs a manual update if rates change.
   Local (Ollama) models have no entry: running them costs your own
   hardware, not a per-token bill, so `cost/3` returns `nil` for them.
+
+  Backends fold prompt-cache reads/writes (Anthropic) into input tokens and
+  thinking tokens (Gemini) into output tokens, so all usage is counted.
+  Cache tokens are actually billed at different rates than plain input
+  (reads cheaper, writes dearer), so pricing them at the input rate makes
+  this an approximation rather than an exact bill.
   """
 
   # $ per 1M tokens, verified current as of 2026-07 (see each backend's

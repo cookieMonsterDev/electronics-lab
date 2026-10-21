@@ -12,6 +12,12 @@ defmodule Equuleus.LLMTest.FakeBackend do
   def stream_chat(_messages, _tools, _opts, _pid), do: {:error, :not_implemented}
 
   @impl true
+  def encode_messages(messages), do: messages
+
+  @impl true
+  def encode_tools(tools), do: tools
+
+  @impl true
   def config_spec, do: []
 
   @impl true
@@ -54,8 +60,9 @@ defmodule Equuleus.LLMTest do
     assert LLM.default_model("made-up") == nil
   end
 
-  test "chat/3 and stream_chat/5 return an error tuple for an unknown backend without hitting the network" do
-    assert {:error, :unknown_backend} = LLM.chat("made-up", [%{role: "user", content: "hi"}])
+  test "stream_chat/5 and encode_*/2 return an error tuple for an unknown backend without hitting the network" do
+    assert {:error, :unknown_backend} = LLM.encode_messages("made-up", [])
+    assert {:error, :unknown_backend} = LLM.encode_tools("made-up", [])
 
     assert {:error, :unknown_backend} =
              LLM.stream_chat("made-up", [%{role: "user", content: "hi"}], [], [], self())
@@ -97,18 +104,18 @@ defmodule Equuleus.LLMTest do
     end
   end
 
-  test "chat/3 and stream_chat/5 dispatch to the named backend" do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      assert conn.request_path == "/api/chat"
+  test "encode_messages/2 and encode_tools/2 delegate to the named backend" do
+    history = [%{role: :user, content: "hi", content_blocks: []}]
+    tool = %{name: "t", description: "d", parameters: %{"type" => "object"}}
 
-      Req.Test.json(conn, %{
-        "message" => %{"role" => "assistant", "content" => "hi"},
-        "done_reason" => "stop"
-      })
-    end)
+    assert LLM.encode_messages("gemini", history) ==
+             {:ok, [%{role: "user", parts: [%{text: "hi"}]}]}
 
-    assert {:ok, %{content: "hi"}} = LLM.chat("ollama", [%{role: "user", content: "hi"}])
+    assert {:ok, [%{name: "t", input_schema: %{"type" => "object"}}]} =
+             LLM.encode_tools("anthropic", [tool])
+  end
 
+  test "stream_chat/5 dispatches to the named backend" do
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
       Plug.Conn.send_resp(
         conn,

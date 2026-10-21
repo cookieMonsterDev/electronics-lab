@@ -52,7 +52,7 @@ defmodule Equuleus.Chat.AgentTest do
     assert user_message.role == :user
     assert assistant_message.id == message.id
 
-    assert Chat.get_conversation!(conversation.id).updated_at != nil
+    assert Chat.get_conversation(conversation.id).updated_at != nil
   end
 
   test "run/2 formats Gemini user messages as parts, not content" do
@@ -331,12 +331,12 @@ defmodule Equuleus.Chat.AgentTest do
             "input" => %{}
           }
         ],
-        # Large enough that keeping this unit alone would exceed the 100k budget
-        # once the recent turn is already kept.
         input_tokens: 60_000,
-        output_tokens: 40_000
+        output_tokens: 10
       })
 
+    # ~110k tokens at chars/4: keeping this unit would exceed the 100k
+    # budget once the recent turn is already kept.
     {:ok, _old_tool_result} =
       Chat.create_message(conversation.id, %{
         role: :tool,
@@ -345,7 +345,7 @@ defmodule Equuleus.Chat.AgentTest do
             "type" => "tool_result",
             "tool_use_id" => "call_old",
             "name" => "list_companies",
-            "content" => ~s({"companies":[]})
+            "content" => Jason.encode!(%{companies: String.duplicate("x", 440_000)})
           }
         ],
         input_tokens: 50_000,
@@ -577,5 +577,374 @@ defmodule Equuleus.Chat.AgentTest do
       assert_receive {:agent_done, ^ref}
       assert_receive {:captured_system_prompt, @hardcoded_fallback}
     end
+  end
+
+  defp ollama_tool_call_turn(name, arguments) do
+    ndjson([
+      %{
+        message: %{
+          role: "assistant",
+          content: "",
+          tool_calls: [%{function: %{name: name, arguments: arguments}}]
+        },
+        done: false
+      },
+      %{message: %{role: "assistant", content: ""}, done: true, done_reason: "stop"}
+    ])
+  end
+
+  defp ollama_final_turn(text) do
+    ndjson([%{message: %{role: "assistant", content: text}, done: true, done_reason: "stop"}])
+  end
+
+  # Serves `turns` in order on /api/chat (forwarding each request's
+  # messages to the test) and a fixed vector on /api/embed.
+  defp stub_ollama_turns(turns, embed_fun \\ &default_embed/1) do
+    test_pid = self()
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      case conn.request_path do
+        "/api/embed" ->
+          embed_fun.(conn)
+
+        "/api/chat" ->
+          {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+          send(test_pid, {:captured_messages, Jason.decode!(raw_body)["messages"]})
+          turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+          Plug.Conn.send_resp(conn, 200, Enum.at(turns, turn, List.last(turns)))
+      end
+    end)
+  end
+
+  defp default_embed(conn),
+    do: Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+
+  defp tool_result_payload(conversation_id) do
+    conversation_id
+    |> Chat.list_messages()
+    |> Enum.find(&(&1.role == :tool))
+    |> Map.fetch!(:content_blocks)
+    |> hd()
+    |> Map.fetch!("content")
+    |> Jason.decode!()
+  end
+
+  describe "tool failures" do
+    test "invalid tool input persists an error tool_result and the loop continues" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "revenue?"})
+
+      stub_ollama_turns([
+        ollama_tool_call_turn("get_financials", %{}),
+        ollama_final_turn("Which company?")
+      ])
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}, 1000
+
+      assert %{"error" => error} = tool_result_payload(conversation.id)
+      assert error =~ "ticker"
+    end
+
+    @tag :capture_log
+    test "a tool that raises still persists an error tool_result and the loop continues" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+      {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "risks?"})
+
+      stub_ollama_turns(
+        [
+          ollama_tool_call_turn("search_knowledge_base", %{query: "risks"}),
+          ollama_final_turn("Search is unavailable.")
+        ],
+        fn _conn -> raise "embedder exploded" end
+      )
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}, 1000
+
+      assert %{"error" => error} = tool_result_payload(conversation.id)
+      assert error =~ "embedder exploded"
+    end
+
+    test "a tool_use persisted without its tool_result gets a synthesized error result" do
+      {:ok, conversation} =
+        Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "list them"})
+
+      {:ok, _} =
+        Chat.create_message(conversation.id, %{
+          role: :assistant,
+          content_blocks: [
+            %{"type" => "tool_use", "id" => "toolu_1", "name" => "list_companies", "input" => %{}}
+          ]
+        })
+
+      {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "try again"})
+
+      test_pid = self()
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:captured_messages, Jason.decode!(raw_body)["messages"]})
+        Plug.Conn.send_resp(conn, 200, anthropic_end_turn())
+      end)
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_messages, messages}
+
+      assert [
+               %{"role" => "user", "content" => "list them"},
+               %{
+                 "role" => "assistant",
+                 "content" => [%{"type" => "tool_use", "id" => "toolu_1"}]
+               },
+               %{
+                 "role" => "user",
+                 "content" => [%{"type" => "tool_result", "tool_use_id" => "toolu_1"} = result]
+               },
+               %{"role" => "user", "content" => "try again"}
+             ] = messages
+
+      assert %{"error" => _} = Jason.decode!(result["content"])
+    end
+  end
+
+  describe "context budget" do
+    test "an earlier turn's input_tokens (the whole prompt at the time) don't trigger trimming" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+      for {role, content, input_tokens} <- [
+            {:user, "q1", nil},
+            {:assistant, "a1", 90_000},
+            {:user, "q2", nil},
+            {:assistant, "a2", 95_000},
+            {:user, "q3", nil}
+          ] do
+        {:ok, _} =
+          Chat.create_message(conversation.id, %{
+            role: role,
+            content: content,
+            input_tokens: input_tokens,
+            output_tokens: if(role == :assistant, do: 5)
+          })
+      end
+
+      stub_ollama_turns([ollama_final_turn("ok")])
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_messages, messages}
+
+      assert Enum.map(messages, & &1["content"]) == ["q1", "a1", "q2", "a2", "q3"]
+    end
+
+    test "trimming never leaves a non-user message first" do
+      {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+
+      # ~75k + ~30k tokens at chars/4: q1 can't fit once q2..q3 are kept,
+      # which would otherwise leave a1 as the first message sent.
+      for {role, content} <- [
+            {:user, String.duplicate("a", 300_000)},
+            {:assistant, "a1"},
+            {:user, String.duplicate("b", 120_000)},
+            {:assistant, "a2"},
+            {:user, "q3"}
+          ] do
+        {:ok, _} = Chat.create_message(conversation.id, %{role: role, content: content})
+      end
+
+      stub_ollama_turns([ollama_final_turn("ok")])
+
+      assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+      assert_receive {:agent_done, ^ref}
+      assert_receive {:captured_messages, [first | _] = messages}
+
+      assert first["role"] == "user"
+      assert first["content"] == String.duplicate("b", 120_000)
+      assert Enum.map(messages, & &1["role"]) == ["user", "assistant", "user"]
+    end
+  end
+
+  test "Anthropic thinking blocks are persisted and replayed first, signature intact" do
+    {:ok, conversation} =
+      Chat.create_conversation(%{backend: "anthropic", model: "claude-opus-4-8"})
+
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "companies?"})
+
+    tool_turn =
+      sse([
+        {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 10}}}},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 0,
+           content_block: %{type: "thinking", thinking: ""}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "thinking_delta", thinking: "I should list them."}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 0,
+           delta: %{type: "signature_delta", signature: "sig-abc"}
+         }},
+        {"content_block_start",
+         %{
+           type: "content_block_start",
+           index: 1,
+           content_block: %{type: "tool_use", id: "toolu_1", name: "list_companies"}
+         }},
+        {"content_block_delta",
+         %{
+           type: "content_block_delta",
+           index: 1,
+           delta: %{type: "input_json_delta", partial_json: "{}"}
+         }},
+        {"message_delta",
+         %{type: "message_delta", delta: %{stop_reason: "tool_use"}, usage: %{output_tokens: 9}}}
+      ])
+
+    test_pid = self()
+    counter = start_supervised!({Elixir.Agent, fn -> 0 end})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+      {:ok, raw_body, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:captured_messages, Jason.decode!(raw_body)["messages"]})
+      turn = Elixir.Agent.get_and_update(counter, &{&1, &1 + 1})
+      Plug.Conn.send_resp(conn, 200, if(turn == 0, do: tool_turn, else: anthropic_end_turn()))
+    end)
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_turn_result, ^ref, 0, tool_turn_message, [%{name: "list_companies"}]}
+    assert_receive {:agent_done, ^ref}
+
+    thinking = %{
+      "type" => "thinking",
+      "thinking" => "I should list them.",
+      "signature" => "sig-abc"
+    }
+
+    assert [^thinking, %{"type" => "tool_use", "id" => "toolu_1"}] =
+             tool_turn_message.content_blocks
+
+    assert_receive {:captured_messages, _first_request}
+    assert_receive {:captured_messages, second_request}
+
+    assert [
+             _user,
+             %{"role" => "assistant", "content" => [^thinking, %{"type" => "tool_use"}]},
+             %{"role" => "user", "content" => [%{"type" => "tool_result"}]}
+           ] = second_request
+  end
+
+  test "search sources are numbered after the conversation's existing citations" do
+    {:ok, company} =
+      Companies.create_company(%{cik: "1045810", name: "NVIDIA Corp", ticker: "NVDA"})
+
+    stub_ollama_turns([
+      ollama_tool_call_turn("search_knowledge_base", %{query: "GPUs"}),
+      ollama_final_turn("NVIDIA designs GPUs [source:3].")
+    ])
+
+    {:ok, _} =
+      Equuleus.RAG.ingest_filing(
+        %{
+          id: 1,
+          company_id: company.id,
+          form: "10-K",
+          filing_date: ~D[2026-02-25],
+          report_date: ~D[2026-01-25],
+          primary_doc_url: "https://example.com/nvda.htm"
+        },
+        "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
+      )
+
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "first"})
+
+    {:ok, _} =
+      Chat.create_message(conversation.id, %{
+        role: :assistant,
+        content_blocks: [
+          %{"type" => "tool_use", "id" => nil, "name" => "search_materials", "input" => %{}}
+        ]
+      })
+
+    {:ok, _} =
+      Chat.create_message(conversation.id, %{
+        role: :tool,
+        content_blocks: [
+          %{
+            "type" => "tool_result",
+            "tool_use_id" => nil,
+            "name" => "search_materials",
+            "content" =>
+              Jason.encode!(%{
+                sources: [%{source: 1, title: "Book"}, %{source: 2, title: "Article"}]
+              })
+          }
+        ]
+      })
+
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :assistant, content: "answer"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "GPUs?"})
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_done, ^ref}, 1000
+
+    citations = Chat.collect_citations(Chat.list_messages(conversation.id))
+    assert Enum.sort(Map.keys(citations)) == [1, 2, 3]
+    assert citations[1].title == "Book"
+  end
+
+  test "an empty assistant turn (e.g. a failed stream) is left out of the rebuilt history" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "q1"})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :assistant, content: nil})
+    {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "q2"})
+
+    stub_ollama_turns([ollama_final_turn("ok")])
+
+    assert {:ok, ref, _task_pid} = Agent.run(conversation, self())
+    assert_receive {:agent_done, ^ref}
+    assert_receive {:captured_messages, messages}
+
+    assert Enum.map(messages, &{&1["role"], &1["content"]}) == [{"user", "q1"}, {"user", "q2"}]
+  end
+
+  test "starting a second run for a conversation cancels the first" do
+    {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
+    {:ok, _user} = Chat.create_message(conversation.id, %{role: :user, content: "hi"})
+
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Process.sleep(:infinity)
+      conn
+    end)
+
+    assert {:ok, _ref, first_pid} = Agent.run(conversation, self())
+    first_monitor = Process.monitor(first_pid)
+
+    assert {:ok, second_ref, second_pid} = Agent.run(conversation, self())
+
+    assert_receive {:DOWN, ^first_monitor, :process, ^first_pid, _reason}, 1000
+    assert Process.alive?(second_pid)
+    assert %{ref: ^second_ref} = Chat.active_agent_run(conversation.id)
+  end
+
+  defp anthropic_end_turn do
+    sse([
+      {"message_start", %{type: "message_start", message: %{usage: %{input_tokens: 1}}}},
+      {"content_block_start",
+       %{type: "content_block_start", index: 0, content_block: %{type: "text", text: "Done."}}},
+      {"message_delta",
+       %{type: "message_delta", delta: %{stop_reason: "end_turn"}, usage: %{output_tokens: 1}}}
+    ])
   end
 end

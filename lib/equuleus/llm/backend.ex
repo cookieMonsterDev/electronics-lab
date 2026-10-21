@@ -3,20 +3,52 @@ defmodule Equuleus.LLM.Backend do
   Behaviour implemented by pluggable model backends (`Equuleus.LLM.Backend.Ollama`,
   `Equuleus.LLM.Backend.Anthropic`, ...).
 
-  Every backend normalizes its provider's response into the same shape so the
-  chat agent (`Equuleus.Chat.Agent`) can treat backends interchangeably.
+  Every backend owns its provider's wire format in both directions: it
+  encodes backend-neutral conversation history (`t:history_message/0`) and
+  tool definitions (`t:tool_def/0`) into request payloads, and normalizes
+  the provider's response into `t:chat_response/0`, so the chat agent
+  (`Equuleus.Chat.Agent`) can treat backends interchangeably.
   """
 
-  @type message :: %{role: String.t(), content: String.t()}
+  @typedoc """
+  A provider-shaped message as sent on the wire — the output of
+  `c:encode_messages/1` (e.g. `%{role: "user", content: "hi"}` for
+  Anthropic/OpenAI/Ollama, `%{role: "user", parts: [...]}` for Gemini).
+  """
+  @type message :: map()
+
+  @typedoc """
+  One persisted conversation turn (an `Equuleus.Chat.Message` or a map of
+  the same shape). `content_blocks` holds string-keyed maps: `"tool_use"`
+  blocks on assistant turns (plus Anthropic `"thinking"` /
+  `"redacted_thinking"` blocks, which other backends ignore) and a single
+  `"tool_result"` block on `:tool` turns.
+  """
+  @type history_message :: %{
+          required(:role) => :user | :assistant | :tool,
+          required(:content) => String.t() | nil,
+          required(:content_blocks) => [map()],
+          optional(atom()) => term()
+        }
+
+  @typedoc "A backend-neutral tool definition (see `Equuleus.Chat.Tools.definitions/0`)."
+  @type tool_def :: %{name: String.t(), description: String.t(), parameters: map()}
 
   @type tool_call :: %{id: String.t() | nil, name: String.t(), input: map()}
 
+  @typedoc """
+  A normalized completion. `:thinking_blocks` (Anthropic only) carries
+  `"thinking"`/`"redacted_thinking"` blocks, signature included, that must
+  be persisted and replayed unmodified on later turns of a tool-use loop.
+  """
   @type chat_response :: %{
-          content: String.t() | nil,
-          tool_calls: [tool_call()],
-          stop_reason: :end_turn | :tool_use | :max_tokens | :pause_turn | :refusal | :error,
-          input_tokens: non_neg_integer() | nil,
-          output_tokens: non_neg_integer() | nil
+          required(:content) => String.t() | nil,
+          required(:tool_calls) => [tool_call()],
+          required(:stop_reason) =>
+            :end_turn | :tool_use | :max_tokens | :pause_turn | :refusal | :error,
+          required(:input_tokens) => non_neg_integer() | nil,
+          required(:output_tokens) => non_neg_integer() | nil,
+          optional(:thinking_blocks) => [map()]
         }
 
   @typedoc """
@@ -66,6 +98,12 @@ defmodule Equuleus.LLM.Backend do
               opts :: keyword(),
               pid :: pid()
             ) :: {:ok, reference(), pid()} | {:error, term()}
+
+  @doc "Encode persisted conversation history into this provider's wire messages."
+  @callback encode_messages([history_message()]) :: [message()]
+
+  @doc "Encode backend-neutral tool definitions into this provider's wire format."
+  @callback encode_tools([tool_def()]) :: [map()]
 
   @doc "Embed a batch of texts, returning one vector per input in the same order."
   @callback embed(texts :: [String.t()], opts :: keyword()) ::

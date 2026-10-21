@@ -1,8 +1,8 @@
 defmodule Equuleus.Chat do
   @moduledoc """
   Conversations and messages for the chat UI. Message history round-trips
-  through `Equuleus.Chat.Agent`, which converts these DB rows to/from each
-  LLM backend's wire format.
+  through `Equuleus.Chat.Agent`, which has each LLM backend encode these DB
+  rows into its wire format.
   """
 
   import Ecto.Query, warn: false
@@ -13,6 +13,7 @@ defmodule Equuleus.Chat do
   alias Equuleus.Chat.PromptPreset
   alias Equuleus.Chat.RunTracker
   alias Equuleus.LLM
+  alias Equuleus.RAG
   alias Equuleus.Repo
   alias Equuleus.Settings
 
@@ -30,14 +31,11 @@ defmodule Equuleus.Chat do
     Conversation |> order_by([c], desc: c.updated_at, desc: c.id) |> Repo.all()
   end
 
-  def get_conversation!(id), do: Repo.get!(Conversation, id)
-
   @doc """
-  Fetches a conversation by id, or `nil` if it doesn't exist — for call
-  sites driven by a client-supplied id (e.g. a LiveView event's `"id"`
+  Fetches a conversation by id, or `nil` if it doesn't exist — call sites
+  are driven by a client-supplied id (e.g. a LiveView event's `"id"`
   param, or a URL path segment) where a stale/deleted id (common with two
-  tabs open) should be handled gracefully rather than crash the process
-  like `get_conversation!/1`.
+  tabs open) must be handled gracefully rather than crash the process.
   """
   @spec get_conversation(String.t() | integer()) :: Conversation.t() | nil
   def get_conversation(id), do: Repo.get(Conversation, id)
@@ -97,9 +95,20 @@ defmodule Equuleus.Chat do
     conversation |> Conversation.changeset(attrs) |> Repo.update()
   end
 
+  @doc """
+  Cancels any in-flight agent run, deletes the conversation's chat-upload
+  RAG documents (`documents.source_id` is not a real foreign key, so the
+  message cascade doesn't reach them), then deletes the conversation.
+  """
   def delete_conversation(%Conversation{} = conversation) do
-    # Generation is independent of ChatLive — stop it when the thread goes away.
     _ = RunTracker.cancel(conversation.id)
+
+    Message
+    |> where([m], m.conversation_id == ^conversation.id and m.role == :user)
+    |> select([m], m.id)
+    |> Repo.all()
+    |> Enum.each(&RAG.delete_source_document(:chat_upload, &1))
+
     Repo.delete(conversation)
   end
 
@@ -189,26 +198,16 @@ defmodule Equuleus.Chat do
     |> Repo.insert()
   end
 
-  @doc "Lists a message's attachments."
-  def list_attachments(message_id) do
-    MessageAttachment
-    |> where([a], a.message_id == ^message_id)
-    |> Repo.all()
-  end
-
   @doc "Lists prompt presets, alphabetically by name."
   def list_prompt_presets do
     PromptPreset |> order_by([p], asc: p.name) |> Repo.all()
   end
 
-  def get_prompt_preset!(id), do: Repo.get!(PromptPreset, id)
-
   @doc """
-  Fetches a prompt preset by id, or `nil` if it doesn't exist — for call
-  sites driven by a client-supplied id (e.g. a LiveView event's `"id"`
-  param) where a stale/deleted id (common with two tabs open) should be
-  handled gracefully rather than crash the process like
-  `get_prompt_preset!/1`.
+  Fetches a prompt preset by id, or `nil` if it doesn't exist — call sites
+  are driven by a client-supplied id (e.g. a LiveView event's `"id"`
+  param) where a stale/deleted id (common with two tabs open) must be
+  handled gracefully rather than crash the process.
   """
   @spec get_prompt_preset(String.t() | integer()) :: PromptPreset.t() | nil
   def get_prompt_preset(id), do: Repo.get(PromptPreset, id)

@@ -571,7 +571,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       })
       |> render_submit()
 
-      updated = Chat.get_prompt_preset!(preset.id)
+      updated = Chat.get_prompt_preset(preset.id)
       assert updated.name == "Draft (renamed)"
       assert updated.content == "Updated content"
     end
@@ -600,7 +600,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       |> render_click()
 
       refute has_element?(view, "#prompt-preset-#{preset.id}")
-      assert_raise Ecto.NoResultsError, fn -> Chat.get_prompt_preset!(preset.id) end
+      assert Chat.get_prompt_preset(preset.id) == nil
     end
 
     test "acting on a preset already deleted from another tab shows a flash instead of crashing",

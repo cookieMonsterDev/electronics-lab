@@ -16,7 +16,10 @@ defmodule Equuleus.Config do
   `"Equuleus.LLM.Backend.Anthropic.api_key"`). Both `Settings.get/2` and
   `get_secret/2` are checked under that key — each schema treats the
   other's stored value as missing — so an empty settings table falls
-  through to `Application` config.
+  through to `Application` config. Keys a module's `config_spec/0`
+  declares as `:secret` are looked up with `get_secret/2` first: a plain
+  read of an encrypted row fails to decode and, being uncached, would
+  otherwise repeat that failed query on every lookup.
   """
 
   # Sentinel passed as `Equuleus.Settings.get/2`'s default so a settings row
@@ -117,20 +120,25 @@ defmodule Equuleus.Config do
   defp resolve(module, key, default) do
     settings_key = settings_key(module, key)
 
-    case Equuleus.Settings.get(settings_key, @unset) do
-      @unset ->
-        case Equuleus.Settings.get_secret(settings_key, @unset) do
-          @unset ->
-            :equuleus
-            |> Application.get_env(module, [])
-            |> Keyword.get(key, default)
+    readers =
+      if secret_key?(module, key),
+        do: [&Equuleus.Settings.get_secret/2, &Equuleus.Settings.get/2],
+        else: [&Equuleus.Settings.get/2, &Equuleus.Settings.get_secret/2]
 
-          value ->
-            value
-        end
-
-      value ->
-        value
+    Enum.find_value(readers, fn read ->
+      case read.(settings_key, @unset) do
+        @unset -> nil
+        value -> {:found, value}
+      end
+    end)
+    |> case do
+      {:found, value} -> value
+      nil -> :equuleus |> Application.get_env(module, []) |> Keyword.get(key, default)
     end
+  end
+
+  defp secret_key?(module, key) do
+    Code.ensure_loaded?(module) and function_exported?(module, :config_spec, 0) and
+      Enum.any?(module.config_spec(), &(&1.key == key and &1.type == :secret))
   end
 end

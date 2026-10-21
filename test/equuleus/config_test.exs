@@ -79,4 +79,43 @@ defmodule Equuleus.ConfigTest do
       assert Config.welcome_path() == "/welcome"
     end
   end
+
+  describe "keys a config_spec/0 declares as :secret" do
+    defmodule SecretSpecModule do
+      def config_spec do
+        [
+          %{key: :api_key, type: :secret, label: "API Key", required: true},
+          %{key: :base_url, type: :string, label: "Base URL", required: false}
+        ]
+      end
+    end
+
+    test "get/3 serves a cached secret without re-querying it as an undecodable plain setting" do
+      Settings.put_secret(Config.settings_key(SecretSpecModule, :api_key), "sk-secret")
+
+      test_pid = self()
+      handler_id = "config-test-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler_id,
+        [:equuleus, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          if metadata.source == "settings", do: send(test_pid, :settings_query)
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      assert Config.get(SecretSpecModule, :api_key) == "sk-secret"
+      assert Config.get(SecretSpecModule, :api_key) == "sk-secret"
+      refute_received :settings_query
+    end
+
+    test "get/3 still reads plain overrides for keys not declared as :secret" do
+      Settings.put(Config.settings_key(SecretSpecModule, :base_url), "http://example.test")
+
+      assert Config.get(SecretSpecModule, :base_url) == "http://example.test"
+    end
+  end
 end

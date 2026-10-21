@@ -46,6 +46,40 @@ defmodule Equuleus.LLM.Backend.OpenAI do
   end
 
   @impl true
+  def encode_messages(messages), do: Enum.map(messages, &encode_message/1)
+
+  defp encode_message(%{role: :user} = message),
+    do: %{role: "user", content: message.content || ""}
+
+  defp encode_message(%{role: :assistant} = message) do
+    base = %{role: "assistant", content: message.content}
+
+    case Shared.tool_use_blocks(message) do
+      [] -> base
+      blocks -> Map.put(base, :tool_calls, Enum.map(blocks, &encode_tool_call/1))
+    end
+  end
+
+  defp encode_message(%{role: :tool} = message) do
+    block = Shared.tool_result_block(message)
+    %{role: "tool", tool_call_id: block["tool_use_id"], content: block["content"]}
+  end
+
+  # OpenAI wants tool call arguments as a JSON *string* (unlike Ollama's and
+  # Gemini's native objects), and the call's `id` echoed back so the
+  # result's `tool_call_id` can reference it.
+  defp encode_tool_call(block) do
+    %{
+      id: block["id"],
+      type: "function",
+      function: %{name: block["name"], arguments: Jason.encode!(block["input"] || %{})}
+    }
+  end
+
+  @impl true
+  def encode_tools(tools), do: Shared.function_tools(tools)
+
+  @impl true
   def embed(texts, opts \\ []) do
     with {:ok, api_key} <- Shared.require_api_key(__MODULE__, opts),
          {:ok, embed_model} <- Shared.embed_model(__MODULE__, opts),

@@ -103,7 +103,29 @@ defmodule Equuleus.ChatTest do
     assert Chat.list_messages(conversation.id) == []
   end
 
-  test "create_attachment/4 and list_attachments/1 link a document to a message" do
+  test "delete_conversation/1 deletes its chat-upload documents but not other conversations'" do
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
+      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
+    end)
+
+    {:ok, doomed} = Chat.create_conversation()
+    {:ok, kept} = Chat.create_conversation()
+    {:ok, doomed_message} = Chat.create_message(doomed.id, %{role: :user, content: "a"})
+    {:ok, kept_message} = Chat.create_message(kept.id, %{role: :user, content: "b"})
+
+    {:ok, {doomed_doc, :inserted}} =
+      Equuleus.RAG.ingest_chat_upload(doomed_message, "a.txt", "Doomed upload.")
+
+    {:ok, {kept_doc, :inserted}} =
+      Equuleus.RAG.ingest_chat_upload(kept_message, "b.txt", "Kept upload.")
+
+    assert {:ok, _} = Chat.delete_conversation(doomed)
+
+    refute Repo.get(Equuleus.RAG.Document, doomed_doc.id)
+    assert Repo.get(Equuleus.RAG.Document, kept_doc.id)
+  end
+
+  test "create_attachment/4 links a document to a message" do
     {:ok, conversation} = Chat.create_conversation()
     {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "see attached"})
 
@@ -119,9 +141,8 @@ defmodule Equuleus.ChatTest do
 
     assert attachment.filename == "notes.txt"
     assert attachment.mime_type == "text/plain"
-
-    assert [found] = Chat.list_attachments(message.id)
-    assert found.document_id == document.id
+    assert attachment.message_id == message.id
+    assert attachment.document_id == document.id
   end
 
   describe "prompt presets" do
@@ -134,7 +155,7 @@ defmodule Equuleus.ChatTest do
       assert preset.content =~ "financial research assistant"
     end
 
-    test "create_prompt_preset/1, get_prompt_preset!/1, update_prompt_preset/2, and delete_prompt_preset/1 round-trip" do
+    test "create_prompt_preset/1, get_prompt_preset/1, update_prompt_preset/2, and delete_prompt_preset/1 round-trip" do
       assert {:ok, preset} =
                Chat.create_prompt_preset(%{
                  name: "Casual",
@@ -142,13 +163,13 @@ defmodule Equuleus.ChatTest do
                  content: "You are a laid-back assistant."
                })
 
-      assert Chat.get_prompt_preset!(preset.id).name == "Casual"
+      assert Chat.get_prompt_preset(preset.id).name == "Casual"
 
       assert {:ok, updated} = Chat.update_prompt_preset(preset, %{name: "Casual v2"})
       assert updated.name == "Casual v2"
 
       assert {:ok, _} = Chat.delete_prompt_preset(updated)
-      assert_raise Ecto.NoResultsError, fn -> Chat.get_prompt_preset!(preset.id) end
+      assert Chat.get_prompt_preset(preset.id) == nil
     end
 
     test "create_prompt_preset/1 requires a name and content" do
