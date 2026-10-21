@@ -158,7 +158,7 @@ defmodule EquuleusWeb.CompaniesLive do
       company ->
         case Companies.archive_company(company) do
           {:ok, archived} ->
-            {:noreply, stream_insert(socket, :companies, archived)}
+            {:noreply, refresh_row(socket, archived)}
 
           {:error, changeset} ->
             {:noreply,
@@ -175,7 +175,7 @@ defmodule EquuleusWeb.CompaniesLive do
       company ->
         case Companies.unarchive_company(company) do
           {:ok, active} ->
-            {:noreply, stream_insert(socket, :companies, active)}
+            {:noreply, refresh_row(socket, active)}
 
           {:error, changeset} ->
             {:noreply,
@@ -220,6 +220,23 @@ defmodule EquuleusWeb.CompaniesLive do
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  # A status change can move a row out of the active filter (e.g. archiving
+  # while viewing "Active"), so drop it from the stream instead of updating it.
+  defp refresh_row(socket, company) do
+    if visible_in_current_filter?(company, socket.assigns) do
+      stream_insert(socket, :companies, company)
+    else
+      Companies.unsubscribe_from_sync(company.id)
+
+      socket
+      |> assign(
+        companies_count: socket.assigns.companies_count - 1,
+        subscribed_company_ids: MapSet.delete(socket.assigns.subscribed_company_ids, company.id)
+      )
+      |> stream_delete(:companies, company)
+    end
+  end
 
   defp visible_in_current_filter?(company, assigns) do
     status_ok? =
@@ -341,104 +358,111 @@ defmodule EquuleusWeb.CompaniesLive do
         No companies yet. Add one to start building the knowledge base.
       </.empty_state>
 
-      <table :if={@companies_count > 0} class="table table-sm table-zebra">
-        <thead>
-          <tr>
-            <.sortable_th
-              :for={
-                {field, label} <- [
-                  {:ticker, "Ticker"},
-                  {:name, "Name"},
-                  {:exchange, "Exchange"},
-                  {:status, "Status"},
-                  {:last_synced_at, "Last synced"}
-                ]
-              }
-              field={field}
-              label={label}
-              sort_by={@sort_by}
-              sort_dir={@sort_dir}
-            />
-            <th><span class="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody id="companies" phx-update="stream">
-          <tr :for={{dom_id, company} <- @streams.companies} id={dom_id}>
-            <td class="font-mono">
-              <.link navigate={~p"/companies/#{company.id}"} class="link">{company.ticker}</.link>
-            </td>
-            <td>
-              <.link navigate={~p"/companies/#{company.id}"} class="link link-hover">{company.name}</.link>
-            </td>
-            <td>{company.exchange}</td>
-            <td>
-              <.status_badge tone={company_status_tone(company.status)}>
-                {company.status}
-              </.status_badge>
-              <.status_badge
-                id={"company-#{company.id}-sync"}
-                tone={company_sync_tone(company.sync_state)}
-              >
-                {company_sync_label(company.sync_state)}
-              </.status_badge>
-            </td>
-            <td>
-              {company.last_synced_at && Calendar.strftime(company.last_synced_at, "%Y-%m-%d %H:%M")}
-            </td>
-            <td class="whitespace-nowrap">
-              <button
-                :if={company.status == "active"}
-                class="btn btn-ghost btn-sm"
-                phx-click="archive"
-                phx-value-id={company.id}
-              >
-                Archive
-              </button>
-              <button
-                :if={company.status == "archived"}
-                class="btn btn-ghost btn-sm"
-                phx-click="unarchive"
-                phx-value-id={company.id}
-              >
-                Unarchive
-              </button>
-              <button
-                class="btn btn-ghost btn-sm text-error"
-                phx-click="delete"
-                phx-value-id={company.id}
-                data-confirm={"Permanently delete #{company.name}? This removes all its ingested data."}
-              >
-                Delete
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div :if={@companies_count > 0} class="overflow-x-auto">
+        <table class="table table-sm table-zebra">
+          <thead>
+            <tr>
+              <.sortable_th
+                :for={
+                  {field, label} <- [
+                    {:ticker, "Ticker"},
+                    {:name, "Name"},
+                    {:exchange, "Exchange"},
+                    {:status, "Status"},
+                    {:last_synced_at, "Last synced"}
+                  ]
+                }
+                field={field}
+                label={label}
+                sort_by={@sort_by}
+                sort_dir={@sort_dir}
+              />
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="companies" phx-update="stream">
+            <tr :for={{dom_id, company} <- @streams.companies} id={dom_id}>
+              <td class="font-mono">
+                <.link navigate={~p"/companies/#{company.id}"} class="link">{company.ticker}</.link>
+              </td>
+              <td>
+                <.link navigate={~p"/companies/#{company.id}"} class="link link-hover">{company.name}</.link>
+              </td>
+              <td>{company.exchange}</td>
+              <td>
+                <.status_badge tone={company_status_tone(company.status)}>
+                  {company.status}
+                </.status_badge>
+                <.status_badge
+                  id={"company-#{company.id}-sync"}
+                  tone={company_sync_tone(company.sync_state)}
+                >
+                  {company_sync_label(company.sync_state)}
+                </.status_badge>
+              </td>
+              <td>
+                {format_timestamp(company.last_synced_at)}
+              </td>
+              <td class="whitespace-nowrap">
+                <button
+                  :if={company.status == "active"}
+                  class="btn btn-ghost btn-sm"
+                  phx-click="archive"
+                  phx-value-id={company.id}
+                >
+                  Archive
+                </button>
+                <button
+                  :if={company.status == "archived"}
+                  class="btn btn-ghost btn-sm"
+                  phx-click="unarchive"
+                  phx-value-id={company.id}
+                >
+                  Unarchive
+                </button>
+                <button
+                  class="btn btn-ghost btn-sm text-error"
+                  phx-click="delete"
+                  phx-value-id={company.id}
+                  data-confirm={"Permanently delete #{company.name}? This removes all its ingested data."}
+                >
+                  Delete
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-      <dialog id="add-company-modal" class="modal" open={@show_add_modal}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Add company</h3>
-          <p class="text-sm text-base-content/70 mt-1">
-            Search the ticker directory by ticker or company name.
-          </p>
+      <.modal
+        id="add-company-modal"
+        open={@show_add_modal}
+        on_cancel={JS.push("close_add_modal")}
+        initial_focus="#add-company-search"
+      >
+        <:title>Add company</:title>
+        <p class="mt-1 text-sm text-base-content/70">
+          Search the ticker directory by ticker or company name.
+        </p>
 
-          <input
-            id="add-company-search"
-            type="text"
-            value={@ticker_query}
-            placeholder="e.g. NVDA or NVIDIA"
-            class="input input-bordered w-full mt-4"
-            phx-keyup="ticker_search"
-            phx-debounce="200"
-            name="value"
-            autocomplete="off"
-          />
+        <label for="add-company-search" class="sr-only">Ticker or company name</label>
+        <input
+          id="add-company-search"
+          type="text"
+          value={@ticker_query}
+          placeholder="e.g. NVDA or NVIDIA"
+          class="input input-bordered mt-4 w-full"
+          phx-keyup="ticker_search"
+          phx-debounce="200"
+          name="value"
+          autocomplete="off"
+        />
 
-          <ul id="ticker-results" class="mt-3 max-h-64 overflow-y-auto">
-            <li
-              :for={result <- @ticker_results}
-              id={"ticker-result-#{result.cik}"}
-              class="flex items-center justify-between gap-3 rounded-box p-2 hover:bg-base-200 cursor-pointer"
+        <ul id="ticker-results" class="mt-3 max-h-64 overflow-y-auto">
+          <li :for={result <- @ticker_results} id={"ticker-result-#{result.cik}"}>
+            <button
+              type="button"
+              class="flex w-full cursor-pointer items-center justify-between gap-3 rounded-box p-2 text-left hover:bg-base-200 focus-visible:bg-base-200 focus-visible:outline-none"
               phx-click="select_ticker"
               phx-value-cik={result.cik}
               phx-value-ticker={result.ticker}
@@ -446,21 +470,28 @@ defmodule EquuleusWeb.CompaniesLive do
             >
               <span class="font-mono text-sm">{result.ticker}</span>
               <span class="flex-1 truncate text-sm">{result.name}</span>
-            </li>
-          </ul>
-
-          <div class="modal-action">
-            <button id="close-add-company-modal" class="btn btn-sm" phx-click="close_add_modal">
-              Close
             </button>
-          </div>
-        </div>
-        <button
-          class="modal-backdrop"
-          phx-click="close_add_modal"
-          aria-label="Close"
-        ></button>
-      </dialog>
+          </li>
+        </ul>
+        <.empty_state
+          :if={@ticker_results == [] and String.trim(@ticker_query) != ""}
+          id="ticker-results-empty"
+          class="mt-3 py-6"
+        >
+          No matching tickers.
+        </.empty_state>
+
+        <:actions>
+          <button
+            id="close-add-company-modal"
+            type="button"
+            class="btn btn-sm"
+            phx-click="close_add_modal"
+          >
+            Cancel
+          </button>
+        </:actions>
+      </.modal>
     </Layouts.app>
     """
   end

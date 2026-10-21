@@ -1,7 +1,7 @@
 defmodule EquuleusWeb.LiveHelpers do
   @moduledoc """
   Small helpers shared by list/settings LiveViews (sort URL params,
-  changeset flash copy, presence checks).
+  changeset flash copy, presence checks, timestamps).
   """
 
   @doc "Trims a blank-ish string to `nil`; otherwise returns the trimmed value."
@@ -42,4 +42,9 @@ defmodule EquuleusWeb.LiveHelpers do
   def parse_sort_dir("asc", _default), do: :asc
   def parse_sort_dir("desc", _default), do: :desc
   def parse_sort_dir(_other, default) when default in [:asc, :desc], do: default
+
+  @doc "Formats a stored (UTC) timestamp for display, e.g. `2024-05-01 14:30 UTC`."
+  @spec format_timestamp(DateTime.t() | NaiveDateTime.t() | nil) :: String.t() | nil
+  def format_timestamp(nil), do: nil
+  def format_timestamp(timestamp), do: Calendar.strftime(timestamp, "%Y-%m-%d %H:%M UTC")
 end

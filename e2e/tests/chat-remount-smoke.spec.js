@@ -13,7 +13,7 @@ const { test, expect } = require("@playwright/test");
 test.describe("Chat remount mid-generation", () => {
   test("keeps the in-flight reply across Companies nav hop", async ({ page }) => {
     await page.goto("/settings");
-    await expect(page.locator("#sidebar-settings")).toBeVisible();
+    await expect(page.locator("#pages-menu")).toBeVisible();
     await page.locator("#active-chat-backend-ollama").check();
     await expect(page.locator("#active-chat-backend-ollama")).toBeChecked();
 
@@ -66,7 +66,7 @@ test.describe("Chat remount mid-generation", () => {
     });
     await expect(page.locator("[data-role='error']")).toHaveCount(0);
     await expect(
-      page.locator("form[phx-submit='send_message'] textarea[name='text']:not([disabled])")
+      page.locator("form[phx-submit='send_message'] button[aria-label='Send message']")
     ).toBeVisible({ timeout: 120_000 });
   });
 });

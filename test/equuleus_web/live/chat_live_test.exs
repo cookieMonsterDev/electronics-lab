@@ -160,17 +160,36 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert_patch(view, ~p"/conversations/#{conversation.id}")
     assert render(view) =~ "revenue"
 
-    # The composer re-enabling is the LiveView's own signal that the turn
+    # The Stop button going away is the LiveView's own signal that the turn
     # (including persistence) is fully done — waiting on that instead of
     # polling the DB directly avoids a race with the agent's Task, which
     # sends its messages only after committing the assistant's message.
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     [_user, assistant] = Chat.list_messages(conversation.id)
     assert assistant.role == :assistant
     assert assistant.content == "Hello there!"
 
     assert render(view) =~ "Hello there!"
+  end
+
+  test "the composer keeps a stable id and is reset by the client only after an accepted send",
+       %{conn: conn} do
+    stub_anthropic_reply("Hello there!")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "form#composer textarea#composer-input")
+
+    view
+    |> element("form[phx-submit='send_message']")
+    |> render_submit(%{"text" => "first"})
+
+    assert_push_event(view, "composer:reset", %{})
+    assert_push_event(view, "chat:scroll-bottom", %{})
+    assert has_element?(view, "form#composer textarea#composer-input:not([disabled])")
+
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
+    assert has_element?(view, "form#composer textarea#composer-input")
   end
 
   defp stub_anthropic_reply_with_usage(text, input_tokens, output_tokens) do
@@ -209,7 +228,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("form[phx-submit='send_message']")
     |> render_submit(%{"text" => "hi"})
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     assert has_element?(view, "#token-usage", "100 in")
     assert has_element?(view, "#token-usage", "20 out")
@@ -321,7 +340,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("form[phx-submit='send_message']")
     |> render_submit(%{"text" => "What does NVDA say about GPUs?"})
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     assert has_element?(view, "a[href='https://example.com/nvda.htm']", "1")
     refute render(view) =~ "[source:1]"
@@ -417,6 +436,31 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert Chat.list_conversations() == []
   end
 
+  test "deleting a conversation from the sidebar asks for confirmation naming it", %{conn: conn} do
+    {:ok, conversation} = Chat.create_conversation(%{title: "Quarterly notes"})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             "button[phx-value-id='#{conversation.id}'][data-confirm*='Quarterly notes']"
+           )
+  end
+
+  test "the sidebar shows an empty state when there are no conversations or no matches", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#conversations-empty", "No conversations yet.")
+
+    {:ok, _conversation} = Chat.create_conversation(%{title: "Quarterly notes"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#conversations-empty")
+
+    view |> element("#conversation-search") |> render_change(%{"q" => "zzz"})
+    assert has_element?(view, "#conversations-empty", "No conversations match your search.")
+  end
+
   test "returning via Chat menu restores the open conversation", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{title: "Remembered chat"})
     {:ok, _} = Chat.create_message(conversation.id, %{role: :user, content: "Hello there"})
@@ -489,7 +533,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> render_submit(%{"text" => "check this file"})
 
     [conversation] = Chat.list_conversations()
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     [user_message, _assistant] = Chat.list_messages(conversation.id)
     assert user_message.content =~ "[Attached: notes.txt]"
@@ -535,7 +579,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     [conversation] = Chat.list_conversations()
     assert conversation.title =~ "report.txt"
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     [user_message, _assistant] = Chat.list_messages(conversation.id)
     assert user_message.content == "[Attached: report.txt]"
@@ -574,7 +618,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     assert Repo.all_by(Equuleus.Chat.MessageAttachment, message_id: user_message.id) == []
   end
 
-  test "shows a flash error when the backend fails", %{conn: conn} do
+  test "shows an inline error bubble when the backend fails", %{conn: conn} do
     {:ok, conversation} = Chat.create_conversation(%{backend: "ollama", model: "qwen3"})
 
     Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
@@ -587,10 +631,11 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("form[phx-submit='send_message']")
     |> render_submit(%{"text" => "hi"})
 
-    eventually(fn -> render(view) =~ "hit an error" end)
-    refute has_element?(view, "textarea[name='text'][disabled]")
-    assert has_element?(view, "[data-role='error']")
+    eventually(fn -> has_element?(view, "[data-role='error']") end)
+    refute has_element?(view, "#stop-generation")
     assert render(view) =~ "boom"
+    # The inline error bubble is the only report — no duplicate toast.
+    refute has_element?(view, "#flash-error")
   end
 
   test "shows a user-friendly timeout message in the thread", %{conn: conn} do
@@ -611,7 +656,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> render_submit(%{"text" => "hi"})
 
     eventually(fn -> render(view) =~ "took too long to respond" end)
-    refute has_element?(view, "textarea[name='text'][disabled]")
+    refute has_element?(view, "#stop-generation")
     assert has_element?(view, "[data-role='error']")
   end
 
@@ -636,9 +681,9 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("form[phx-submit='send_message']")
     |> render_submit(%{"text" => "hi"})
 
-    eventually(fn -> render(view) =~ "cut off" end)
+    eventually(fn -> has_element?(view, "[data-role='error']") end)
     assert render(view) =~ "this got cut off"
-    refute has_element?(view, "textarea[name='text'][disabled]")
+    refute has_element?(view, "#stop-generation")
     assert has_element?(view, "[data-role='error']")
   end
 
@@ -697,16 +742,17 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     assert_receive {:anthropic_waiting, request_pid}, 2_000
     eventually(fn -> has_element?(view, "[data-role='thinking']") end)
-    assert has_element?(view, "textarea[name='text'][disabled]")
+    # Typing stays possible while the reply streams; only Send turns into Stop.
+    refute has_element?(view, "textarea[name='text'][disabled]")
+    refute has_element?(view, "button[aria-label='Send message']")
     assert has_element?(view, "#stop-generation")
     assert has_element?(view, "input[type='file'][disabled]")
     assert has_element?(view, "label[title='Attach a file'][aria-disabled]")
 
     send(request_pid, :release_stream)
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
     refute has_element?(view, "[data-role='thinking']")
-    refute has_element?(view, "#stop-generation")
     refute has_element?(view, "input[type='file'][disabled]")
     assert render(view) =~ "Done"
   end
@@ -873,13 +919,12 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("#stop-generation")
     |> render_click()
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
-    refute has_element?(view, "#stop-generation")
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
     refute has_element?(view, "[data-role='thinking']")
     refute Chat.active_agent_run(conversation_id)
   end
 
-  test "stop generating cancels the in-flight agent task and re-enables the composer", %{
+  test "stop generating cancels the in-flight agent task and restores the Send button", %{
     conn: conn
   } do
     parent = self()
@@ -903,8 +948,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("#stop-generation")
     |> render_click()
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
-    refute has_element?(view, "#stop-generation")
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
     refute has_element?(view, "[data-role='thinking']")
   end
 
@@ -917,7 +961,7 @@ defmodule EquuleusWeb.ChatLiveTest do
     |> element("form[phx-submit='send_message']")
     |> render_submit(%{"text" => "hi"})
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
 
     html = render(view)
     refute html =~ "<script>"
@@ -1003,7 +1047,7 @@ defmodule EquuleusWeb.ChatLiveTest do
 
     send(request_pid, :release_final)
 
-    eventually(fn -> has_element?(view, "textarea[name='text']:not([disabled])") end)
+    eventually(fn -> not has_element?(view, "#stop-generation") end)
     assert render(view) =~ "NVDA revenue was $130.5B."
     refute has_element?(view, "[data-role='thinking']")
     assert has_element?(view, "[data-role='tool']", "Getting financial reports…")

@@ -78,7 +78,7 @@ defmodule EquuleusWeb.CompaniesLiveTest do
     view |> element("#add-company-search") |> render_keyup(%{"value" => "nvda"})
     assert has_element?(view, "#ticker-result-0001045810")
 
-    view |> element("#ticker-result-0001045810") |> render_click()
+    view |> element("#ticker-result-0001045810 button") |> render_click()
 
     refute has_element?(view, "#add-company-modal[open]")
     assert has_element?(view, "#companies-empty") == false
@@ -111,6 +111,49 @@ defmodule EquuleusWeb.CompaniesLiveTest do
 
     view |> element("button[phx-click=unarchive][phx-value-id='#{company.id}']") |> render_click()
     assert has_element?(view, "button[phx-click=archive][phx-value-id='#{company.id}']")
+  end
+
+  test "archiving under the Active filter removes the row and updates the count", %{conn: conn} do
+    company = create_company!(%{})
+    other = create_company!(%{cik: "320193", name: "Apple Inc.", ticker: "AAPL"})
+
+    {:ok, view, _html} = live(conn, ~p"/companies?status=active")
+
+    view |> element("button[phx-click=archive][phx-value-id='#{company.id}']") |> render_click()
+    refute has_element?(view, "#companies-#{company.id}")
+    assert has_element?(view, "#companies-#{other.id}")
+
+    view |> element("button[phx-click=archive][phx-value-id='#{other.id}']") |> render_click()
+    refute has_element?(view, "#companies-#{other.id}")
+    assert has_element?(view, "#companies-empty")
+  end
+
+  test "unarchiving under the Archived filter removes the row", %{conn: conn} do
+    company = create_company!(%{})
+    {:ok, _} = Companies.archive_company(company)
+
+    {:ok, view, _html} = live(conn, ~p"/companies?status=archived")
+
+    view |> element("button[phx-click=unarchive][phx-value-id='#{company.id}']") |> render_click()
+    refute has_element?(view, "#companies-#{company.id}")
+    assert has_element?(view, "#companies-empty")
+  end
+
+  test "the ticker search shows an empty state when nothing matches", %{conn: conn} do
+    Req.Test.stub(Equuleus.Edgar, fn conn ->
+      Req.Test.json(conn, %{
+        "0" => %{"cik_str" => 1_045_810, "ticker" => "NVDA", "title" => "NVIDIA CORP"}
+      })
+    end)
+
+    Req.Test.allow(Equuleus.Edgar, self(), Process.whereis(TickerCache))
+
+    {:ok, view, _html} = live(conn, ~p"/companies")
+    view |> element("#add-company-button") |> render_click()
+    refute has_element?(view, "#ticker-results-empty")
+
+    view |> element("#add-company-search") |> render_keyup(%{"value" => "zzzzzz"})
+    assert has_element?(view, "#ticker-results-empty")
   end
 
   test "deleting a company removes its row and shows the empty state", %{conn: conn} do

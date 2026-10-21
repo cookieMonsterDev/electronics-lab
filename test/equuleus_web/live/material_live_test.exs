@@ -22,7 +22,10 @@ defmodule EquuleusWeb.MaterialLiveTest do
     assert has_element?(view, "#chunk-count", "0 chunks")
   end
 
-  test "clicking Re-process enqueues an ingestion job", %{conn: conn, material: material} do
+  test "clicking Update data enqueues an ingestion job and disables the button", %{
+    conn: conn,
+    material: material
+  } do
     {:ok, view, _html} = live(conn, ~p"/materials/#{material.id}")
 
     view |> element("#reprocess-button") |> render_click()

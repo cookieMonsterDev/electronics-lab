@@ -10,8 +10,12 @@ defmodule EquuleusWeb.SettingsLive do
   alias Equuleus.RAG
   alias Equuleus.Settings
   alias EquuleusWeb.Components.PathPicker
+  alias EquuleusWeb.Components.ProviderCard
+  alias EquuleusWeb.DatabaseActions
+  alias EquuleusWeb.LLMErrorMessage
 
   import EquuleusWeb.Components.ProviderCard, only: [provider_card: 1]
+  import EquuleusWeb.Components.SettingsControls
 
   @materials_dir_picker_id "materials-dir-picker"
 
@@ -22,8 +26,8 @@ defmodule EquuleusWeb.SettingsLive do
     {:ok,
      socket
      |> assign(page_title: "Settings")
-     |> assign(test_results: %{})
-     |> assign(show_preset_modal: false, editing_preset: nil)
+     |> assign(test_results: %{}, testing_backends: MapSet.new())
+     |> assign(show_preset_modal: false, editing_preset: nil, preset_form: nil)
      |> assign_providers()
      |> assign_backend_pickers()
      |> assign_edgar_settings()
@@ -72,6 +76,7 @@ defmodule EquuleusWeb.SettingsLive do
       active_chat_backend: LLM.default_backend(),
       embed_backend: LLM.embed_backend_name(),
       embed_capable_backends: embed_capable_backends,
+      embed_switching: nil,
       pending_embed_switch: nil
     )
   end
@@ -103,15 +108,7 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("test_connection", %{"backend" => backend}, socket) do
-    case LLM.backend_module(backend) do
-      {:ok, module} ->
-        result = module.test_connection([])
-        test_results = Map.put(socket.assigns.test_results, backend, result)
-        {:noreply, assign(socket, test_results: test_results)}
-
-      {:error, :unknown_backend} ->
-        {:noreply, put_flash(socket, :error, "Unknown backend: #{backend}")}
-    end
+    {:noreply, ProviderCard.start_connection_test(socket, backend)}
   end
 
   def handle_event("set_active_chat_backend", %{"backend" => backend}, socket) do
@@ -125,7 +122,12 @@ defmodule EquuleusWeb.SettingsLive do
 
   def handle_event("set_embed_backend", %{"backend" => backend}, socket) do
     if backend in socket.assigns.embed_capable_backends do
-      attempt_embed_backend_switch(backend, socket)
+      # Probe the new backend's embed dimension before switching — a mismatch
+      # with `chunk_embeddings` would corrupt vector search.
+      {:noreply,
+       socket
+       |> assign(embed_switching: backend)
+       |> start_async(:embed_switch, fn -> RAG.evaluate_embedding_switch(backend) end)}
     else
       {:noreply, put_flash(socket, :error, "#{backend} doesn't support embeddings.")}
     end
@@ -175,7 +177,7 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("open_add_preset_modal", _params, socket) do
-    {:noreply, assign(socket, show_preset_modal: true, editing_preset: nil)}
+    {:noreply, open_preset_modal(socket, nil)}
   end
 
   def handle_event("open_edit_preset_modal", %{"id" => id}, socket) do
@@ -184,7 +186,7 @@ defmodule EquuleusWeb.SettingsLive do
         {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
 
       preset ->
-        {:noreply, assign(socket, show_preset_modal: true, editing_preset: preset)}
+        {:noreply, open_preset_modal(socket, preset)}
     end
   end
 
@@ -192,15 +194,19 @@ defmodule EquuleusWeb.SettingsLive do
     {:noreply, assign(socket, show_preset_modal: false)}
   end
 
-  def handle_event("save_preset", %{"name" => name, "content" => content} = params, socket) do
-    attrs = %{name: name, description: presence(params["description"]), content: content}
+  def handle_event("save_preset", %{"prompt_preset" => params}, socket) do
+    attrs = %{
+      name: params["name"],
+      description: presence(params["description"]),
+      content: params["content"]
+    }
 
     result =
-      case presence(params["preset_id"]) do
+      case socket.assigns.editing_preset do
         nil ->
           Chat.create_prompt_preset(attrs)
 
-        id ->
+        %{id: id} ->
           case Chat.get_prompt_preset(id) do
             nil -> {:error, :not_found}
             preset -> Chat.update_prompt_preset(preset, attrs)
@@ -219,7 +225,7 @@ defmodule EquuleusWeb.SettingsLive do
         {:noreply, put_flash(socket, :error, "That preset no longer exists.")}
 
       {:error, changeset} ->
-        {:noreply, put_flash(socket, :error, "Couldn't save preset: #{error_summary(changeset)}")}
+        {:noreply, assign(socket, preset_form: to_form(changeset))}
     end
   end
 
@@ -251,27 +257,11 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("create_database", _params, socket) do
-    case Dialog.save_file(
-           title: "Create new database",
-           extensions: [{"SQLite database", "*.db"}],
-           default_path: socket.assigns.current_database_path
-         ) do
-      {:ok, path} -> do_create_database(path, socket)
-      :cancelled -> {:noreply, socket}
-      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
-    end
+    {:noreply, DatabaseActions.create_via_dialog(socket)}
   end
 
   def handle_event("open_database", _params, socket) do
-    case Dialog.open_file(
-           title: "Open existing database",
-           extensions: [{"SQLite database", "*.db"}],
-           default_path: socket.assigns.current_database_path
-         ) do
-      {:ok, path} -> do_open_database(path, socket)
-      :cancelled -> {:noreply, socket}
-      {:error, reason} -> {:noreply, dialog_error(socket, reason)}
-    end
+    {:noreply, DatabaseActions.open_via_dialog(socket)}
   end
 
   def handle_event("reveal_database", _params, socket) do
@@ -285,26 +275,7 @@ defmodule EquuleusWeb.SettingsLive do
   end
 
   def handle_event("confirm_db_migration", _params, socket) do
-    case socket.assigns.pending_db_migration do
-      nil ->
-        {:noreply, socket}
-
-      %{path: path} ->
-        socket = assign(socket, pending_db_migration: nil)
-
-        case Database.backup_for_migration(path) do
-          {:ok, _backup} ->
-            {:noreply, commit_database_switch(socket, path)}
-
-          {:error, reason} ->
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               "Couldn't back up the database before upgrading: #{inspect(reason)}"
-             )}
-        end
-    end
+    {:noreply, DatabaseActions.confirm_migration(socket)}
   end
 
   def handle_event("cancel_db_migration", _params, socket) do
@@ -330,7 +301,7 @@ defmodule EquuleusWeb.SettingsLive do
              |> assign(pending_db_reembed: nil)
              |> put_flash(
                :error,
-               "Couldn't switch the embedding backend: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
+               "Couldn't switch the embedding backend: #{LLMErrorMessage.format(reason)}"
              )}
         end
     end
@@ -349,7 +320,7 @@ defmodule EquuleusWeb.SettingsLive do
         {:noreply, socket}
 
       {:error, reason} ->
-        {:noreply, dialog_error(socket, reason)}
+        {:noreply, DatabaseActions.dialog_error(socket, reason)}
     end
   end
 
@@ -383,24 +354,36 @@ defmodule EquuleusWeb.SettingsLive do
     end
   end
 
-  # Probe the new backend's embed dimension before switching — a mismatch
-  # with `chunk_embeddings` would corrupt vector search.
-  defp attempt_embed_backend_switch(backend, socket) do
-    case RAG.evaluate_embedding_switch(backend) do
-      {:ok, :no_conflict, %{model: model, dimension: dimension}} ->
-        {:noreply, commit_embed_backend_switch(backend, model, dimension, socket)}
+  defp apply_embed_switch_evaluation(socket, backend, evaluation) do
+    case evaluation do
+      {:ok, {:ok, :no_conflict, %{model: model, dimension: dimension}}} ->
+        commit_embed_backend_switch(backend, model, dimension, socket)
 
-      {:ok, :needs_reembed, pending} ->
-        {:noreply, assign(socket, pending_embed_switch: pending)}
+      {:ok, {:ok, :needs_reembed, pending}} ->
+        assign(socket, pending_embed_switch: pending)
 
-      {:error, reason} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Couldn't determine #{backend}'s embedding dimension: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
-         )}
+      {:ok, {:error, reason}} ->
+        embed_dimension_error(socket, backend, reason)
+
+      {:exit, reason} ->
+        embed_dimension_error(socket, backend, reason)
     end
+  end
+
+  defp embed_dimension_error(socket, backend, reason) do
+    put_flash(
+      socket,
+      :error,
+      "Couldn't determine #{backend}'s embedding dimension: #{LLMErrorMessage.format(reason)}"
+    )
+  end
+
+  defp open_preset_modal(socket, preset) do
+    assign(socket,
+      show_preset_modal: true,
+      editing_preset: preset,
+      preset_form: to_form(Chat.change_prompt_preset(preset || %Chat.PromptPreset{}))
+    )
   end
 
   defp commit_embed_backend_switch(backend, model, dimension, socket) do
@@ -417,18 +400,32 @@ defmodule EquuleusWeb.SettingsLive do
         |> assign(pending_embed_switch: nil)
         |> put_flash(
           :error,
-          "Couldn't switch the embedding backend: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
+          "Couldn't switch the embedding backend: #{LLMErrorMessage.format(reason)}"
         )
     end
   end
 
   @impl true
+  def handle_async({:test_connection, backend}, result, socket) do
+    {:noreply, ProviderCard.put_connection_test_result(socket, backend, result)}
+  end
+
+  def handle_async(:embed_switch, result, socket) do
+    backend = socket.assigns.embed_switching
+
+    {:noreply,
+     socket
+     |> assign(embed_switching: nil)
+     |> apply_embed_switch_evaluation(backend, result)}
+  end
+
+  @impl true
   def handle_info({:path_selected, "create-database-picker", path}, socket) do
-    do_create_database(path, socket)
+    {:noreply, DatabaseActions.create(socket, path)}
   end
 
   def handle_info({:path_selected, "open-database-picker", path}, socket) do
-    do_open_database(path, socket)
+    {:noreply, DatabaseActions.open(socket, path)}
   end
 
   def handle_info({:path_selected, @materials_dir_picker_id, path}, socket) do
@@ -444,50 +441,6 @@ defmodule EquuleusWeb.SettingsLive do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
-  defp do_create_database(path, socket) do
-    case Database.create_new(path) do
-      :ok ->
-        {:noreply, put_flash(socket, :info, "Created and switched to #{Path.basename(path)}.")}
-
-      {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't create the database: #{inspect(reason)}.")}
-    end
-  end
-
-  defp do_open_database(path, socket) do
-    case Database.open(path) do
-      :ok ->
-        {:noreply, put_flash(socket, :info, "Switched to #{Path.basename(path)}.")}
-
-      {:needs_migration, pending} ->
-        {:noreply, assign(socket, pending_db_migration: %{path: path, count: length(pending)})}
-
-      {:error, {:restart_failed, _reason}} ->
-        {:noreply, put_flash(socket, :error, Database.restart_failed_message(path))}
-
-      {:error, reason} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Can't open that database: #{Database.describe_error(reason)}."
-         )}
-    end
-  end
-
-  defp commit_database_switch(socket, path) do
-    case Database.switch_to(path) do
-      :ok ->
-        put_flash(socket, :info, "Switched to #{Path.basename(path)}.")
-
-      {:error, {:restart_failed, _reason}} ->
-        put_flash(socket, :error, Database.restart_failed_message(path))
-    end
-  end
-
   # After a DB switch, offer re-embed if committed dimension conflicts with
   # the active embedding backend.
   defp check_embedding_conflict(socket) do
@@ -502,14 +455,10 @@ defmodule EquuleusWeb.SettingsLive do
         put_flash(
           socket,
           :error,
-          "Switched database, but couldn't verify its embedding dimension (#{EquuleusWeb.LLMErrorMessage.format(reason)}). " <>
+          "Switched database, but couldn't verify its embedding dimension (#{LLMErrorMessage.format(reason)}). " <>
             "Vector search may be inconsistent until you re-embed."
         )
     end
-  end
-
-  defp dialog_error(socket, reason) do
-    put_flash(socket, :error, "Couldn't open the file dialog: #{inspect(reason)}.")
   end
 
   defp set_pending_materials_dir(socket, path) do
@@ -588,40 +537,13 @@ defmodule EquuleusWeb.SettingsLive do
           Configure each backend and pick the ones used for chat and embeddings.
         </p>
 
-        <div class="mb-4 grid max-w-4xl gap-4 sm:grid-cols-2">
-          <.panel class="p-4">
-            <h3 class="mb-2 font-semibold">Active chat backend</h3>
-            <form phx-change="set_active_chat_backend" id="active-chat-backend-form">
-              <div :for={name <- LLM.backend_names()} class="mb-1 flex items-center gap-2">
-                <input
-                  type="radio"
-                  id={"active-chat-backend-#{name}"}
-                  name="backend"
-                  value={name}
-                  checked={name == @active_chat_backend}
-                  class="radio radio-sm"
-                />
-                <label for={"active-chat-backend-#{name}"} class="capitalize">{name}</label>
-              </div>
-            </form>
-          </.panel>
-
-          <.panel class="p-4">
-            <h3 class="mb-2 font-semibold">Active embedding backend</h3>
-            <form phx-change="set_embed_backend" id="embed-backend-form">
-              <label for="embed-backend-picker" class="sr-only">Embedding backend</label>
-              <select id="embed-backend-picker" name="backend" class="select w-full">
-                <option
-                  :for={name <- @embed_capable_backends}
-                  value={name}
-                  selected={name == @embed_backend}
-                >
-                  {name}
-                </option>
-              </select>
-            </form>
-          </.panel>
-        </div>
+        <.backend_pickers
+          class="mb-4 max-w-4xl"
+          active_chat_backend={@active_chat_backend}
+          embed_backend={@embed_backend}
+          embed_capable_backends={@embed_capable_backends}
+          embed_switching={@embed_switching}
+        />
 
         <div class="grid gap-4 sm:grid-cols-2">
           <.provider_card
@@ -631,6 +553,7 @@ defmodule EquuleusWeb.SettingsLive do
             spec={provider.spec}
             capabilities={provider.capabilities}
             test_result={@test_results[provider.name]}
+            testing={MapSet.member?(@testing_backends, provider.name)}
           />
         </div>
       </section>
@@ -652,44 +575,11 @@ defmodule EquuleusWeb.SettingsLive do
             <code id="current-database-path" class="ml-1 break-all">{@current_database_path}</code>
           </div>
 
-          <div :if={@desktop?} class="flex flex-wrap gap-2">
-            <.button id="create-database-button" phx-click="create_database">
-              Create new database…
-            </.button>
-            <button
-              id="open-database-button"
-              type="button"
-              class="btn btn-sm"
-              phx-click="open_database"
-            >
-              Open existing database…
-            </button>
-            <button
-              id="reveal-database-button"
-              type="button"
-              class="btn btn-sm btn-ghost"
-              phx-click="reveal_database"
-            >
-              <.icon name="hero-folder-open" class="size-4" /> Reveal in file manager
-            </button>
-          </div>
-
-          <div :if={!@desktop?} class="space-y-3">
-            <.live_component
-              module={PathPicker}
-              id="create-database-picker"
-              label="Create new database (full path, .db)"
-              placeholder={@current_database_path}
-              button_label="Create & switch"
-            />
-            <.live_component
-              module={PathPicker}
-              id="open-database-picker"
-              label="Open existing database (full path)"
-              placeholder={@current_database_path}
-              button_label="Open & switch"
-            />
-          </div>
+          <.database_controls
+            desktop?={@desktop?}
+            current_database_path={@current_database_path}
+            reveal
+          />
         </.panel>
         <.panel id="materials-settings" class="mt-4 max-w-4xl p-4">
           <h3 class="mb-1 font-semibold">Materials</h3>
@@ -777,239 +667,207 @@ defmodule EquuleusWeb.SettingsLive do
           ever needs throttling.
         </p>
 
-        <form
-          id="edgar-settings-form"
-          phx-submit="save_edgar_settings"
-          class="max-w-2xl space-y-3 rounded-xl border border-base-200/80 bg-base-100 p-4"
-        >
-          <label class="fieldset block">
-            <span class="label mb-1">EDGAR contact / user agent</span>
-            <input
-              type="text"
-              id="edgar-user-agent"
-              name="edgar_user_agent"
-              value={@edgar_user_agent}
-              class="input w-full"
-            />
-          </label>
-          <label class="fieldset block">
-            <span class="label mb-1">Scraper user agent</span>
-            <input
-              type="text"
-              id="scraper-user-agent"
-              name="scraper_user_agent"
-              value={@scraper_user_agent}
-              class="input w-full"
-            />
-          </label>
-          <.button id="save-edgar-settings">Save</.button>
-        </form>
+        <.panel class="max-w-2xl p-4">
+          <form id="edgar-settings-form" phx-submit="save_edgar_settings" class="space-y-3">
+            <label class="fieldset block">
+              <span class="label mb-1">EDGAR contact / user agent</span>
+              <input
+                type="text"
+                id="edgar-user-agent"
+                name="edgar_user_agent"
+                value={@edgar_user_agent}
+                class="input w-full"
+              />
+            </label>
+            <label class="fieldset block">
+              <span class="label mb-1">Scraper user agent</span>
+              <input
+                type="text"
+                id="scraper-user-agent"
+                name="scraper_user_agent"
+                value={@scraper_user_agent}
+                class="input w-full"
+              />
+            </label>
+            <.button id="save-edgar-settings" phx-disable-with="Saving…">Save</.button>
+          </form>
+        </.panel>
       </section>
 
       <section>
-        <.header>
-          Prompts
-          <:subtitle>Reusable system prompts / scenarios for new conversations.</:subtitle>
-          <:actions>
-            <.button id="add-preset-button" variant="primary" phx-click="open_add_preset_modal">
-              <.icon name="hero-plus" class="size-4" /> New preset
-            </.button>
-          </:actions>
-        </.header>
+        <div class="mb-4 flex items-start justify-between gap-4">
+          <div>
+            <h2 class="mb-1 text-sm font-semibold uppercase tracking-wide text-base-content/55">
+              Prompts
+            </h2>
+            <p class="text-sm text-base-content/65">
+              Reusable system prompts / scenarios for new conversations.
+            </p>
+          </div>
+          <.button id="add-preset-button" variant="primary" phx-click="open_add_preset_modal">
+            <.icon name="hero-plus" class="size-4" /> New preset
+          </.button>
+        </div>
 
-        <table class="table table-sm table-zebra">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Description</th>
-              <th>Default</th>
-              <th><span class="sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          <tbody id="prompt-presets">
-            <tr :for={preset <- @prompt_presets} id={"prompt-preset-#{preset.id}"}>
-              <td>{preset.name}</td>
-              <td>{preset.description}</td>
-              <td>
-                <.status_badge :if={preset.is_default} tone={:success}>default</.status_badge>
-              </td>
-              <td class="whitespace-nowrap">
-                <button
-                  :if={!preset.is_default}
-                  class="btn btn-ghost btn-sm"
-                  phx-click="set_default_preset"
-                  phx-value-id={preset.id}
-                >
-                  Set default
-                </button>
-                <button
-                  class="btn btn-ghost btn-sm"
-                  phx-click="open_edit_preset_modal"
-                  phx-value-id={preset.id}
-                >
-                  Edit
-                </button>
-                <button
-                  class="btn btn-ghost btn-sm text-error"
-                  phx-click="delete_preset"
-                  phx-value-id={preset.id}
-                  data-confirm={"Permanently delete #{preset.name}?"}
-                >
-                  Delete
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <.empty_state :if={@prompt_presets == []} id="prompt-presets-empty">
+          No prompt presets yet. Create one to reuse a system prompt across conversations.
+        </.empty_state>
+
+        <div :if={@prompt_presets != []} class="overflow-x-auto">
+          <table class="table table-sm table-zebra">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Description</th>
+                <th>Default</th>
+                <th><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="prompt-presets">
+              <tr :for={preset <- @prompt_presets} id={"prompt-preset-#{preset.id}"}>
+                <td>{preset.name}</td>
+                <td>{preset.description}</td>
+                <td>
+                  <.status_badge :if={preset.is_default} tone={:success}>default</.status_badge>
+                </td>
+                <td class="whitespace-nowrap">
+                  <button
+                    :if={!preset.is_default}
+                    class="btn btn-ghost btn-sm"
+                    phx-click="set_default_preset"
+                    phx-value-id={preset.id}
+                  >
+                    Set default
+                  </button>
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    phx-click="open_edit_preset_modal"
+                    phx-value-id={preset.id}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    class="btn btn-ghost btn-sm text-error"
+                    phx-click="delete_preset"
+                    phx-value-id={preset.id}
+                    data-confirm={"Permanently delete #{preset.name}?"}
+                  >
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
-      <dialog id="preset-modal" class="modal" open={@show_preset_modal}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">
-            {if @editing_preset, do: "Edit preset", else: "New preset"}
-          </h3>
+      <.modal
+        id="preset-modal"
+        open={@show_preset_modal}
+        on_cancel={JS.push("close_preset_modal")}
+      >
+        <:title>{if @editing_preset, do: "Edit preset", else: "New preset"}</:title>
 
-          <form id="preset-form" phx-submit="save_preset" class="mt-4 space-y-3">
-            <input type="hidden" name="preset_id" value={@editing_preset && @editing_preset.id} />
-            <label class="fieldset block">
-              <span class="label mb-1">Name</span>
-              <input
-                type="text"
-                id="preset-name"
-                name="name"
-                required
-                value={@editing_preset && @editing_preset.name}
-                class="w-full input"
-              />
-            </label>
-            <label class="fieldset block">
-              <span class="label mb-1">Description (optional)</span>
-              <input
-                type="text"
-                id="preset-description"
-                name="description"
-                value={@editing_preset && @editing_preset.description}
-                class="w-full input"
-              />
-            </label>
-            <label class="fieldset block">
-              <span class="label mb-1">Prompt content</span>
-              <textarea
-                id="preset-content"
-                name="content"
-                required
-                rows="6"
-                class="w-full textarea"
-              >{@editing_preset && @editing_preset.content}</textarea>
-            </label>
-
-            <div class="modal-action">
-              <button
-                id="close-preset-modal"
-                type="button"
-                class="btn btn-sm"
-                phx-click="close_preset_modal"
-              >
-                Cancel
-              </button>
-              <.button id="submit-preset">Save</.button>
-            </div>
-          </form>
-        </div>
-        <button class="modal-backdrop" phx-click="close_preset_modal" aria-label="Close"></button>
-      </dialog>
-
-      <dialog id="embed-dimension-modal" class="modal" open={!!@pending_embed_switch}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Re-embedding required</h3>
-          <p :if={@pending_embed_switch} class="py-2 text-sm">
-            Switching to <span class="font-semibold capitalize">{@pending_embed_switch.backend}</span>
-            changes the embedding dimension from
-            <span class="font-semibold">{@pending_embed_switch.info.old_dimension}</span>
-            to <span class="font-semibold">{@pending_embed_switch.info.new_dimension}</span>.
-            <span class="font-semibold">{@pending_embed_switch.info.chunk_count}</span>
-            existing chunk(s) will need to be re-embedded before they're searchable again.
-          </p>
+        <.form
+          :if={@preset_form}
+          for={@preset_form}
+          id="preset-form"
+          phx-submit="save_preset"
+          class="mt-4 space-y-1"
+        >
+          <.input field={@preset_form[:name]} id="preset-name" label="Name" required />
+          <.input
+            field={@preset_form[:description]}
+            id="preset-description"
+            label="Description (optional)"
+          />
+          <.input
+            field={@preset_form[:content]}
+            id="preset-content"
+            type="textarea"
+            label="Prompt content"
+            rows="6"
+            required
+          />
 
           <div class="modal-action">
             <button
-              id="cancel-embed-backend-switch"
+              id="close-preset-modal"
               type="button"
               class="btn btn-sm"
-              phx-click="cancel_embed_backend_switch"
+              phx-click="close_preset_modal"
             >
               Cancel
             </button>
-            <.button
-              id="confirm-embed-backend-switch"
-              variant="primary"
-              phx-click="confirm_embed_backend_switch"
-            >
-              Switch and re-embed
-            </.button>
+            <.button id="submit-preset" phx-disable-with="Saving…">Save</.button>
           </div>
-        </div>
-        <button
-          class="modal-backdrop"
-          phx-click="cancel_embed_backend_switch"
-          aria-label="Close"
-        ></button>
-      </dialog>
+        </.form>
+      </.modal>
 
-      <dialog id="db-migration-modal" class="modal" open={!!@pending_db_migration}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Upgrade required</h3>
-          <p :if={@pending_db_migration} class="py-2 text-sm">
-            This database has <span class="font-semibold">{@pending_db_migration.count}</span>
-            pending migration(s) and will be upgraded to the current schema. A backup copy will be
-            made next to it first, so nothing is lost if the upgrade goes wrong.
-          </p>
+      <.modal
+        id="embed-dimension-modal"
+        open={!!@pending_embed_switch}
+        on_cancel={JS.push("cancel_embed_backend_switch")}
+      >
+        <:title>Re-embedding required</:title>
+        <p :if={@pending_embed_switch} class="py-2 text-sm">
+          Switching to <span class="font-semibold capitalize">{@pending_embed_switch.backend}</span>
+          changes the embedding dimension from
+          <span class="font-semibold">{@pending_embed_switch.info.old_dimension}</span>
+          to <span class="font-semibold">{@pending_embed_switch.info.new_dimension}</span>.
+          <span class="font-semibold">{@pending_embed_switch.info.chunk_count}</span>
+          existing chunk(s) will need to be re-embedded before they're searchable again.
+        </p>
+        <:actions>
+          <button
+            id="cancel-embed-backend-switch"
+            type="button"
+            class="btn btn-sm"
+            phx-click="cancel_embed_backend_switch"
+          >
+            Cancel
+          </button>
+          <.button
+            id="confirm-embed-backend-switch"
+            variant="primary"
+            phx-click="confirm_embed_backend_switch"
+            phx-disable-with="Switching…"
+          >
+            Switch and re-embed
+          </.button>
+        </:actions>
+      </.modal>
 
-          <div class="modal-action">
-            <button
-              id="cancel-db-migration"
-              type="button"
-              class="btn btn-sm"
-              phx-click="cancel_db_migration"
-            >
-              Cancel
-            </button>
-            <.button id="confirm-db-migration" variant="primary" phx-click="confirm_db_migration">
-              Back up and upgrade
-            </.button>
-          </div>
-        </div>
-        <button class="modal-backdrop" phx-click="cancel_db_migration" aria-label="Close"></button>
-      </dialog>
+      <.db_migration_modal pending={@pending_db_migration} />
 
-      <dialog id="db-reembed-modal" class="modal" open={!!@pending_db_reembed}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Re-embedding required</h3>
-          <p :if={@pending_db_reembed} class="py-2 text-sm">
-            This database's embeddings were created at
-            <span class="font-semibold">{@pending_db_reembed.info.old_dimension}</span>
-            dimensions, but the active embedding backend
-            (<span class="font-semibold capitalize">{@pending_db_reembed.backend}</span>) produces <span class="font-semibold">{@pending_db_reembed.info.new_dimension}</span>-dimension
-            vectors. <span class="font-semibold">{@pending_db_reembed.info.chunk_count}</span>
-            existing chunk(s) must be re-embedded before vector search works again.
-          </p>
-
-          <div class="modal-action">
-            <button
-              id="cancel-db-reembed"
-              type="button"
-              class="btn btn-sm"
-              phx-click="cancel_db_reembed"
-            >
-              Not now
-            </button>
-            <.button id="confirm-db-reembed" variant="primary" phx-click="confirm_db_reembed">
-              Re-embed now
-            </.button>
-          </div>
-        </div>
-        <button class="modal-backdrop" phx-click="cancel_db_reembed" aria-label="Close"></button>
-      </dialog>
+      <.modal
+        id="db-reembed-modal"
+        open={!!@pending_db_reembed}
+        on_cancel={JS.push("cancel_db_reembed")}
+      >
+        <:title>Re-embedding required</:title>
+        <p :if={@pending_db_reembed} class="py-2 text-sm">
+          This database's embeddings were created at
+          <span class="font-semibold">{@pending_db_reembed.info.old_dimension}</span>
+          dimensions, but the active embedding backend
+          (<span class="font-semibold capitalize">{@pending_db_reembed.backend}</span>) produces <span class="font-semibold">{@pending_db_reembed.info.new_dimension}</span>-dimension
+          vectors. <span class="font-semibold">{@pending_db_reembed.info.chunk_count}</span>
+          existing chunk(s) must be re-embedded before vector search works again.
+        </p>
+        <:actions>
+          <button
+            id="cancel-db-reembed"
+            type="button"
+            class="btn btn-sm"
+            phx-click="cancel_db_reembed"
+          >
+            Cancel
+          </button>
+          <.button id="confirm-db-reembed" variant="primary" phx-click="confirm_db_reembed">
+            Re-embed now
+          </.button>
+        </:actions>
+      </.modal>
     </Layouts.app>
     """
   end

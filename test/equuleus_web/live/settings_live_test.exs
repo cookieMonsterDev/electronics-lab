@@ -224,10 +224,11 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/settings")
 
-      html =
-        view
-        |> element("#test-connection-anthropic")
-        |> render_click()
+      view
+      |> element("#test-connection-anthropic")
+      |> render_click()
+
+      html = render_async(view)
 
       assert html =~ "Connected"
       assert has_element?(view, "#test-result-anthropic[data-result='ok']")
@@ -240,14 +241,51 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/settings")
 
-      html =
-        view
-        |> element("#test-connection-anthropic")
-        |> render_click()
+      view
+      |> element("#test-connection-anthropic")
+      |> render_click()
+
+      html = render_async(view)
 
       assert has_element?(view, "#test-result-anthropic[data-result='error']")
       assert html =~ "boom"
       refute html =~ "http_error"
+    end
+
+    test "test connection runs off the LiveView and disables its button meanwhile", %{
+      conn: conn
+    } do
+      parent = self()
+
+      Req.Test.stub(Equuleus.LLM.Backend.Anthropic, fn conn ->
+        send(parent, {:probe_waiting, self()})
+
+        receive do
+          :release -> :ok
+        after
+          5_000 -> raise "timed out waiting to release the probe"
+        end
+
+        Req.Test.json(conn, %{
+          "content" => [%{"type" => "text", "text" => "pong"}],
+          "stop_reason" => "end_turn",
+          "usage" => %{"input_tokens" => 1, "output_tokens" => 1}
+        })
+      end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view |> element("#test-connection-anthropic") |> render_click()
+
+      assert_receive {:probe_waiting, probe_pid}, 2_000
+      assert has_element?(view, "#test-connection-anthropic[disabled]", "Testing…")
+      assert has_element?(view, "#test-pending-anthropic")
+
+      send(probe_pid, :release)
+      render_async(view)
+
+      refute has_element?(view, "#test-connection-anthropic[disabled]")
+      assert has_element?(view, "#test-result-anthropic[data-result='ok']")
     end
 
     test "picking the active chat backend persists and is reflected in Equuleus.LLM.default_backend/0",
@@ -289,6 +327,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       |> element("#embed-backend-form")
       |> render_change(%{"backend" => "openai"})
 
+      render_async(view)
       assert LLM.embed_backend_name() == "openai"
     end
 
@@ -328,6 +367,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       |> element("#embed-backend-form")
       |> render_change(%{"backend" => "gemini"})
 
+      render_async(view)
       assert LLM.embed_backend_name() == "gemini"
       refute has_element?(view, "#embed-dimension-modal[open]")
     end
@@ -350,6 +390,8 @@ defmodule EquuleusWeb.SettingsLiveTest do
       view
       |> element("#embed-backend-form")
       |> render_change(%{"backend" => "openai"})
+
+      render_async(view)
 
       # Not switched yet — the vec0 table would orphan the existing chunk.
       assert LLM.embed_backend_name() == "ollama"
@@ -388,6 +430,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
       |> element("#embed-backend-form")
       |> render_change(%{"backend" => "openai"})
 
+      render_async(view)
       assert has_element?(view, "#embed-dimension-modal[open]")
 
       view
@@ -543,9 +586,11 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       view
       |> form("#preset-form", %{
-        "name" => "Quick summary",
-        "description" => "Short, to-the-point answers",
-        "content" => "Answer concisely."
+        "prompt_preset" => %{
+          "name" => "Quick summary",
+          "description" => "Short, to-the-point answers",
+          "content" => "Answer concisely."
+        }
       })
       |> render_submit()
 
@@ -565,9 +610,7 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       view
       |> form("#preset-form", %{
-        "preset_id" => to_string(preset.id),
-        "name" => "Draft (renamed)",
-        "content" => "Updated content"
+        "prompt_preset" => %{"name" => "Draft (renamed)", "content" => "Updated content"}
       })
       |> render_submit()
 
@@ -619,6 +662,30 @@ defmodule EquuleusWeb.SettingsLiveTest do
 
       render_click(view, "open_edit_preset_modal", %{"id" => to_string(preset.id)})
       assert render(view) =~ "no longer exists"
+    end
+
+    test "an invalid preset keeps the modal open and shows the error under the field", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      view |> element("#add-preset-button") |> render_click()
+
+      view
+      |> form("#preset-form", %{"prompt_preset" => %{"name" => "", "content" => "Some content"}})
+      |> render_submit()
+
+      assert has_element?(view, "#preset-modal[open]")
+      assert has_element?(view, "#preset-form .text-error", "can't be blank")
+    end
+
+    test "shows an empty state when there are no presets", %{conn: conn} do
+      Equuleus.Repo.delete_all(Equuleus.Chat.PromptPreset)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(view, "#prompt-presets-empty")
+      refute has_element?(view, "#prompt-presets")
     end
   end
 

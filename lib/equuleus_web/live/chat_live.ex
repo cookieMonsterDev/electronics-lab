@@ -31,7 +31,6 @@ defmodule EquuleusWeb.ChatLive do
      |> stream(:messages, [])
      |> assign(
        conversation: nil,
-       composer_key: System.unique_integer([:positive]),
        prompt_presets: prompt_presets,
        selected_prompt_preset_id: default_prompt_preset_id(prompt_presets),
        streaming: false,
@@ -132,7 +131,8 @@ defmodule EquuleusWeb.ChatLive do
            reset: true
          )
          |> attach_active_run()
-         |> assign_chat_nav_path()}
+         |> assign_chat_nav_path()
+         |> push_event("chat:scroll-bottom", %{})}
     end
   end
 
@@ -262,9 +262,10 @@ defmodule EquuleusWeb.ChatLive do
          streaming: true,
          agent_ref: agent_ref,
          agent_task_pid: agent_task_pid,
-         turn_texts: %{"turn-0" => ""},
-         composer_key: System.unique_integer([:positive])
-       )}
+         turn_texts: %{"turn-0" => ""}
+       )
+       |> push_event("composer:reset", %{})
+       |> push_event("chat:scroll-bottom", %{})}
     end
   end
 
@@ -524,8 +525,7 @@ defmodule EquuleusWeb.ChatLive do
      socket
      |> clear_streaming_placeholders()
      |> stream_insert(:messages, error_message(error_text))
-     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})
-     |> put_flash(:error, "The assistant hit an error.")}
+     |> assign(streaming: false, agent_ref: nil, agent_task_pid: nil, turn_texts: %{})}
   end
 
   def handle_info({:agent_error, _ref, _reason}, socket), do: {:noreply, socket}
@@ -825,6 +825,7 @@ defmodule EquuleusWeb.ChatLive do
         <div
           id="messages"
           phx-update="stream"
+          phx-hook="ChatScroll"
           class="mx-auto w-full max-w-3xl flex-1 space-y-5 overflow-y-auto px-4 py-4"
         >
           <div
@@ -847,7 +848,7 @@ defmodule EquuleusWeb.ChatLive do
 
         <.form
           for={to_form(%{})}
-          id={"composer-#{@composer_key}"}
+          id="composer"
           phx-submit="send_message"
           phx-change="validate"
           phx-drop-target={@uploads.attachment.ref}
@@ -868,7 +869,7 @@ defmodule EquuleusWeb.ChatLive do
                 type="button"
                 phx-click="cancel_upload"
                 phx-value-ref={entry.ref}
-                aria-label="Remove attachment"
+                aria-label="Remove file"
               >
                 <.icon name="hero-x-mark" class="size-3" />
               </button>
@@ -882,14 +883,13 @@ defmodule EquuleusWeb.ChatLive do
           </div>
 
           <div class="rounded-2xl border border-base-300 bg-base-100 shadow-sm focus-within:border-primary/40 focus-within:ring-2 focus-within:ring-primary/15">
-            <label for={"composer-input-#{@composer_key}"} class="sr-only">Message</label>
+            <label for="composer-input" class="sr-only">Message</label>
             <textarea
               name="text"
-              id={"composer-input-#{@composer_key}"}
+              id="composer-input"
               rows="2"
               class="min-h-[2.75rem] w-full resize-none border-0 bg-transparent px-3 pt-3 text-sm outline-none focus:outline-none focus:ring-0"
               placeholder="Ask about a tracked company's financials or filings…"
-              disabled={@streaming}
               phx-hook="ComposerSubmit"
             ></textarea>
 

@@ -31,10 +31,6 @@ defmodule EquuleusWeb.Layouts do
   """
   attr :flash, :map, required: true, doc: "the map of flash messages"
 
-  attr :current_scope, :map,
-    default: nil,
-    doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
-
   attr :active_tab, :atom,
     default: nil,
     doc: "which primary nav item to highlight (:chat, :companies, :materials, :settings)"
@@ -80,10 +76,10 @@ defmodule EquuleusWeb.Layouts do
           >
             <.icon name="lucide-panel-left" class="size-5" />
           </label>
-          <a href="/" class="flex items-center gap-2 text-primary">
+          <.link navigate={~p"/"} class="flex items-center gap-2 text-primary">
             <.logo class="size-6" />
             <span class="text-lg font-semibold tracking-tight">Equuleus</span>
-          </a>
+          </.link>
         </div>
 
         <div class="app-sidebar-collapsed-chrome shrink-0">
@@ -98,10 +94,10 @@ defmodule EquuleusWeb.Layouts do
               >
                 <.icon name="lucide-panel-left" class="size-5" />
               </button>
-              <a href="/" class="flex items-center gap-2 text-primary">
+              <.link navigate={~p"/"} class="flex items-center gap-2 text-primary">
                 <.logo class="size-6" />
                 <span class="text-lg font-semibold tracking-tight">Equuleus</span>
-              </a>
+              </.link>
             </div>
           </div>
         </div>
@@ -132,13 +128,13 @@ defmodule EquuleusWeb.Layouts do
               <.icon name="lucide-panel-left" class="size-5" />
             </button>
 
-            <a
-              href="/"
+            <.link
+              navigate={~p"/"}
               class="flex min-w-0 flex-1 items-center justify-center gap-2 text-primary"
             >
               <.logo class="size-6 shrink-0" />
               <span class="truncate text-lg font-semibold tracking-tight">Equuleus</span>
-            </a>
+            </.link>
 
             <div class="dropdown dropdown-end shrink-0">
               <button
@@ -147,7 +143,7 @@ defmodule EquuleusWeb.Layouts do
                 class="btn btn-ghost btn-square btn-sm text-base-content"
                 aria-label="Open pages menu"
                 aria-haspopup="menu"
-                id="sidebar-settings"
+                id="pages-menu"
               >
                 <.icon name="lucide-menu" class="size-5" />
               </button>
@@ -230,17 +226,32 @@ defmodule EquuleusWeb.Layouts do
   no primary nav (the wizard is one composition, not a dashboard).
   """
   attr :flash, :map, required: true
+
+  attr :show_exit, :boolean,
+    default: false,
+    doc: "offer an \"Exit setup\" link (when re-running an already completed setup)"
+
   slot :inner_block, required: true
 
   def onboarding(assigns) do
     ~H"""
     <div class="flex min-h-dvh flex-col bg-base-200">
       <header class="flex items-center justify-between border-b border-base-300 bg-base-100 px-4 py-3 sm:px-6 lg:px-8">
-        <span class="flex w-fit items-center gap-2 text-primary">
+        <.link navigate={~p"/"} class="flex w-fit items-center gap-2 text-primary">
           <.logo class="size-8" />
           <span class="text-lg font-semibold tracking-tight">Equuleus</span>
-        </span>
-        <.theme_toggle />
+        </.link>
+        <div class="flex items-center gap-2">
+          <.link
+            :if={@show_exit}
+            id="onboarding-exit"
+            navigate={~p"/"}
+            class="btn btn-ghost btn-sm"
+          >
+            Exit setup
+          </.link>
+          <div class="w-36"><.theme_toggle /></div>
+        </div>
       </header>
 
       <main id="main-content" class="flex-1 px-4 py-8 sm:px-6 lg:px-8">

@@ -13,7 +13,8 @@ defmodule EquuleusWeb.MaterialsLive do
      |> assign(
        page_title: "Materials",
        show_add_modal: false,
-       add_mode: :upload
+       add_mode: :upload,
+       subscribed_material_ids: MapSet.new()
      )
      |> allow_upload(:material_file,
        accept: @accepted_extensions,
@@ -37,6 +38,12 @@ defmodule EquuleusWeb.MaterialsLive do
         status: status
       )
 
+    new_ids = MapSet.new(materials, & &1.id)
+
+    if connected?(socket) do
+      sync_subscriptions(socket.assigns.subscribed_material_ids, new_ids)
+    end
+
     {:noreply,
      socket
      |> assign(
@@ -44,10 +51,19 @@ defmodule EquuleusWeb.MaterialsLive do
        sort_by: sort_by,
        sort_dir: sort_dir,
        status: status,
-       materials_count: length(materials)
+       materials_count: length(materials),
+       subscribed_material_ids: new_ids
      )
      |> stream(:materials, materials, reset: true)}
   end
+
+  defp sync_subscriptions(old_ids, new_ids) do
+    Enum.each(MapSet.difference(old_ids, new_ids), &unsubscribe_from_ingest/1)
+    Enum.each(MapSet.difference(new_ids, old_ids), &Materials.subscribe_to_sync/1)
+  end
+
+  defp unsubscribe_from_ingest(material_id),
+    do: Phoenix.PubSub.unsubscribe(Equuleus.PubSub, Materials.sync_topic(material_id))
 
   @impl true
   def handle_event("search", %{"value" => term}, socket) do
@@ -185,25 +201,61 @@ defmodule EquuleusWeb.MaterialsLive do
     end
   end
 
-  defp finish_enqueue(socket, material) do
-    case Materials.enqueue_ingest(material) do
-      {:ok, material} ->
-        {:noreply,
-         socket
-         |> assign(show_add_modal: false, materials_count: socket.assigns.materials_count + 1)
-         |> stream_insert(:materials, material, at: 0)
-         |> put_flash(:info, "Added #{material.title}.")}
-
-      {:error, _reason} ->
-        {:noreply,
-         socket
-         |> assign(show_add_modal: false, materials_count: socket.assigns.materials_count + 1)
-         |> stream_insert(:materials, material, at: 0)
-         |> put_flash(
-           :error,
-           "Added #{material.title}, but couldn't start ingestion. Try again from the material page."
-         )}
+  @impl true
+  def handle_info({:material_ingest, material_id, _message}, socket) do
+    if MapSet.member?(socket.assigns.subscribed_material_ids, material_id) do
+      case Materials.get_material(material_id) do
+        # Deleted from another tab between the broadcast and this handler.
+        nil -> {:noreply, socket}
+        material -> {:noreply, refresh_row(socket, material)}
+      end
+    else
+      {:noreply, socket}
     end
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
+  # Ingest moves a material between statuses, so under a status filter the
+  # row may no longer belong in the list.
+  defp refresh_row(socket, material) do
+    if socket.assigns.status in [nil, ""] or to_string(material.status) == socket.assigns.status do
+      stream_insert(socket, :materials, material)
+    else
+      unsubscribe_from_ingest(material.id)
+
+      socket
+      |> assign(
+        materials_count: socket.assigns.materials_count - 1,
+        subscribed_material_ids:
+          MapSet.delete(socket.assigns.subscribed_material_ids, material.id)
+      )
+      |> stream_delete(:materials, material)
+    end
+  end
+
+  defp finish_enqueue(socket, material) do
+    {flash_kind, flash_message} =
+      case Materials.enqueue_ingest(material) do
+        {:error, _reason} ->
+          {:error,
+           "Added #{material.title}, but couldn't start ingestion. Try again from the material page."}
+
+        {:ok, _material} ->
+          {:info, "Added #{material.title}."}
+      end
+
+    if connected?(socket), do: Materials.subscribe_to_sync(material.id)
+
+    {:noreply,
+     socket
+     |> assign(
+       show_add_modal: false,
+       materials_count: socket.assigns.materials_count + 1,
+       subscribed_material_ids: MapSet.put(socket.assigns.subscribed_material_ids, material.id)
+     )
+     |> stream_insert(:materials, material, at: 0)
+     |> put_flash(flash_kind, flash_message)}
   end
 
   defp build_path(socket, overrides) do
@@ -297,197 +349,208 @@ defmodule EquuleusWeb.MaterialsLive do
         No materials yet. Add a book, article, note, or URL to start building the knowledge base.
       </.empty_state>
 
-      <table :if={@materials_count > 0} class="table table-sm table-zebra">
-        <thead>
-          <tr>
-            <.sortable_th
-              :for={
-                {field, label} <- [
-                  {:title, "Title"},
-                  {:kind, "Kind"},
-                  {:author, "Author"},
-                  {:status, "Status"},
-                  {:inserted_at, "Added"}
-                ]
-              }
-              field={field}
-              label={label}
-              sort_by={@sort_by}
-              sort_dir={@sort_dir}
-            />
-            <th><span class="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        <tbody id="materials" phx-update="stream">
-          <tr :for={{dom_id, material} <- @streams.materials} id={dom_id}>
-            <td>
-              <.link navigate={~p"/materials/#{material.id}"} class="link link-hover">
-                {material.title}
-              </.link>
-            </td>
-            <td>{kind_label(material.kind)}</td>
-            <td>{material.author}</td>
-            <td>
-              <.status_badge tone={material_status_tone(material.status)}>
-                {material.status}
-              </.status_badge>
-            </td>
-            <td>{Calendar.strftime(material.inserted_at, "%Y-%m-%d %H:%M")}</td>
-            <td class="whitespace-nowrap">
-              <button
-                class="btn btn-ghost btn-sm text-error"
-                phx-click="delete"
-                phx-value-id={material.id}
-                data-confirm={"Permanently delete #{material.title}? This removes its ingested data."}
-              >
-                Delete
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div :if={@materials_count > 0} class="overflow-x-auto">
+        <table class="table table-sm table-zebra">
+          <thead>
+            <tr>
+              <.sortable_th
+                :for={
+                  {field, label} <- [
+                    {:title, "Title"},
+                    {:kind, "Kind"},
+                    {:author, "Author"},
+                    {:status, "Status"},
+                    {:inserted_at, "Added"}
+                  ]
+                }
+                field={field}
+                label={label}
+                sort_by={@sort_by}
+                sort_dir={@sort_dir}
+              />
+              <th><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="materials" phx-update="stream">
+            <tr :for={{dom_id, material} <- @streams.materials} id={dom_id}>
+              <td>
+                <.link navigate={~p"/materials/#{material.id}"} class="link link-hover">
+                  {material.title}
+                </.link>
+              </td>
+              <td>{kind_label(material.kind)}</td>
+              <td>{material.author}</td>
+              <td>
+                <.status_badge tone={material_status_tone(material.status)}>
+                  {material.status}
+                </.status_badge>
+              </td>
+              <td>{format_timestamp(material.inserted_at)}</td>
+              <td class="whitespace-nowrap">
+                <button
+                  class="btn btn-ghost btn-sm text-error"
+                  phx-click="delete"
+                  phx-value-id={material.id}
+                  data-confirm={"Permanently delete #{material.title}? This removes its ingested data."}
+                >
+                  Delete
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
-      <dialog id="add-material-modal" class="modal" open={@show_add_modal}>
-        <div class="modal-box">
-          <h3 class="text-lg font-semibold">Add material</h3>
+      <.modal
+        id="add-material-modal"
+        open={@show_add_modal}
+        on_cancel={JS.push("close_add_modal")}
+      >
+        <:title>Add material</:title>
 
-          <div class="join mt-4">
-            <button
-              id="add-mode-upload"
-              type="button"
-              class={["btn btn-sm join-item", @add_mode == :upload && "btn-active"]}
-              phx-click="set_add_mode"
-              phx-value-mode="upload"
-            >
-              Upload file
-            </button>
-            <button
-              id="add-mode-url"
-              type="button"
-              class={["btn btn-sm join-item", @add_mode == :url && "btn-active"]}
-              phx-click="set_add_mode"
-              phx-value-mode="url"
-            >
-              From URL
-            </button>
-          </div>
-
-          <form
-            :if={@add_mode == :upload}
-            id="add-material-upload-form"
-            phx-submit="save_upload"
-            phx-change="validate"
-            class="mt-4 space-y-3"
+        <div class="join mt-4">
+          <button
+            id="add-mode-upload"
+            type="button"
+            class={["btn btn-sm join-item", @add_mode == :upload && "btn-active"]}
+            phx-click="set_add_mode"
+            phx-value-mode="upload"
           >
-            <input
-              id="add-material-upload-title"
-              type="text"
-              name="title"
-              placeholder="Title (optional — defaults to the filename)"
-              class="input input-bordered w-full"
-            />
-            <input
-              id="add-material-upload-author"
-              type="text"
-              name="author"
-              placeholder="Author (optional)"
-              class="input input-bordered w-full"
-            />
-            <select id="add-material-upload-kind" name="kind" class="select select-bordered w-full">
-              <option value="book">Book</option>
-              <option value="article">Article</option>
-              <option value="note">Note</option>
-            </select>
+            Upload file
+          </button>
+          <button
+            id="add-mode-url"
+            type="button"
+            class={["btn btn-sm join-item", @add_mode == :url && "btn-active"]}
+            phx-click="set_add_mode"
+            phx-value-mode="url"
+          >
+            From URL
+          </button>
+        </div>
+
+        <form
+          :if={@add_mode == :upload}
+          id="add-material-upload-form"
+          phx-submit="save_upload"
+          phx-change="validate"
+          class="mt-4 space-y-3"
+        >
+          <input
+            id="add-material-upload-title"
+            type="text"
+            name="title"
+            placeholder="Title (optional — defaults to the filename)"
+            class="input input-bordered w-full"
+          />
+          <input
+            id="add-material-upload-author"
+            type="text"
+            name="author"
+            placeholder="Author (optional)"
+            class="input input-bordered w-full"
+          />
+          <select id="add-material-upload-kind" name="kind" class="select select-bordered w-full">
+            <option value="book">Book</option>
+            <option value="article">Article</option>
+            <option value="note">Note</option>
+          </select>
+
+          <div
+            phx-drop-target={@uploads.material_file.ref}
+            class="rounded-box border border-dashed border-base-300 p-4"
+          >
+            <.live_file_input upload={@uploads.material_file} />
+            <p class="mt-1 text-xs text-base-content/60">PDF, EPUB, TXT, or MD — up to 20MB.</p>
 
             <div
-              phx-drop-target={@uploads.material_file.ref}
-              class="rounded-box border border-dashed border-base-300 p-4"
+              :for={entry <- @uploads.material_file.entries}
+              id={"upload-entry-#{entry.ref}"}
+              class="mt-2 flex items-center gap-2 text-sm"
             >
-              <.live_file_input upload={@uploads.material_file} />
-              <p class="mt-1 text-xs text-base-content/60">PDF, EPUB, TXT, or MD — up to 20MB.</p>
-
-              <div
-                :for={entry <- @uploads.material_file.entries}
-                id={"upload-entry-#{entry.ref}"}
-                class="mt-2 flex items-center gap-2 text-sm"
+              <span class="min-w-0 truncate">{entry.client_name}</span>
+              <progress
+                class="progress progress-primary w-24 shrink-0"
+                value={entry.progress}
+                max="100"
+                aria-label={"Upload progress for #{entry.client_name}"}
               >
-                <span class="truncate">{entry.client_name}</span>
-                <button
-                  type="button"
-                  class="text-error"
-                  phx-click="cancel_upload"
-                  phx-value-ref={entry.ref}
-                  aria-label="Cancel"
-                >
-                  <.icon name="hero-x-mark" class="size-4" />
-                </button>
-              </div>
-
-              <p
-                :for={msg <- upload_error_messages(@uploads.material_file)}
-                class="mt-1 text-xs text-error"
-              >
-                {msg}
-              </p>
-            </div>
-
-            <div class="modal-action">
+                {entry.progress}%
+              </progress>
               <button
-                id="close-add-material-modal-upload"
                 type="button"
-                class="btn btn-sm"
-                phx-click="close_add_modal"
+                class="text-error"
+                phx-click="cancel_upload"
+                phx-value-ref={entry.ref}
+                aria-label="Remove file"
               >
-                Cancel
+                <.icon name="hero-x-mark" class="size-4" />
               </button>
-              <.button id="submit-add-material-upload">Add</.button>
             </div>
-          </form>
 
-          <form
-            :if={@add_mode == :url}
-            id="add-material-url-form"
-            phx-submit="save_url"
-            class="mt-4 space-y-3"
-          >
-            <input
-              id="add-material-url-title"
-              type="text"
-              name="title"
-              placeholder="Title (optional — defaults to the URL)"
-              class="input input-bordered w-full"
-            />
-            <input
-              id="add-material-url-author"
-              type="text"
-              name="author"
-              placeholder="Author (optional)"
-              class="input input-bordered w-full"
-            />
-            <input
-              id="add-material-url-source"
-              type="url"
-              name="source_url"
-              placeholder="https://…"
-              required
-              class="input input-bordered w-full"
-            />
+            <p
+              :for={msg <- upload_error_messages(@uploads.material_file)}
+              class="mt-1 text-xs text-error"
+            >
+              {msg}
+            </p>
+          </div>
 
-            <div class="modal-action">
-              <button
-                id="close-add-material-modal-url"
-                type="button"
-                class="btn btn-sm"
-                phx-click="close_add_modal"
-              >
-                Cancel
-              </button>
-              <.button id="submit-add-material-url">Add</.button>
-            </div>
-          </form>
-        </div>
-        <button class="modal-backdrop" phx-click="close_add_modal" aria-label="Close"></button>
-      </dialog>
+          <div class="modal-action">
+            <button
+              id="close-add-material-modal-upload"
+              type="button"
+              class="btn btn-sm"
+              phx-click="close_add_modal"
+            >
+              Cancel
+            </button>
+            <.button id="submit-add-material-upload" phx-disable-with="Adding…">Add</.button>
+          </div>
+        </form>
+
+        <form
+          :if={@add_mode == :url}
+          id="add-material-url-form"
+          phx-submit="save_url"
+          class="mt-4 space-y-3"
+        >
+          <input
+            id="add-material-url-title"
+            type="text"
+            name="title"
+            placeholder="Title (optional — defaults to the URL)"
+            class="input input-bordered w-full"
+          />
+          <input
+            id="add-material-url-author"
+            type="text"
+            name="author"
+            placeholder="Author (optional)"
+            class="input input-bordered w-full"
+          />
+          <input
+            id="add-material-url-source"
+            type="url"
+            name="source_url"
+            placeholder="https://…"
+            required
+            class="input input-bordered w-full"
+          />
+
+          <div class="modal-action">
+            <button
+              id="close-add-material-modal-url"
+              type="button"
+              class="btn btn-sm"
+              phx-click="close_add_modal"
+            >
+              Cancel
+            </button>
+            <.button id="submit-add-material-url" phx-disable-with="Adding…">Add</.button>
+          </div>
+        </form>
+      </.modal>
     </Layouts.app>
     """
   end

@@ -45,7 +45,7 @@ defmodule EquuleusWeb.ChatComponents do
         @role == :user &&
           "ml-auto w-fit max-w-[min(85%,36rem)] rounded-2xl bg-base-300/70 px-3.5 py-2",
         @role == :assistant &&
-          "max-w-[min(100%,42rem)] leading-7 [&_p+_p]:mt-4 [&_ul]:mt-3 [&_ul]:list-disc [&_ul]:space-y-2.5 [&_ul]:pl-5 [&_ol]:mt-3 [&_ol]:list-decimal [&_ol]:space-y-2.5 [&_ol]:pl-5 [&_li]:marker:text-accent [&_ul+_p]:mt-4 [&_ol+_p]:mt-4 [&_p+_ul]:mt-3 [&_p+_ol]:mt-3",
+          "chat-prose max-w-[min(100%,42rem)] min-w-0",
         @class
       ]}
       data-role={@role}

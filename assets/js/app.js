@@ -1,22 +1,3 @@
-// If you want to use Phoenix channels, run `mix help phx.gen.channel`
-// to get started and then uncomment the line below.
-// import "./user_socket.js"
-
-// You can include dependencies in two ways.
-//
-// The simplest option is to put them in assets/vendor and
-// import them using relative paths:
-//
-//     import "../vendor/some-package.js"
-//
-// Alternatively, you can `npm install some-package --prefix assets` and import
-// them using a path starting with the package name:
-//
-//     import "some-package"
-//
-// If you have dependencies that try to import CSS, esbuild will generate a separate `app.css` file.
-// To load it, simply add a second `<link>` to your `root.html.heex` file.
-
 // Include phoenix_html to handle method=PUT/DELETE in forms and buttons.
 import "phoenix_html"
 // Establish Phoenix Socket and LiveView configuration.
@@ -25,15 +6,54 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/equuleus"
 import topbar from "../vendor/topbar"
 
+// Distance (px) from the bottom within which the thread counts as "following"
+// new output; scrolling further up stops auto-scroll until the user returns.
+const FOLLOW_THRESHOLD = 80
+
 const Hooks = {
   ComposerSubmit: {
     mounted() {
       this.el.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && !e.shiftKey) {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
           e.preventDefault()
           this.el.form.requestSubmit()
         }
       })
+      // The server pushes this only once it accepted the message, so text
+      // typed while a reply is still streaming is never discarded.
+      this.handleEvent("composer:reset", () => {
+        this.el.value = ""
+        this.el.focus()
+      })
+    },
+  },
+
+  ChatScroll: {
+    mounted() {
+      this.following = true
+      this.el.addEventListener("scroll", () => {
+        const {scrollHeight, scrollTop, clientHeight} = this.el
+        this.following = scrollHeight - scrollTop - clientHeight < FOLLOW_THRESHOLD
+      }, {passive: true})
+
+      // Stream inserts patch children without updating the container itself,
+      // so `updated()` alone would miss streamed tokens.
+      this.observer = new MutationObserver(() => {
+        if (this.following) this.scrollToBottom()
+      })
+      this.observer.observe(this.el, {childList: true, subtree: true, characterData: true})
+
+      this.handleEvent("chat:scroll-bottom", () => {
+        this.following = true
+        this.scrollToBottom()
+      })
+      this.scrollToBottom()
+    },
+    destroyed() {
+      this.observer?.disconnect()
+    },
+    scrollToBottom() {
+      this.el.scrollTop = this.el.scrollHeight
     },
   },
 }
@@ -46,7 +66,8 @@ const liveSocket = new LiveSocket("/live", Socket, {
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+// Brand primary (oklch(52% 0.15 350)); canvas colour stops need a plain hex.
+topbar.config({barColors: {0: "#a23b67"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 

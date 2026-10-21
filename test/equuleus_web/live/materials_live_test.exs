@@ -70,6 +70,31 @@ defmodule EquuleusWeb.MaterialsLiveTest do
     refute has_element?(view, "#materials-#{pending.id}")
   end
 
+  test "live-updates a row's status when the ingest worker broadcasts", %{conn: conn} do
+    book = create_material!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/materials")
+    assert has_element?(view, "#materials-#{book.id} .badge", "pending")
+
+    {:ok, _} = Materials.update_status(book, :ready)
+    Materials.broadcast_sync(book.id, {:material_ingest, book.id, :done})
+
+    assert has_element?(view, "#materials-#{book.id} .badge", "ready")
+  end
+
+  test "drops a row from a status filter it no longer matches after ingest", %{conn: conn} do
+    book = create_material!(%{})
+
+    {:ok, view, _html} = live(conn, ~p"/materials?status=pending")
+    assert has_element?(view, "#materials-#{book.id}")
+
+    {:ok, _} = Materials.update_status(book, :ready)
+    Materials.broadcast_sync(book.id, {:material_ingest, book.id, :done})
+
+    refute has_element?(view, "#materials-#{book.id}")
+    assert has_element?(view, "#materials-empty")
+  end
+
   test "set_add_mode ignores an unrecognized mode instead of crashing", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/materials")
 

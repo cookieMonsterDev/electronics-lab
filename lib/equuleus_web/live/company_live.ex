@@ -86,9 +86,15 @@ defmodule EquuleusWeb.CompanyLive do
       filings: filings,
       ingested_filing_ids: RAG.ingested_filing_ids(Enum.map(filings, & &1.id)),
       knowledge_base_document_count: RAG.filing_document_count(company.id),
-      syncing_step: socket.assigns[:syncing_step]
+      syncing_step: socket.assigns[:syncing_step] || initial_syncing_step(company.sync_state)
     )
   end
+
+  # Opened mid-sync: show a step line until the worker's next broadcast
+  # names the actual step.
+  defp initial_syncing_step("queued"), do: :queued
+  defp initial_syncing_step("running"), do: :running
+  defp initial_syncing_step(_sync_state), do: nil
 
   defp company_meta_description(company) do
     [company.ticker, company.sic_description]
@@ -106,6 +112,7 @@ defmodule EquuleusWeb.CompanyLive do
   defp step_label(:facts), do: "Fetching financial facts…"
   defp step_label(:filings), do: "Fetching & embedding filings into the knowledge base…"
   defp step_label(:queued), do: "Queued…"
+  defp step_label(:running), do: "Syncing…"
   defp step_label(nil), do: nil
 
   # Renders a fact's value in a human-readable form: large USD/share counts
@@ -301,7 +308,7 @@ defmodule EquuleusWeb.CompanyLive do
           Last sync failed: {@company.sync_error}
         </p>
         <p :if={@company.last_synced_at} class="text-sm text-base-content/65">
-          Last synced {Calendar.strftime(@company.last_synced_at, "%Y-%m-%d %H:%M")} UTC
+          Last synced {format_timestamp(@company.last_synced_at)}
         </p>
       </div>
 
@@ -315,7 +322,13 @@ defmodule EquuleusWeb.CompanyLive do
             <:item title="Fiscal year end">{@company.fiscal_year_end}</:item>
             <:item title="State of incorporation">{@company.state_of_incorporation}</:item>
             <:item title="Website">
-              <a :if={@company.website} href={@company.website} target="_blank" class="link">
+              <a
+                :if={@company.website}
+                href={@company.website}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="link"
+              >
                 {@company.website}
               </a>
             </:item>
@@ -408,6 +421,7 @@ defmodule EquuleusWeb.CompanyLive do
                       :if={filing.primary_doc_url}
                       href={filing.primary_doc_url}
                       target="_blank"
+                      rel="noopener noreferrer"
                       class="link"
                     >
                       View <.icon name="hero-arrow-top-right-on-square" class="size-3" />

@@ -4,7 +4,6 @@ defmodule EquuleusWeb.MaterialLive do
   alias Equuleus.Materials
   alias Equuleus.Materials.Labels
   alias Equuleus.RAG
-  alias Equuleus.Workers.MaterialIngest
 
   @preview_chars 1000
 
@@ -19,18 +18,13 @@ defmodule EquuleusWeb.MaterialLive do
 
       material ->
         if connected?(socket), do: Materials.subscribe_to_sync(material.id)
-        {:ok, assign_material_data(socket, material)}
+        {:ok, socket |> assign(reprocess_queued?: false) |> assign_material_data(material)}
     end
   end
 
   @impl true
   def handle_event("reprocess", _params, socket) do
-    material = socket.assigns.material
-
-    with {:ok, _job} <- Oban.insert(MaterialIngest.new(%{"material_id" => material.id})),
-         {:ok, material} <- Materials.update_status(material, :processing) do
-      {:noreply, assign(socket, material: material)}
-    else
+    case Materials.enqueue_ingest(socket.assigns.material) do
       {:error, reason} ->
         {:noreply,
          put_flash(
@@ -38,6 +32,9 @@ defmodule EquuleusWeb.MaterialLive do
            :error,
            "Couldn't queue re-processing: #{EquuleusWeb.LLMErrorMessage.format(reason)}"
          )}
+
+      {:ok, _material} ->
+        {:noreply, socket |> assign(reprocess_queued?: true) |> refresh()}
     end
   end
 
@@ -61,7 +58,7 @@ defmodule EquuleusWeb.MaterialLive do
         {:material_ingest, id, message},
         %{assigns: %{material: %{id: id}}} = socket
       ) do
-    {:noreply, apply_ingest_message(socket, message)}
+    {:noreply, socket |> assign(reprocess_queued?: false) |> apply_ingest_message(message)}
   end
 
   def handle_info({:material_ingest, _other_id, _message}, socket), do: {:noreply, socket}
@@ -115,6 +112,16 @@ defmodule EquuleusWeb.MaterialLive do
 
   defp processing?(material), do: material.status == :processing
 
+  defp busy?(material, queued?), do: queued? or processing?(material)
+
+  defp reprocess_label(material, queued?) do
+    cond do
+      processing?(material) -> "Processing…"
+      queued? -> "Queued…"
+      true -> "Update data"
+    end
+  end
+
   defp material_status_tone(status), do: Labels.status_tone(status)
   defp kind_label(kind), do: Labels.kind_label(kind)
 
@@ -132,12 +139,17 @@ defmodule EquuleusWeb.MaterialLive do
           <.link navigate={~p"/materials"} class="btn btn-ghost btn-sm">
             <.icon name="hero-arrow-left" class="size-4" /> Back
           </.link>
-          <.button id="reprocess-button" phx-click="reprocess" disabled={processing?(@material)}>
+          <.button
+            id="reprocess-button"
+            phx-click="reprocess"
+            phx-disable-with="Queueing…"
+            disabled={busy?(@material, @reprocess_queued?)}
+          >
             <.icon
               name="hero-arrow-path"
-              class={["size-4", processing?(@material) && "animate-spin"]}
+              class={["size-4", busy?(@material, @reprocess_queued?) && "animate-spin"]}
             />
-            {if processing?(@material), do: "Processing…", else: "Re-process"}
+            {reprocess_label(@material, @reprocess_queued?)}
           </.button>
           <button
             id="delete-material-button"
@@ -173,11 +185,17 @@ defmodule EquuleusWeb.MaterialLive do
             <:item title="Kind">{kind_label(@material.kind)}</:item>
             <:item title="Author">{@material.author}</:item>
             <:item title="Source URL">
-              <a :if={@material.source_url} href={@material.source_url} target="_blank" class="link">
+              <a
+                :if={@material.source_url}
+                href={@material.source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                class="link"
+              >
                 {@material.source_url}
               </a>
             </:item>
-            <:item title="Added">{Calendar.strftime(@material.inserted_at, "%Y-%m-%d %H:%M")}</:item>
+            <:item title="Added">{format_timestamp(@material.inserted_at)}</:item>
           </.list>
         </.panel>
 

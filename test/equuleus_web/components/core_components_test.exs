@@ -17,20 +17,39 @@ defmodule EquuleusWeb.CoreComponentsTest do
     assert html =~ "ready"
   end
 
-  test "modal renders title and open attribute" do
+  test "an open modal is labelled, traps focus and closes on Escape" do
     assigns = %{}
 
     html =
       rendered_to_string(~H"""
-      <.modal id="demo-modal" open={true}>
+      <.modal id="demo-modal" open={true} on_cancel={Phoenix.LiveView.JS.push("close")}>
         <:title>Confirm</:title>
         <p>Body</p>
       </.modal>
       """)
 
     assert html =~ ~s(id="demo-modal")
-    assert html =~ "Confirm"
+    assert html =~ ~s(aria-modal="true")
+    assert html =~ ~s(aria-labelledby="demo-modal-title")
+    assert html =~ ~s(id="demo-modal-title")
+    assert html =~ ~s(phx-key="escape")
+    assert html =~ ~s(phx-hook="Phoenix.FocusWrap")
     assert html =~ "Body"
+  end
+
+  test "a closed modal renders no content or key bindings" do
+    assigns = %{}
+
+    html =
+      rendered_to_string(~H"""
+      <.modal id="demo-modal" open={false} on_cancel={Phoenix.LiveView.JS.push("close")}>
+        <:title>Confirm</:title>
+        <p>Body</p>
+      </.modal>
+      """)
+
+    refute html =~ "Body"
+    refute html =~ "phx-window-keydown"
   end
 
   test "sortable_th renders the active sort indicator" do

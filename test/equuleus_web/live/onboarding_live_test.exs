@@ -104,6 +104,108 @@ defmodule EquuleusWeb.OnboardingLiveTest do
     assert Materials.materials_dir() == Path.expand(materials_dir)
   end
 
+  defp go_to_step(view, step) do
+    Enum.each(1..step, fn _ -> view |> element("#onboarding-next") |> render_click() end)
+    view
+  end
+
+  defp finish(view, conn) do
+    view = go_to_step(view, 4 - current_step_index(view))
+
+    {:ok, _view, _html} =
+      view
+      |> element("#onboarding-finish")
+      |> render_click()
+      |> follow_redirect(conn, ~p"/")
+  end
+
+  defp current_step_index(view) do
+    Enum.find_index(
+      ~w(welcome data edgar ai finish),
+      &has_element?(view, "#onboarding-step-#{&1}")
+    )
+  end
+
+  test "the EDGAR preview follows every email change and clears with the email", %{conn: conn} do
+    Settings.put(Config.settings_key(Equuleus.Edgar, :user_agent), "")
+    Settings.put(Config.settings_key(Equuleus.Scraper, :user_agent), "")
+
+    {:ok, view, _html} = live(conn, ~p"/welcome")
+    go_to_step(view, 2)
+
+    view |> form("#edgar-draft-form", %{"edgar_email" => "a@example.com"}) |> render_change()
+    assert has_element?(view, "#edgar-ua-preview", "Equuleus (a@example.com)")
+
+    view |> form("#edgar-draft-form", %{"edgar_email" => "b@example.com"}) |> render_change()
+    assert has_element?(view, "#edgar-ua-preview", "Equuleus (b@example.com)")
+
+    view |> form("#edgar-draft-form", %{"edgar_email" => ""}) |> render_change()
+    refute has_element?(view, "#edgar-ua-preview")
+
+    view |> form("#edgar-draft-form", %{"edgar_email" => "c@example.com"}) |> render_change()
+    finish(view, conn)
+
+    assert Config.get(Equuleus.Edgar, :user_agent) == "Equuleus (c@example.com)"
+    assert Config.get(Equuleus.Scraper, :user_agent) == "Equuleus (c@example.com)"
+  end
+
+  describe "provider settings on Finish" do
+    alias Equuleus.LLM.Backend.Ollama
+    alias Equuleus.Settings.Setting
+
+    import Ecto.Query, only: [from: 2]
+
+    setup do
+      key = Config.settings_key(Ollama, :chat_model)
+      clear = fn -> Equuleus.Repo.delete_all(from(s in Setting, where: s.key == ^key)) end
+
+      clear.()
+      Settings.clear_cache()
+
+      on_exit(fn ->
+        clear.()
+        Settings.clear_cache()
+      end)
+
+      %{key: key}
+    end
+
+    test "seeded values are not persisted, so env/app config keeps applying", %{
+      conn: conn,
+      key: key
+    } do
+      {:ok, view, _html} = live(conn, ~p"/welcome")
+      finish(view, conn)
+
+      assert Equuleus.Repo.get_by(Setting, key: key) == nil
+    end
+
+    test "values the user changed are persisted", %{conn: conn, key: key} do
+      {:ok, view, _html} = live(conn, ~p"/welcome")
+      go_to_step(view, 3)
+
+      view
+      |> form("#provider-form-ollama", %{"field" => %{"chat_model" => "custom-model"}})
+      |> render_submit()
+
+      finish(view, conn)
+
+      assert Settings.get(key) == "custom-model"
+    end
+  end
+
+  test "Exit setup is offered only once onboarding was completed", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/welcome")
+    refute has_element?(view, "#onboarding-exit")
+    assert has_element?(view, "header a[href='/']", "Equuleus")
+
+    Settings.put("onboarding_completed", true)
+    {:ok, view, _html} = live(conn, ~p"/welcome")
+
+    assert {:ok, _home, _html} =
+             view |> element("#onboarding-exit") |> render_click() |> follow_redirect(conn, ~p"/")
+  end
+
   test "data step exposes PathPicker controls for create/open in web mode", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/welcome")
     view |> element("#onboarding-next") |> render_click()
