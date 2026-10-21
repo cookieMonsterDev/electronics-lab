@@ -9,17 +9,38 @@ defmodule Equuleus.Scraper do
   precedence — enough to respect an unambiguous disallow, in the same
   fair-access spirit as `Equuleus.Edgar`'s SEC rate limiting).
 
+  ## Outbound URL guard
+
+  Every request (the page, its robots.txt, and each redirect hop) goes
+  through `validate_url/1`, which allows only `http`/`https` URLs and rejects
+  hosts that obviously point at the local machine or network: `localhost`,
+  `*.localhost`, `*.local`, and literal IPv4/IPv6 addresses in the
+  unspecified, loopback, private, carrier-grade NAT, link-local,
+  unique-local, multicast, and reserved ranges (including IPv4-mapped IPv6
+  and shorthand/numeric IPv4 forms such as `127.1` or `2130706433`).
+  Redirects are followed manually (at most 5 hops) so each hop is re-checked.
+
+  Not covered: hostnames are *not* resolved before connecting, so a public
+  DNS name that resolves to a private address (or DNS rebinding) is not
+  blocked. This keeps the check pure and the test suite offline.
+
   Configured under `config :equuleus, Equuleus.Scraper` with `:user_agent`
   (from `SCRAPER_USER_AGENT`) and optional `:req_options` (merged into every
   request; used in tests to inject a `Req.Test` plug).
   """
 
+  import Bitwise
+
   alias Equuleus.HttpUtils
+
+  @max_redirects 5
+  @redirect_statuses [301, 302, 303, 307, 308]
 
   @doc """
   Fetches `url` and extracts its readable text (drops script/style/nav/
   header/footer, keeps the rest). Returns `{:error, :disallowed_by_robots_txt}`
-  if the host's robots.txt blanket-disallows the path.
+  if the host's robots.txt blanket-disallows the path, and
+  `{:error, {:blocked_url, reason}}` for URLs rejected by `validate_url/1`.
 
   Streams the page body and aborts once `:max_bytes` (default 25 MB) is
   exceeded — `{:error, {:body_too_large, bytes_seen}}`. Malformed HTML is
@@ -28,17 +49,63 @@ defmodule Equuleus.Scraper do
   def fetch_article(url, opts \\ []) do
     max_bytes = Keyword.get(opts, :max_bytes, HttpUtils.default_max_body_bytes())
 
-    with :ok <- check_robots(url, opts, max_bytes),
+    with {:ok, uri} <- validate_url(url),
+         :ok <- check_robots(uri, opts, max_bytes),
          {:ok, html} <- get(url, opts, max_bytes),
          {:ok, text} <- extract_text(html) do
       {:ok, text}
     end
   end
 
-  defp check_robots(url, opts, max_bytes) do
-    uri = URI.parse(url)
+  @doc """
+  Checks that `url` is safe to fetch (see "Outbound URL guard" in the
+  moduledoc). Returns `{:ok, %URI{}}` or `{:error, {:blocked_url, reason}}`.
+  """
+  @spec validate_url(String.t()) :: {:ok, URI.t()} | {:error, {:blocked_url, atom()}}
+  def validate_url(url) when is_binary(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme}} when scheme not in ["http", "https"] ->
+        {:error, {:blocked_url, :unsupported_scheme}}
 
-    case get("#{uri.scheme}://#{uri.authority}/robots.txt", opts, max_bytes) do
+      {:ok, %URI{host: host} = uri} when is_binary(host) and host != "" ->
+        if blocked_host?(host), do: {:error, {:blocked_url, :private_host}}, else: {:ok, uri}
+
+      _ ->
+        {:error, {:blocked_url, :invalid_url}}
+    end
+  end
+
+  defp blocked_host?(host) do
+    host = host |> String.downcase() |> String.trim_trailing(".")
+
+    host == "localhost" or String.ends_with?(host, [".localhost", ".local"]) or
+      case :inet.parse_address(String.to_charlist(host)) do
+        {:ok, ip} -> blocked_ip?(ip)
+        {:error, _} -> false
+      end
+  end
+
+  # IPv4: unspecified/"this network", private, loopback, CGNAT, link-local,
+  # multicast and reserved (224.0.0.0 and above).
+  defp blocked_ip?({a, b, _c, _d}) do
+    a in [0, 10, 127] or a >= 224 or (a == 100 and b in 64..127) or
+      (a == 169 and b == 254) or (a == 172 and b in 16..31) or (a == 192 and b == 168)
+  end
+
+  # IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) IPv6;
+  # `::` and `::1` land here as 0.0.0.0/0.0.0.1, both blocked.
+  defp blocked_ip?({0, 0, 0, 0, 0, prefix, hi, lo}) when prefix in [0, 0xFFFF],
+    do: blocked_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF})
+
+  # IPv6: link-local fe80::/10, unique-local fc00::/7, multicast ff00::/8.
+  defp blocked_ip?({first, _, _, _, _, _, _, _}) do
+    (first &&& 0xFFC0) == 0xFE80 or (first &&& 0xFE00) == 0xFC00 or first >= 0xFF00
+  end
+
+  defp check_robots(uri, opts, max_bytes) do
+    robots_url = URI.to_string(%{uri | path: "/robots.txt", query: nil, fragment: nil})
+
+    case get(robots_url, opts, max_bytes) do
       {:ok, robots_txt} ->
         if allowed?(robots_txt, uri.path || "/"),
           do: :ok,
@@ -101,11 +168,32 @@ defmodule Equuleus.Scraper do
     e -> {:error, {:html_parse_error, Exception.message(e)}}
   end
 
-  defp get(url, opts, max_bytes) do
-    [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
-    |> Keyword.merge(req_options(opts))
-    |> HttpUtils.request_capped(max_bytes)
-    |> handle_response()
+  defp get(url, opts, max_bytes, redirects_left \\ @max_redirects) do
+    with {:ok, uri} <- validate_url(url) do
+      [url: url, headers: [{"user-agent", user_agent(opts)}], retry: :safe_transient]
+      |> Keyword.merge(req_options(opts))
+      |> Keyword.put(:redirect, false)
+      |> HttpUtils.request_capped(max_bytes)
+      |> case do
+        {:ok, %Req.Response{status: status} = response} when status in @redirect_statuses ->
+          follow_redirect(uri, response, opts, max_bytes, redirects_left)
+
+        result ->
+          handle_response(result)
+      end
+    end
+  end
+
+  defp follow_redirect(_uri, _response, _opts, _max_bytes, 0), do: {:error, :too_many_redirects}
+
+  defp follow_redirect(uri, response, opts, max_bytes, redirects_left) do
+    case Req.Response.get_header(response, "location") do
+      [location | _] ->
+        uri |> URI.merge(location) |> URI.to_string() |> get(opts, max_bytes, redirects_left - 1)
+
+      [] ->
+        handle_response({:ok, response})
+    end
   end
 
   defp handle_response({:ok, %Req.Response{status: 200, body: body}}), do: {:ok, body}

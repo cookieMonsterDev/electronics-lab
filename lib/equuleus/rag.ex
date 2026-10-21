@@ -11,6 +11,7 @@ defmodule Equuleus.RAG do
 
   import Ecto.Query, warn: false
 
+  alias Equuleus.Chat.Message
   alias Equuleus.Config
   alias Equuleus.EctoHelpers
   alias Equuleus.LLM
@@ -29,13 +30,21 @@ defmodule Equuleus.RAG do
   # matter, only the length of the vector the backend hands back for it.
   @probe_text "equuleus embedding dimension probe"
 
+  # Sources that own exactly one document: re-ingesting changed content
+  # replaces the previous document. A chat message can carry several
+  # attachments (all with `source_id` = the message id), so `:chat_upload`
+  # documents are only deduped by content hash, never replaced.
+  @single_document_sources [:filing, :material]
+
   @doc """
   Ingests one filing's raw HTML: dedupes by `{source_type, source_id,
   content_hash}`, splits it into sections, chunks, embeds, and stores the
   result. Returns `{:ok, {document, :inserted | :unchanged}}` —
   `:unchanged` when a document for this filing with the same `content_hash`
   already exists (the filing's HTML hasn't changed since the last ingest,
-  so re-embedding is skipped).
+  so re-embedding is skipped). When the content did change, the filing's
+  previous document (chunks and embeddings included) is replaced in the
+  same transaction.
   """
   def ingest_filing(filing, html, opts \\ []) do
     ingest(
@@ -97,15 +106,22 @@ defmodule Equuleus.RAG do
            content_hash: content_hash
          ) do
       %Document{} = document -> {:ok, {document, :unchanged}}
-      nil -> insert_document(content_hash, sections_fn, attrs_fn, opts)
+      nil -> insert_document(source_type, source_id, content_hash, sections_fn, attrs_fn, opts)
     end
   end
 
-  defp insert_document(content_hash, sections_fn, attrs_fn, opts) do
+  defp insert_document(source_type, source_id, content_hash, sections_fn, attrs_fn, opts) do
     chunks = sections_fn.() |> Chunker.chunk_sections(opts)
 
     with {:ok, embeddings} <- embed_chunks(chunks, opts) do
       Repo.transaction(fn ->
+        if source_type in @single_document_sources do
+          case delete_source_document(source_type, source_id) do
+            :ok -> :ok
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end
+
         attrs = attrs_fn.(content_hash, chunks)
 
         case %Document{} |> Document.changeset(attrs) |> Repo.insert() do
@@ -299,10 +315,6 @@ defmodule Equuleus.RAG do
       params
     )
   end
-
-  @doc "Re-embeds a single existing chunk (by id). A thin wrapper over `reembed_chunks/1`."
-  @spec reembed_chunk(integer()) :: :ok | {:error, term()}
-  def reembed_chunk(chunk_id), do: reembed_chunks([chunk_id])
 
   @doc """
   Re-embeds a batch of existing chunks (by id) in one `LLM.embed/2` call
@@ -640,10 +652,24 @@ defmodule Equuleus.RAG do
   the material hasn't been ingested yet, e.g. still `:pending` or `:error`).
   """
   def material_document(material_id) do
-    case Repo.get_by(Document, source_type: :material, source_id: material_id) do
+    case latest_source_document(:material, material_id) do
       nil -> nil
       document -> Repo.preload(document, :chunks)
     end
+  end
+
+  # Databases written before re-ingest replaced the previous document can
+  # still hold several documents per filing/material; the newest wins.
+  defp latest_source_document(source_type, source_id) do
+    source_type
+    |> source_documents_query(source_id)
+    |> order_by([d], desc: d.id)
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  defp source_documents_query(source_type, source_id) do
+    where(Document, [d], d.source_type == ^source_type and d.source_id == ^source_id)
   end
 
   @doc """
@@ -656,7 +682,7 @@ defmodule Equuleus.RAG do
   never matched that section (e.g. irregular filing formatting).
   """
   def filing_section(filing_id, section) do
-    case Repo.get_by(Document, source_type: :filing, source_id: filing_id) do
+    case latest_source_document(:filing, filing_id) do
       nil ->
         {:error, :not_ingested}
 
@@ -682,16 +708,21 @@ defmodule Equuleus.RAG do
   end
 
   @doc """
-  Deletes the ingested document (and its chunks/embeddings) for a given
-  `source_type`/`source_id`, if one exists — used before deleting a
-  material outright, since `documents.source_id` isn't a real foreign key
-  and so isn't cleaned up by cascade.
+  Deletes every ingested document (and its chunks/embeddings) for a given
+  `source_type`/`source_id` — used before deleting a material outright,
+  since `documents.source_id` isn't a real foreign key and so isn't cleaned
+  up by cascade, and when re-ingesting changed content.
   """
   def delete_source_document(source_type, source_id) do
-    case Repo.get_by(Document, source_type: source_type, source_id: source_id) do
-      nil -> :ok
-      document -> delete_document(document)
-    end
+    source_type
+    |> source_documents_query(source_id)
+    |> Repo.all()
+    |> Enum.reduce_while(:ok, fn document, :ok ->
+      case delete_document(document) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   defp delete_document(document) do
@@ -743,7 +774,8 @@ defmodule Equuleus.RAG do
     * `:k` — candidate pool size before filtering (default `limit * 3`)
     * `:company_id` — restrict to one company's documents
     * `:source_type` — restrict to `:filing` | `:material` | `:chat_upload`
-    * `:keyword` — additionally require this substring in the chunk text
+    * `:conversation_id` — restrict `:chat_upload` documents to attachments
+      of messages in this conversation (other source types are unaffected)
 
   When relational filters are set and the first pass under-fills `:limit`,
   the candidate pool is widened once (up to `min(k * 5, 500)`) so a
@@ -779,7 +811,7 @@ defmodule Equuleus.RAG do
   end
 
   defp filtered_search?(opts),
-    do: opts[:company_id] != nil or opts[:source_type] != nil or opts[:keyword] != nil
+    do: Enum.any?([:company_id, :source_type, :conversation_id], &(opts[&1] != nil))
 
   defp knn_chunk_ids(_query_embedding, k) when k <= 0, do: {:ok, []}
 
@@ -803,7 +835,7 @@ defmodule Equuleus.RAG do
       |> join(:inner, [c], d in Document, on: d.id == c.document_id)
       |> filter_company(opts[:company_id])
       |> filter_source_type(opts[:source_type])
-      |> filter_keyword(opts[:keyword])
+      |> filter_conversation(opts[:conversation_id])
       |> select([c, d], {c.id, %{chunk: c, document: d}})
       |> Repo.all()
       |> Map.new()
@@ -822,8 +854,16 @@ defmodule Equuleus.RAG do
   defp filter_source_type(query, source_type),
     do: where(query, [c, d], d.source_type == ^source_type)
 
-  defp filter_keyword(query, nil), do: query
+  defp filter_conversation(query, nil), do: query
 
-  defp filter_keyword(query, keyword),
-    do: where(query, [c, d], like(c.text, ^"%#{keyword}%"))
+  defp filter_conversation(query, conversation_id) do
+    message_ids =
+      from(m in Message, where: m.conversation_id == ^conversation_id, select: m.id)
+
+    where(
+      query,
+      [c, d],
+      d.source_type != :chat_upload or d.source_id in subquery(message_ids)
+    )
+  end
 end

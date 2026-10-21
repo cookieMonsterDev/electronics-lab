@@ -30,6 +30,20 @@ defmodule Equuleus.MaterialsTest do
     assert %{kind: ["can't be blank"], title: ["can't be blank"]} = errors_on(changeset)
   end
 
+  test "create_material/1 only accepts http(s) source URLs with a host" do
+    for url <- ["example.com/a", "javascript:alert(1)", "file:///etc/passwd", "https://"] do
+      assert {:error, changeset} =
+               Materials.create_material(material_attrs(%{kind: :url, source_url: url}))
+
+      assert %{source_url: [_]} = errors_on(changeset)
+    end
+
+    assert {:ok, _} =
+             Materials.create_material(
+               material_attrs(%{kind: :url, source_url: "https://example.com/a"})
+             )
+  end
+
   test "list_materials/1 filters by search across title and author" do
     {:ok, book} =
       Materials.create_material(material_attrs(%{author: "Benjamin Graham"}))
@@ -44,6 +58,17 @@ defmodule Equuleus.MaterialsTest do
 
     assert [found] = Materials.list_materials(search: "graham")
     assert found.id == book.id
+  end
+
+  test "list_materials/1 treats % and _ in the search term literally" do
+    {:ok, discount} = Materials.create_material(material_attrs(%{title: "50% off_season"}))
+    {:ok, _other} = Materials.create_material(material_attrs(%{title: "500 offseason"}))
+
+    assert [found] = Materials.list_materials(search: "50%")
+    assert found.id == discount.id
+
+    assert [found] = Materials.list_materials(search: "off_")
+    assert found.id == discount.id
   end
 
   test "list_materials/1 filters by status and sorts" do
@@ -104,12 +129,15 @@ defmodule Equuleus.MaterialsTest do
     assert_raise Ecto.NoResultsError, fn -> Materials.get_material!(material.id) end
   end
 
-  test "enqueue_ingest/1 inserts a MaterialIngest job" do
+  test "enqueue_ingest/1 resets the material to pending and inserts a MaterialIngest job" do
     {:ok, material} = Materials.create_material(material_attrs(%{}))
+    {:ok, material} = Materials.update_status(material, :error, "boom")
 
-    assert {:ok, job, ^material} = Materials.enqueue_ingest(material)
-    assert job.worker == "Equuleus.Workers.MaterialIngest"
-    assert job.args["material_id"] == material.id
+    assert {:ok, %Materials.Material{} = reset} = Materials.enqueue_ingest(material)
+    assert reset.status == :pending
+    assert reset.processing_error == nil
+    assert Materials.get_material!(material.id).status == :pending
+
     assert_enqueued(
       worker: Equuleus.Workers.MaterialIngest,
       args: %{"material_id" => material.id}

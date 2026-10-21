@@ -3,6 +3,11 @@ defmodule Equuleus.EctoHelpersTest do
 
   alias Equuleus.EctoHelpers
 
+  test "contains_pattern/1 escapes LIKE wildcards and the escape character" do
+    assert EctoHelpers.contains_pattern("plain") == "%plain%"
+    assert EctoHelpers.contains_pattern(~S"50%_a\b") == ~S"%50\%\_a\\b%"
+  end
+
   describe "to_date/1" do
     test "parses a valid ISO-8601 date string" do
       assert EctoHelpers.to_date("2026-01-25") == ~D[2026-01-25]

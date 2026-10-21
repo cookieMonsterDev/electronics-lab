@@ -19,8 +19,22 @@ defmodule Equuleus.Workers.MaterialIngest do
 
   @impl true
   def perform(%Oban.Job{args: %{"material_id" => material_id}}) do
-    material = Materials.get_material!(material_id)
+    case Materials.get_material(material_id) do
+      nil ->
+        {:cancel, :material_not_found}
 
+      material ->
+        try do
+          ingest(material)
+        rescue
+          exception ->
+            fail(material, Exception.message(exception))
+            {:error, {:exception, exception}}
+        end
+    end
+  end
+
+  defp ingest(material) do
     with {:ok, material} <- Materials.update_status(material, :processing),
          {:ok, text} <- extract_text(material),
          {:ok, _} <- RAG.ingest_material(material, text),
@@ -28,18 +42,22 @@ defmodule Equuleus.Workers.MaterialIngest do
       Materials.broadcast_sync(material.id, {:material_ingest, material.id, :done})
       :ok
     else
-      {:error, :no_source} = error ->
-        Materials.update_status(material, :error, inspect(:no_source))
-        Materials.broadcast_sync(material.id, {:material_ingest, material.id, error})
+      {:error, :no_source} ->
+        fail(material, :no_source)
         # A material with neither a source URL nor a file path will never
         # gain one between attempts — retrying just burns all 3 tries.
         {:cancel, :no_source}
 
-      {:error, reason} ->
-        Materials.update_status(material, :error, inspect(reason))
-        Materials.broadcast_sync(material.id, {:material_ingest, material.id, {:error, reason}})
-        {:error, reason}
+      {:error, reason} = error ->
+        fail(material, reason)
+        error
     end
+  end
+
+  defp fail(material, reason) do
+    message = if is_binary(reason), do: reason, else: inspect(reason)
+    Materials.update_status(material, :error, message)
+    Materials.broadcast_sync(material.id, {:material_ingest, material.id, {:error, reason}})
   end
 
   defp extract_text(%{kind: :url, source_url: url}) when is_binary(url),

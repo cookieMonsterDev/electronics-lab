@@ -5,6 +5,7 @@ defmodule Equuleus.Companies do
   """
 
   import Ecto.Query, warn: false
+  import Equuleus.EctoHelpers, only: [like_escaped: 2]
 
   alias Equuleus.Companies.Company
   alias Equuleus.Companies.Filing
@@ -32,8 +33,14 @@ defmodule Equuleus.Companies do
   defp filter_search(query, search) when search in [nil, ""], do: query
 
   defp filter_search(query, term) do
-    pattern = "%#{term}%"
-    where(query, [c], like(c.name, ^pattern) or like(c.ticker, ^pattern) or like(c.cik, ^pattern))
+    pattern = EctoHelpers.contains_pattern(term)
+
+    where(
+      query,
+      [c],
+      like_escaped(c.name, ^pattern) or like_escaped(c.ticker, ^pattern) or
+        like_escaped(c.cik, ^pattern)
+    )
   end
 
   @sortable_fields ~w(name ticker cik exchange last_synced_at status)a
@@ -286,4 +293,3 @@ defmodule Equuleus.Companies do
   def broadcast_sync(company_id, message),
     do: Phoenix.PubSub.broadcast(@pubsub, sync_topic(company_id), message)
 end
-

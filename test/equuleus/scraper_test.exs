@@ -142,4 +142,88 @@ defmodule Equuleus.ScraperTest do
     assert {:ok, text} = Scraper.fetch_article("https://example.com/quirky")
     assert is_binary(text)
   end
+
+  describe "outbound URL guard" do
+    test "validate_url/1 rejects non-http schemes and local/private hosts" do
+      for url <- [
+            "file:///etc/passwd",
+            "ftp://example.com/x",
+            "example.com/no-scheme",
+            "http://localhost:4000/",
+            "http://api.localhost/",
+            "http://printer.local/",
+            "http://127.0.0.1/",
+            "http://127.1/",
+            "http://2130706433/",
+            "http://0.0.0.0/",
+            "http://10.1.2.3/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "http://[::]/",
+            "http://[fe80::1]/",
+            "http://[fd00::1]/",
+            "http://[::ffff:127.0.0.1]/"
+          ] do
+        assert {:error, {:blocked_url, _reason}} = Scraper.validate_url(url), url
+      end
+
+      for url <- ["https://example.com/a", "http://93.184.216.34/", "http://[2606:4700::1]/"] do
+        assert {:ok, %URI{}} = Scraper.validate_url(url), url
+      end
+    end
+
+    test "fetch_article/2 never sends a request to a blocked URL" do
+      Req.Test.stub(Scraper, fn _conn -> flunk("blocked URL must not be fetched") end)
+
+      assert {:error, {:blocked_url, :private_host}} =
+               Scraper.fetch_article("http://169.254.169.254/latest/meta-data/")
+    end
+
+    test "fetch_article/2 follows redirects but re-checks each hop" do
+      Req.Test.stub(Scraper, fn conn ->
+        case conn.request_path do
+          "/robots.txt" ->
+            Plug.Conn.send_resp(conn, 404, "not found")
+
+          "/moved" ->
+            conn
+            |> Plug.Conn.put_resp_header("location", "/article")
+            |> Plug.Conn.send_resp(301, "")
+
+          "/internal" ->
+            conn
+            |> Plug.Conn.put_resp_header("location", "http://127.0.0.1/admin")
+            |> Plug.Conn.send_resp(302, "")
+
+          "/article" ->
+            Plug.Conn.send_resp(conn, 200, article_html())
+
+          "/admin" ->
+            flunk("redirect to a private host must not be followed")
+        end
+      end)
+
+      assert {:ok, text} = Scraper.fetch_article("https://example.com/moved")
+      assert text =~ "The article body text."
+
+      assert {:error, {:blocked_url, :private_host}} =
+               Scraper.fetch_article("https://example.com/internal")
+    end
+
+    test "fetch_article/2 caps redirect chains" do
+      Req.Test.stub(Scraper, fn conn ->
+        if conn.request_path == "/robots.txt" do
+          Plug.Conn.send_resp(conn, 404, "not found")
+        else
+          conn
+          |> Plug.Conn.put_resp_header("location", "/loop")
+          |> Plug.Conn.send_resp(302, "")
+        end
+      end)
+
+      assert {:error, :too_many_redirects} = Scraper.fetch_article("https://example.com/loop")
+    end
+  end
 end

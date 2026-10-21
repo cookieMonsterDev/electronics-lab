@@ -187,7 +187,7 @@ defmodule EquuleusWeb.MaterialsLive do
 
   defp finish_enqueue(socket, material) do
     case Materials.enqueue_ingest(material) do
-      {:ok, _job, material} ->
+      {:ok, material} ->
         {:noreply,
          socket
          |> assign(show_add_modal: false, materials_count: socket.assigns.materials_count + 1)
