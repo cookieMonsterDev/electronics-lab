@@ -80,10 +80,11 @@ defmodule EquuleusWeb.Components.ConversationSidebar do
     needle = String.downcase(String.trim(query))
 
     Enum.filter(conversations, fn conversation ->
-      title = conversation.title || "New conversation"
-      String.contains?(String.downcase(title), needle)
+      String.contains?(String.downcase(conversation_title(conversation)), needle)
     end)
   end
+
+  defp conversation_title(conversation), do: conversation.title || "New conversation"
 
   @impl true
   def render(assigns) do
@@ -123,20 +124,28 @@ defmodule EquuleusWeb.Components.ConversationSidebar do
             navigate={unless(@use_patch, do: ~p"/conversations/#{conversation.id}")}
             active={@active_conversation_id == conversation.id}
           >
-            {conversation.title || "New conversation"}
+            {conversation_title(conversation)}
             <:actions>
               <button
                 type="button"
                 phx-click="delete_conversation"
                 phx-value-id={conversation.id}
                 phx-target={@myself}
-                class="rounded p-1 text-base-content/40 opacity-0 transition-opacity hover:text-error group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                aria-label="Delete conversation"
+                data-confirm={"Delete “#{conversation_title(conversation)}”? This can't be undone."}
+                class="rounded p-1 text-base-content/40 opacity-0 transition-opacity hover:text-error group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 [@media(hover:none)]:opacity-100"
+                aria-label={"Delete conversation “#{conversation_title(conversation)}”"}
               >
                 <.icon name="hero-trash" class="size-3.5" />
               </button>
             </:actions>
           </.list_nav_item>
+        </li>
+        <li :if={@conversations == []} id="conversations-empty">
+          <.empty_state class="px-3 py-6">
+            {if String.trim(@query) == "",
+              do: "No conversations yet.",
+              else: "No conversations match your search."}
+          </.empty_state>
         </li>
       </ul>
     </div>

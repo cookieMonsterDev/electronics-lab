@@ -12,7 +12,7 @@ defmodule EquuleusWeb.NavTest do
     refute has_element?(view, "#menu-companies.text-primary")
     assert has_element?(view, "#new-conversation")
     assert has_element?(view, "#conversation-search")
-    assert has_element?(view, "#sidebar-settings")
+    assert has_element?(view, "#pages-menu")
     refute has_element?(view, "#nav-chat")
   end
 

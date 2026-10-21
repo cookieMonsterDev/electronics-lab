@@ -94,14 +94,6 @@
   --noise: 0;
 }
 
-/* Add variants based on LiveView classes */
-@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
-@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
-@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
-
-/* Use the data attribute for dark mode  */
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
-
 /* Make LiveView wrapper divs transparent for layout */
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
@@ -135,7 +127,122 @@
   }
 }
 
-/* This file is for your main application CSS */
+/*
+ * Rendered markdown in assistant chat bubbles. Preflight strips element
+ * styling, so citations, code, tables, and headings need it restored.
+ */
+.chat-prose {
+  line-height: 1.75;
+}
+
+.chat-prose > * + * {
+  margin-top: 1rem;
+}
+
+.chat-prose ul,
+.chat-prose ol {
+  padding-left: 1.25rem;
+}
+
+.chat-prose ul {
+  list-style-type: disc;
+}
+
+.chat-prose ol {
+  list-style-type: decimal;
+}
+
+.chat-prose li + li {
+  margin-top: 0.625rem;
+}
+
+.chat-prose li::marker {
+  color: var(--color-accent);
+}
+
+.chat-prose a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-prose a:hover {
+  text-decoration-thickness: 2px;
+}
+
+.chat-prose h1,
+.chat-prose h2,
+.chat-prose h3,
+.chat-prose h4 {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.chat-prose h1 {
+  font-size: 1.25rem;
+}
+
+.chat-prose h2 {
+  font-size: 1.125rem;
+}
+
+.chat-prose h3,
+.chat-prose h4 {
+  font-size: 1rem;
+}
+
+.chat-prose blockquote {
+  border-left: 3px solid var(--color-base-300);
+  padding-left: 0.875rem;
+  color: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+}
+
+.chat-prose code {
+  border-radius: 0.25rem;
+  background: var(--color-base-200);
+  padding: 0.1rem 0.3rem;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.85em;
+}
+
+.chat-prose pre {
+  overflow-x: auto;
+  border-radius: var(--radius-box);
+  background: var(--color-base-200);
+  padding: 0.75rem 1rem;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.chat-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+.chat-prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.chat-prose th,
+.chat-prose td {
+  border: 1px solid var(--color-base-300);
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+}
+
+.chat-prose th {
+  background: var(--color-base-200);
+  font-weight: 600;
+}
+
+.chat-prose hr {
+  border-color: var(--color-base-300);
+}
 
 /*
  * Primary buttons — T3 Chat style.
@@ -159,9 +266,9 @@
 }
 
 [data-theme="light"] .btn-primary:not(.btn-soft):not(.btn-outline):not(.btn-ghost):not(.btn-dash):not(.btn-link) {
-  --btn-bg: rgb(162, 59, 103);
-  --btn-border: color-mix(in oklab, rgb(162, 59, 103) 85%, white);
-  --btn-fg: oklch(98% 0.01 350);
+  --btn-bg: var(--color-primary);
+  --btn-border: color-mix(in oklab, var(--color-primary) 85%, white);
+  --btn-fg: var(--color-primary-content);
 }
 
 @media (hover: hover) {
@@ -171,8 +278,8 @@
   }
 
   [data-theme="light"] .btn-primary:not(.btn-soft):not(.btn-outline):not(.btn-ghost):not(.btn-dash):not(.btn-link):hover {
-    --btn-bg: #d56698;
-    --btn-border: #d56698;
+    --btn-bg: color-mix(in oklab, var(--color-primary) 75%, white);
+    --btn-border: color-mix(in oklab, var(--color-primary) 75%, white);
   }
 }
 
@@ -183,8 +290,8 @@
 }
 
 [data-theme="light"] .btn-primary:not(.btn-soft):not(.btn-outline):not(.btn-ghost):not(.btn-dash):not(.btn-link):active:not(.btn-active) {
-  --btn-bg: rgb(162, 59, 103);
-  --btn-border: rgb(162, 59, 103);
+  --btn-bg: var(--color-primary);
+  --btn-border: var(--color-primary);
   translate: none;
 }
 
