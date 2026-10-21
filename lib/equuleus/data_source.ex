@@ -9,7 +9,7 @@ defmodule Equuleus.DataSource do
   Register implementations in `Equuleus.DataSources`.
   """
 
-  @type capability :: :lookup | :profile | :filings | :financials | :documents
+  @type capability :: :profile | :filings | :financials | :documents
 
   @type profile :: %{
           optional(:name) => String.t(),
@@ -48,16 +48,11 @@ defmodule Equuleus.DataSource do
           frame: String.t() | nil
         }
 
-  @type lookup_result :: %{cik: String.t(), ticker: String.t(), name: String.t()}
-
   @callback source_name() :: String.t()
   @callback capabilities() :: [capability()]
 
   @doc "Forms worth ingesting into the RAG knowledge base (e.g. 10-K / 10-Q)."
   @callback ingestible_forms() :: [String.t()]
-
-  @callback lookup_identifier(query :: String.t()) ::
-              {:ok, [lookup_result()]} | {:error, term()}
 
   @callback fetch_profile(identifier :: String.t()) ::
               {:ok, profile()} | {:error, term()}

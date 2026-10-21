@@ -6,8 +6,10 @@ defmodule Equuleus.Materials do
   """
 
   import Ecto.Query, warn: false
+  import Equuleus.EctoHelpers, only: [like_escaped: 2]
 
   alias Equuleus.Config
+  alias Equuleus.EctoHelpers
   alias Equuleus.Materials.Material
   alias Equuleus.Paths
   alias Equuleus.RAG
@@ -38,8 +40,8 @@ defmodule Equuleus.Materials do
   defp filter_search(query, search) when search in [nil, ""], do: query
 
   defp filter_search(query, term) do
-    pattern = "%#{term}%"
-    where(query, [m], like(m.title, ^pattern) or like(m.author, ^pattern))
+    pattern = EctoHelpers.contains_pattern(term)
+    where(query, [m], like_escaped(m.title, ^pattern) or like_escaped(m.author, ^pattern))
   end
 
   @sortable_fields ~w(title author kind status inserted_at)a
@@ -113,17 +115,24 @@ defmodule Equuleus.Materials do
   end
 
   @doc """
-  Enqueues `Equuleus.Workers.MaterialIngest` for one material. Parallels
-  `Equuleus.Companies.enqueue_sync/1` so LiveViews don't call `Oban.insert`
-  directly. Oban's unique constraint (per `material_id`, ~10 min) dedupes
-  double-clicks.
+  (Re-)enqueues `Equuleus.Workers.MaterialIngest` for one material: resets
+  it to `:pending` with its processing error cleared and inserts the job in
+  one transaction. Parallels `Equuleus.Companies.enqueue_sync/1` so
+  LiveViews don't call `Oban.insert` directly. Oban's unique constraint (per
+  `material_id`, ~10 min) dedupes double-clicks.
   """
-  @spec enqueue_ingest(Material.t()) ::
-          {:ok, Oban.Job.t(), Material.t()} | {:error, Ecto.Changeset.t()}
+  @spec enqueue_ingest(Material.t()) :: {:ok, Material.t()} | {:error, term()}
   def enqueue_ingest(%Material{} = material) do
-    case Oban.insert(MaterialIngest.new(%{"material_id" => material.id})) do
-      {:ok, job} -> {:ok, job, material}
-      {:error, _} = error -> error
+    Ecto.Multi.new()
+    |> Ecto.Multi.update(
+      :material,
+      Material.changeset(material, %{status: :pending, processing_error: nil})
+    )
+    |> Oban.insert(:job, MaterialIngest.new(%{"material_id" => material.id}))
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{material: material}} -> {:ok, material}
+      {:error, _step, reason, _changes} -> {:error, reason}
     end
   end
 
@@ -265,8 +274,7 @@ defmodule Equuleus.Materials do
 
   @doc false
   # Copy `src` to `dest`, verify the copy by content hash, then delete the
-  # original. Shared by `change_materials_dir/2` and the relocation
-  # migration (`Equuleus.Materials.StorageMigration`).
+  # original. Public only so tests can exercise the verification directly.
   def move_file(src, dest) do
     File.mkdir_p!(Path.dirname(dest))
 

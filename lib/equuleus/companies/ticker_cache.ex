@@ -12,7 +12,10 @@ defmodule Equuleus.Companies.TickerCache do
   `search/2` lookups are not blocked for the duration of the network round-
   trip — only the brief ETS replace is synchronized. Cold-cache warm-up is
   serialized through a checkout so N concurrent empty-cache searches share
-  one download instead of each firing their own.
+  one download instead of each firing their own. The checked-out process is
+  monitored: if it dies mid-download, the checkout passes to the next
+  waiting caller (or is released when nobody waits) instead of leaving
+  later searches blocked until their call timeout.
   """
 
   use GenServer
@@ -94,28 +97,46 @@ defmodule Equuleus.Companies.TickerCache do
   @impl true
   def init(_opts) do
     :ets.new(@table, [:named_table, :public, read_concurrency: true])
-    {:ok, %{refreshing: false, waiters: []}}
+    {:ok, %{refresher: nil, waiters: []}}
   end
 
   @impl true
-  def handle_call(:checkout_refresh, _from, %{refreshing: false} = state) do
-    {:reply, :proceed, %{state | refreshing: true, waiters: []}}
+  def handle_call(:checkout_refresh, {pid, _tag}, %{refresher: nil} = state) do
+    {:reply, :proceed, %{state | refresher: Process.monitor(pid)}}
   end
 
-  def handle_call(:checkout_refresh, from, %{refreshing: true} = state) do
-    {:noreply, %{state | waiters: [from | state.waiters]}}
+  def handle_call(:checkout_refresh, from, state) do
+    {:noreply, %{state | waiters: state.waiters ++ [from]}}
   end
 
   def handle_call({:replace_and_checkin, entries}, _from, state) do
     :ets.delete_all_objects(@table)
     :ets.insert(@table, entries)
-    reply_waiters(state.waiters, :ok)
-    {:reply, :ok, %{refreshing: false, waiters: []}}
+    {:reply, :ok, checkin(state, :ok)}
   end
 
   def handle_call({:checkin_error, error}, _from, state) do
-    reply_waiters(state.waiters, error)
-    {:reply, error, %{refreshing: false, waiters: []}}
+    {:reply, error, checkin(state, error)}
+  end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{refresher: ref} = state) do
+    case state.waiters do
+      [] ->
+        {:noreply, %{state | refresher: nil}}
+
+      [{pid, _tag} = next | rest] ->
+        GenServer.reply(next, :proceed)
+        {:noreply, %{refresher: Process.monitor(pid), waiters: rest}}
+    end
+  end
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  defp checkin(state, reply) do
+    if state.refresher, do: Process.demonitor(state.refresher, [:flush])
+    reply_waiters(state.waiters, reply)
+    %{refresher: nil, waiters: []}
   end
 
   defp reply_waiters(waiters, reply) do

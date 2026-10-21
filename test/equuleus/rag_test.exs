@@ -285,9 +285,9 @@ defmodule Equuleus.RAGTest do
     end
   end
 
-  describe "reembed_chunk/1" do
+  describe "reembed_chunks/1 for a single chunk" do
     test "is a no-op success for a chunk id that no longer exists" do
-      assert :ok = RAG.reembed_chunk(-1)
+      assert :ok = RAG.reembed_chunks([-1])
     end
 
     test "re-embeds and idempotently replaces an existing chunk's stored vector", %{
@@ -300,8 +300,8 @@ defmodule Equuleus.RAGTest do
 
       stub_embed(fn count -> List.duplicate(List.duplicate(0.9, 768), count) end)
 
-      assert :ok = RAG.reembed_chunk(chunk.id)
-      assert :ok = RAG.reembed_chunk(chunk.id)
+      assert :ok = RAG.reembed_chunks([chunk.id])
+      assert :ok = RAG.reembed_chunks([chunk.id])
 
       assert {:ok, %{rows: rows}} =
                Ecto.Adapters.SQL.query(
@@ -323,7 +323,7 @@ defmodule Equuleus.RAGTest do
 
       stub_embed(fn _count -> [] end)
 
-      assert {:error, :empty_embedding_response} = RAG.reembed_chunk(chunk.id)
+      assert {:error, :empty_embedding_response} = RAG.reembed_chunks([chunk.id])
     end
   end
 
@@ -611,6 +611,73 @@ defmodule Equuleus.RAGTest do
 
     assert {:ok, [%{chunk: chunk}]} = RAG.search("attached file", source_type: :chat_upload)
     assert chunk.text =~ "Attached file contents."
+  end
+
+  test "search/2 with :conversation_id only returns chat uploads from that conversation" do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, other_conversation} = Chat.create_conversation()
+    {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "mine"})
+
+    {:ok, other_message} =
+      Chat.create_message(other_conversation.id, %{role: :user, content: "theirs"})
+
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "Shared notes"})
+
+    {:ok, _} = RAG.ingest_chat_upload(message, "mine.txt", "Attachment in this conversation.")
+
+    {:ok, _} =
+      RAG.ingest_chat_upload(other_message, "theirs.txt", "Attachment in another conversation.")
+
+    {:ok, _} = RAG.ingest_material(material, "A material visible from every conversation.")
+
+    assert {:ok, results} = RAG.search("attachment", conversation_id: conversation.id)
+
+    titles = Enum.map(results, & &1.document.title) |> Enum.sort()
+    assert titles == ["Shared notes", "mine.txt"]
+
+    assert {:ok, unscoped} = RAG.search("attachment")
+    assert length(unscoped) == 3
+  end
+
+  test "multiple attachments on one message stay as separate documents" do
+    {:ok, conversation} = Chat.create_conversation()
+    {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "two files"})
+
+    {:ok, {first, :inserted}} = RAG.ingest_chat_upload(message, "a.txt", "First attachment.")
+    {:ok, {second, :inserted}} = RAG.ingest_chat_upload(message, "b.txt", "Second attachment.")
+
+    assert Repo.get(Document, first.id)
+    assert Repo.get(Document, second.id)
+  end
+
+  test "re-ingesting changed material content replaces the previous document" do
+    {:ok, material} = Materials.create_material(%{kind: :note, title: "Evolving note"})
+
+    {:ok, {old_document, :inserted}} = RAG.ingest_material(material, "Original text.")
+    [old_chunk] = Repo.preload(old_document, :chunks).chunks
+
+    {:ok, {new_document, :inserted}} = RAG.ingest_material(material, "Revised text.")
+
+    assert [%Document{id: id}] =
+             Repo.all(
+               from(d in Document,
+                 where: d.source_type == :material and d.source_id == ^material.id
+               )
+             )
+
+    assert id == new_document.id
+    refute Repo.get(Chunk, old_chunk.id)
+
+    assert {:ok, %{rows: []}} =
+             Ecto.Adapters.SQL.query(
+               Repo,
+               "SELECT chunk_id FROM chunk_embeddings WHERE chunk_id = ?1",
+               [old_chunk.id]
+             )
+
+    assert RAG.material_document(material.id).id == new_document.id
+    assert :ok = RAG.delete_source_document(:material, material.id)
+    assert RAG.material_document(material.id) == nil
   end
 
   test "identical text ingested as material and chat upload stays as two documents" do

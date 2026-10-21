@@ -4,7 +4,8 @@ defmodule Equuleus.RAG.Document do
   upload, deduped by `{source_type, source_id, content_hash}` so re-running
   a sync doesn't re-embed unchanged content for that source, while the same
   text ingested under different sources (e.g. material vs chat upload) stays
-  as separate documents. `chunks` (and their `chunk_embeddings` vectors)
+  as separate documents. Filings and materials keep a single document:
+  re-ingesting changed content replaces it (see `Equuleus.RAG`). `chunks` (and their `chunk_embeddings` vectors)
   hang off this via `document_id`.
   """
   use Ecto.Schema

@@ -45,6 +45,13 @@ defmodule Equuleus.CompaniesTest do
     assert found.id == nvidia.id
   end
 
+  test "list_companies/1 treats % and _ in the search term literally" do
+    {:ok, _nvidia} = Companies.create_company(company_attrs(%{}))
+
+    assert Companies.list_companies(search: "%") == []
+    assert Companies.list_companies(search: "N_IDIA") == []
+  end
+
   test "list_companies/1 filters by status and sorts" do
     {:ok, nvidia} = Companies.create_company(company_attrs(%{}))
 

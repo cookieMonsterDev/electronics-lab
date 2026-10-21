@@ -2,12 +2,34 @@ defmodule Equuleus.EctoHelpers do
   @moduledoc """
   Small helpers shared by contexts that ingest external payloads (SEC
   EDGAR JSON, chunked filing text) into SQLite: parsing loosely-typed date
-  strings, and batching `Repo.insert_all/3` calls.
+  strings, batching `Repo.insert_all/3` calls, and literal-substring `LIKE`
+  search over user input.
 
-  Used by `Equuleus.Companies`, `Equuleus.Financials`, and `Equuleus.RAG`.
+  Used by `Equuleus.Companies`, `Equuleus.Financials`, `Equuleus.Materials`,
+  and `Equuleus.RAG`.
   """
 
   @default_batch_size 500
+
+  @doc """
+  Builds a `LIKE` pattern matching `term` as a literal substring: `\\`, `%`
+  and `_` in `term` are escaped with `\\`. Use with `like_escaped/2`, which
+  declares that escape character.
+  """
+  @spec contains_pattern(String.t()) :: String.t()
+  def contains_pattern(term) when is_binary(term) do
+    "%" <> String.replace(term, ["\\", "%", "_"], &("\\" <> &1)) <> "%"
+  end
+
+  @doc """
+  `field LIKE pattern ESCAPE '\\'` for use in queries with a pattern from
+  `contains_pattern/1` (Ecto's `like/2` has no `ESCAPE` clause).
+  """
+  defmacro like_escaped(field, pattern) do
+    quote do
+      fragment("? LIKE ? ESCAPE '\\'", unquote(field), unquote(pattern))
+    end
+  end
 
   @doc """
   Parses an ISO-8601 date string (as found in SEC EDGAR JSON payloads) into

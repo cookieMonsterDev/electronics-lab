@@ -6,7 +6,6 @@ defmodule Equuleus.DataSource.Edgar do
   """
   @behaviour Equuleus.DataSource
 
-  alias Equuleus.Companies.TickerCache
   alias Equuleus.EctoHelpers
   alias Equuleus.Edgar
   alias Equuleus.Financials
@@ -15,16 +14,10 @@ defmodule Equuleus.DataSource.Edgar do
   def source_name, do: "edgar"
 
   @impl true
-  def capabilities, do: [:lookup, :profile, :filings, :financials, :documents]
+  def capabilities, do: [:profile, :filings, :financials, :documents]
 
   @impl true
   def ingestible_forms, do: ~w(10-K 10-Q)
-
-  @impl true
-  def lookup_identifier(query) when is_binary(query) do
-    {:ok, TickerCache.search(query)}
-  end
-
 
   @impl true
   def fetch_profile(cik) do

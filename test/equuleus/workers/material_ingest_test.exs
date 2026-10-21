@@ -89,6 +89,43 @@ defmodule Equuleus.Workers.MaterialIngestTest do
     assert updated.status == :error
   end
 
+  test "perform/1 marks the material as errored instead of leaving it processing when ingestion raises" do
+    Req.Test.stub(Equuleus.Scraper, fn _conn -> raise "scraper exploded" end)
+
+    {:ok, material} =
+      Materials.create_material(%{
+        kind: :url,
+        title: "An article",
+        source_url: "https://example.com/a"
+      })
+
+    Materials.subscribe_to_sync(material.id)
+
+    assert {:error, {:exception, %RuntimeError{}}} =
+             perform_job(MaterialIngest, %{"material_id" => material.id})
+
+    updated = Materials.get_material!(material.id)
+    assert updated.status == :error
+    assert updated.processing_error =~ "scraper exploded"
+    assert_received {:material_ingest, _id, {:error, "scraper exploded"}}
+  end
+
+  test "perform/1 errors a legacy row whose source_url has no scheme" do
+    {:ok, material} =
+      Materials.create_material(%{kind: :url, title: "Legacy", source_url: "https://example.com"})
+
+    Repo.update_all(from(m in Materials.Material, where: m.id == ^material.id),
+      set: [source_url: "example.com/a"]
+    )
+
+    assert {:error, _reason} = perform_job(MaterialIngest, %{"material_id" => material.id})
+    assert Materials.get_material!(material.id).status == :error
+  end
+
+  test "perform/1 cancels when the material was deleted" do
+    assert {:cancel, :material_not_found} = perform_job(MaterialIngest, %{"material_id" => -1})
+  end
+
   test "enqueuing the same material_id twice while a job is incomplete only creates one job" do
     {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
 

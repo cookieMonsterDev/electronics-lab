@@ -32,5 +32,17 @@ defmodule Equuleus.Materials.Material do
       :processing_error
     ])
     |> validate_required([:kind, :title])
+    |> validate_change(:source_url, &validate_http_url/2)
+  end
+
+  defp validate_http_url(field, url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host}}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        []
+
+      _ ->
+        [{field, "must be an http(s) URL with a host"}]
+    end
   end
 end

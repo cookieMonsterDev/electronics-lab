@@ -75,12 +75,11 @@ defmodule Equuleus.Materials.TextExtractor do
     try do
       case :zip.unzip(String.to_charlist(file_path), cwd: String.to_charlist(tmp_dir)) do
         {:ok, entries} ->
-          {:ok,
-           entries
-           |> Enum.map(&List.to_string/1)
-           |> Enum.filter(&html_path?/1)
-           |> Enum.sort()
-           |> Enum.map_join("\n\n", &extract_html_file(tmp_dir, &1))}
+          entries
+          |> Enum.map(&List.to_string/1)
+          |> Enum.filter(&html_path?/1)
+          |> Enum.sort()
+          |> extract_html_files(tmp_dir)
 
         {:error, reason} ->
           {:error, "Couldn't read EPUB: #{inspect(reason)}"}
@@ -94,15 +93,32 @@ defmodule Equuleus.Materials.TextExtractor do
     path |> String.downcase() |> String.ends_with?([".xhtml", ".html", ".htm"])
   end
 
+  defp extract_html_files(paths, tmp_dir) do
+    paths
+    |> Enum.reduce_while({:ok, []}, fn path, {:ok, texts} ->
+      case extract_html_file(tmp_dir, path) do
+        {:ok, text} -> {:cont, {:ok, [text | texts]}}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, texts} -> {:ok, texts |> Enum.reverse() |> Enum.join("\n\n")}
+      error -> error
+    end
+  end
+
   # `:zip.unzip/2` with `cwd:` may return absolute or cwd-relative paths
   # depending on OTP — normalize before reading.
   defp extract_html_file(tmp_dir, path) do
     absolute =
       if Path.type(path) == :absolute, do: path, else: Path.join(tmp_dir, path)
 
-    absolute
-    |> File.read!()
-    |> Floki.parse_document!()
-    |> Floki.text(sep: "\n")
+    with {:ok, html} <- File.read(absolute),
+         {:ok, document} <- Floki.parse_document(html) do
+      {:ok, Floki.text(document, sep: "\n")}
+    else
+      {:error, reason} ->
+        {:error, "Couldn't read EPUB entry #{Path.basename(path)}: #{inspect(reason)}"}
+    end
   end
 end

@@ -248,14 +248,17 @@ defmodule Equuleus.Database do
   @doc """
   Switches the running app to the database at `path`:
 
-    1. persists the new path to the bootstrap file (so the next boot uses
+    1. cancels in-flight chat agent runs (they live outside the Persistence
+       subtree and would otherwise keep writing into the newly opened file);
+    2. persists the new path to the bootstrap file (so the next boot uses
        it) — see `Equuleus.Bootstrap.put_database_path/1`;
-    2. rebinds `Equuleus.Repo`'s configured `:database` in the application
+    3. rebinds `Equuleus.Repo`'s configured `:database` in the application
        environment (so the restart below binds to the new file);
-    3. restarts the `Equuleus.Persistence` subtree (`restart_persistence/0`);
-    4. clears `Equuleus.Settings`' cache, so cached reads from the previous
+    4. restarts the `Equuleus.Persistence` subtree (`restart_persistence/0`),
+       whose `Ecto.Migrator` child migrates the file;
+    5. clears `Equuleus.Settings`' cache, so cached reads from the previous
        database aren't served against the new one;
-    5. broadcasts `{:database_switched, path}` on the `"database"` topic.
+    6. broadcasts `{:database_switched, path}` on the `"database"` topic.
 
   Returns `:ok`, or `{:error, {:restart_failed, reason}}` if the subtree
   didn't come back up. On that error the caller should prompt for a
@@ -263,6 +266,7 @@ defmodule Equuleus.Database do
   """
   @spec switch_to(Path.t()) :: :ok | {:error, {:restart_failed, term()}}
   def switch_to(path) do
+    Equuleus.Chat.cancel_all_agent_runs()
     Bootstrap.put_database_path(path)
     put_repo_database(path)
 
