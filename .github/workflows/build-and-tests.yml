@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  precommit:
+  ci:
     runs-on: ubuntu-latest
 
     steps:
@@ -19,7 +19,7 @@ jobs:
         id: beam
         with:
           otp-version: "27"
-          elixir-version: "1.17"
+          elixir-version: "1.19"
 
       - name: Install pdftotext (poppler-utils)
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
@@ -37,5 +37,5 @@ jobs:
       - name: Install dependencies
         run: mix deps.get
 
-      - name: Run precommit checks
-        run: mix precommit
+      - name: Run CI checks (compile, lockfile, formatting, tests)
+        run: mix ci

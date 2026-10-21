@@ -28,7 +28,7 @@ defmodule Equuleus.MixProject do
 
   def cli do
     [
-      preferred_envs: [precommit: :test]
+      preferred_envs: [precommit: :test, ci: :test]
     ]
   end
 
@@ -96,7 +96,11 @@ defmodule Equuleus.MixProject do
   # See the documentation for `Mix` for more info on aliases.
   defp aliases do
     [
-      setup: ["deps.get", "ecto.setup", "assets.setup", "assets.build", "git_hooks.install"],
+      # git_hooks is a dev-only dep, so its install task doesn't exist in
+      # other envs (e.g. `MIX_ENV=prod mix setup`).
+      setup:
+        ["deps.get", "ecto.setup", "assets.setup", "assets.build"] ++
+          if(Mix.env() == :dev, do: ["git_hooks.install"], else: []),
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
@@ -107,7 +111,15 @@ defmodule Equuleus.MixProject do
         "esbuild equuleus --minify",
         "phx.digest"
       ],
-      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
+      # Local convenience: fixes formatting and prunes the lockfile in place.
+      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"],
+      # Check-only variant for CI: fails instead of rewriting files.
+      ci: [
+        "compile --warnings-as-errors",
+        "deps.unlock --check-unused",
+        "format --check-formatted",
+        "test"
+      ]
     ]
   end
 end
