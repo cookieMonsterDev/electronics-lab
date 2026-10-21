@@ -55,22 +55,6 @@ defmodule EquuleusWeb.ChatLiveTest do
     end)
   end
 
-  # The assistant's reply arrives via an async Task sending handle_info
-  # messages to the LiveView process, so it isn't visible in the HTML
-  # returned by render_submit/2 itself — poll briefly for it to land.
-  defp eventually(fun, retries \\ 100) do
-    if fun.() do
-      true
-    else
-      if retries > 0 do
-        Process.sleep(20)
-        eventually(fun, retries - 1)
-      else
-        flunk("condition was never met")
-      end
-    end
-  end
-
   test "renders the empty state with a New chat action", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
@@ -509,9 +493,7 @@ defmodule EquuleusWeb.ChatLiveTest do
        %{conn: conn} do
     stub_anthropic_reply("Got it.")
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, view, _html} = live(conn, ~p"/")
 
@@ -553,9 +535,7 @@ defmodule EquuleusWeb.ChatLiveTest do
        %{conn: conn} do
     stub_anthropic_reply("Got it.")
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, view, _html} = live(conn, ~p"/")
 

@@ -8,16 +8,8 @@ defmodule Equuleus.Workers.EmbedChunkTest do
   alias Equuleus.Workers.EmbedChunk
 
   setup do
-    stub_embed(fn count -> List.duplicate(List.duplicate(0.1, 768), count) end)
+    stub_ollama_embeddings()
     :ok
-  end
-
-  defp stub_embed(vectors_fun) do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      %{"input" => input} = Jason.decode!(body)
-      Req.Test.json(conn, %{"embeddings" => vectors_fun.(length(input))})
-    end)
   end
 
   test "perform/1 re-embeds a batch of chunks via Equuleus.RAG.reembed_chunks/1" do
@@ -29,7 +21,7 @@ defmodule Equuleus.Workers.EmbedChunkTest do
     [chunk_one] = Repo.preload(document_one, :chunks).chunks
     [chunk_two] = Repo.preload(document_two, :chunks).chunks
 
-    stub_embed(fn count -> List.duplicate(List.duplicate(0.9, 768), count) end)
+    stub_ollama_embeddings(768, 0.9)
 
     assert :ok = perform_job(EmbedChunk, %{"chunk_ids" => [chunk_one.id, chunk_two.id]})
 

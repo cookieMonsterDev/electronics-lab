@@ -34,29 +34,9 @@ defmodule Equuleus.RAGTest do
 
     [filing] = Companies.list_filings(company.id)
 
-    stub_embed(fn count -> List.duplicate(List.duplicate(0.5, 768), count) end)
+    stub_ollama_embeddings(768, 0.5)
 
     %{company: company, filing: filing}
-  end
-
-  defp stub_embed(vectors_fun) do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      %{"input" => input} = Jason.decode!(body)
-      Req.Test.json(conn, %{"embeddings" => vectors_fun.(length(input))})
-    end)
-  end
-
-  # `Equuleus.Settings`' cache is genuinely global to the BEAM (see its
-  # moduledoc), so any test that overwrites the committed-embedding
-  # setting restores whatever was there before it ran, exactly like
-  # `EquuleusWeb.SettingsLiveTest`'s `restore_setting/2` does for other
-  # settings — otherwise a test here could leak a bogus committed
-  # dimension into every test that runs after it, in this file or any
-  # other.
-  defp restore_committed_embedding do
-    original = RAG.committed_embedding()
-    on_exit(fn -> Settings.put(Config.settings_key(RAG, :committed_embedding), original) end)
   end
 
   defp put_committed_embedding(dimension) do
@@ -69,12 +49,12 @@ defmodule Equuleus.RAGTest do
 
   describe "probe_embedding_dimension/2" do
     test "measures the actual vector length the backend returns, not a hardcoded model table" do
-      stub_embed(fn _count -> [List.duplicate(0.1, 5)] end)
+      stub_ollama_embeddings(5)
       assert {:ok, 5} = RAG.probe_embedding_dimension("ollama")
     end
 
     test "accepts a bare backend module directly, e.g. for a test double" do
-      stub_embed(fn _count -> [List.duplicate(0.1, 5)] end)
+      stub_ollama_embeddings(5)
       assert {:ok, 5} = RAG.probe_embedding_dimension(Equuleus.LLM.Backend.Ollama)
     end
 
@@ -93,8 +73,6 @@ defmodule Equuleus.RAGTest do
 
   describe "committed_embedding/0 and put_committed_embedding/3" do
     test "round-trips provider/model/dimension through Equuleus.Settings" do
-      restore_committed_embedding()
-
       assert :ok = RAG.put_committed_embedding("openai", "text-embedding-3-small", 1536)
 
       assert RAG.committed_embedding() == %{
@@ -107,7 +85,6 @@ defmodule Equuleus.RAGTest do
     end
 
     test "committed_embedding_dimension/0 is nil when nothing has been committed" do
-      restore_committed_embedding()
       Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
 
       assert RAG.committed_embedding() == nil
@@ -117,21 +94,18 @@ defmodule Equuleus.RAGTest do
 
   describe "compare_embedding_dimension/1" do
     test "is :ok when nothing has been committed yet — nothing to lose" do
-      restore_committed_embedding()
       Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
 
       assert RAG.compare_embedding_dimension(1536) == :ok
     end
 
     test "is :ok when the new dimension matches the committed one" do
-      restore_committed_embedding()
       put_committed_embedding(768)
 
       assert RAG.compare_embedding_dimension(768) == :ok
     end
 
     test "is :ok when dimensions differ but there are no existing chunks to lose" do
-      restore_committed_embedding()
       put_committed_embedding(768)
 
       assert RAG.chunk_count() == 0
@@ -141,8 +115,6 @@ defmodule Equuleus.RAGTest do
     test "requires confirmation when dimensions differ and chunks would be orphaned", %{
       filing: filing
     } do
-      restore_committed_embedding()
-
       html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
       {:ok, {_document, :inserted}} = RAG.ingest_filing(filing, html)
 
@@ -158,7 +130,6 @@ defmodule Equuleus.RAGTest do
 
   describe "insert_embeddings/2" do
     test "commits the dimension on the first embedding this database has ever stored" do
-      restore_committed_embedding()
       Settings.put(Config.settings_key(RAG, :committed_embedding), nil)
 
       assert :ok = RAG.insert_embeddings([9001], [List.duplicate(0.1, 768)])
@@ -167,7 +138,6 @@ defmodule Equuleus.RAGTest do
     end
 
     test "rejects a mismatched vector instead of inserting it" do
-      restore_committed_embedding()
       put_committed_embedding(768)
 
       assert {:error, {:dimension_mismatch, 768, 3}} =
@@ -184,7 +154,6 @@ defmodule Equuleus.RAGTest do
     test "a chunk-mismatched dimension inside a real ingest rolls back the whole insert", %{
       filing: filing
     } do
-      restore_committed_embedding()
       put_committed_embedding(1536)
 
       html = "<html><body><p>NVIDIA designs GPUs for gaming and AI.</p></body></html>"
@@ -194,7 +163,6 @@ defmodule Equuleus.RAGTest do
     end
 
     test "inserts more rows than fit in a single batched statement" do
-      restore_committed_embedding()
       put_committed_embedding(768)
 
       # Comfortably over the 500-row batch size (see @embed_insert_batch_size
@@ -216,8 +184,6 @@ defmodule Equuleus.RAGTest do
 
   describe "switch_embedding_dimension/3" do
     test "recreates chunk_embeddings at the new width and re-enqueues every existing chunk" do
-      restore_committed_embedding()
-
       {:ok, material_one} = Materials.create_material(%{kind: :note, title: "Note one"})
       {:ok, {document_one, :inserted}} = RAG.ingest_material(material_one, "First note text.")
 
@@ -256,7 +222,6 @@ defmodule Equuleus.RAGTest do
     end
 
     test "is a no-op recreation when the dimension doesn't actually change" do
-      restore_committed_embedding()
       put_committed_embedding(768)
 
       assert :ok = RAG.insert_embeddings([9004], [List.duplicate(0.1, 768)])
@@ -298,7 +263,7 @@ defmodule Equuleus.RAGTest do
 
       [chunk] = Repo.preload(document, :chunks).chunks
 
-      stub_embed(fn count -> List.duplicate(List.duplicate(0.9, 768), count) end)
+      stub_ollama_embeddings(768, 0.9)
 
       assert :ok = RAG.reembed_chunks([chunk.id])
       assert :ok = RAG.reembed_chunks([chunk.id])
@@ -321,7 +286,7 @@ defmodule Equuleus.RAGTest do
 
       [chunk] = Repo.preload(document, :chunks).chunks
 
-      stub_embed(fn _count -> [] end)
+      Req.Test.stub(Equuleus.LLM.Backend.Ollama, &Req.Test.json(&1, %{"embeddings" => []}))
 
       assert {:error, :empty_embedding_response} = RAG.reembed_chunks([chunk.id])
     end
@@ -455,7 +420,7 @@ defmodule Equuleus.RAGTest do
   end
 
   test "search/2 propagates an empty embedding response as an error instead of crashing" do
-    stub_embed(fn _count -> [] end)
+    Req.Test.stub(Equuleus.LLM.Backend.Ollama, &Req.Test.json(&1, %{"embeddings" => []}))
 
     assert {:error, :empty_embedding_response} = RAG.search("GPUs")
   end

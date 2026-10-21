@@ -269,9 +269,7 @@ defmodule EquuleusWeb.CompanyLiveTest do
 
     assert has_element?(view, "#knowledge-base-count", "0 in knowledge base")
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, _} =
       Equuleus.RAG.ingest_filing(filing, "<html><body><p>NVIDIA designs GPUs.</p></body></html>")

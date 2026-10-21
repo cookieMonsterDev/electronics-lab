@@ -7,28 +7,7 @@ defmodule EquuleusWeb.OnboardingLiveTest do
   alias Equuleus.Materials
   alias Equuleus.Settings
 
-  defp restore_onboarding_flags do
-    original_completed = Settings.get("onboarding_completed")
-    original_show = Settings.get("show_welcome_on_startup")
-    original_edgar = Config.get(Equuleus.Edgar, :user_agent)
-    original_scraper = Config.get(Equuleus.Scraper, :user_agent)
-    original_chat = Config.get(Equuleus.LLM, :default_backend)
-    original_embed = Config.get(Equuleus.LLM, :embed_backend)
-    original_materials = Config.get(Equuleus.Materials, :materials_dir)
-
-    on_exit(fn ->
-      Settings.put("onboarding_completed", original_completed)
-      Settings.put("show_welcome_on_startup", original_show)
-      Settings.put(Config.settings_key(Equuleus.Edgar, :user_agent), original_edgar)
-      Settings.put(Config.settings_key(Equuleus.Scraper, :user_agent), original_scraper)
-      Settings.put(Config.settings_key(Equuleus.LLM, :default_backend), original_chat)
-      Settings.put(Config.settings_key(Equuleus.LLM, :embed_backend), original_embed)
-      Settings.put(Config.settings_key(Equuleus.Materials, :materials_dir), original_materials)
-    end)
-  end
-
   setup do
-    restore_onboarding_flags()
     Settings.put("onboarding_completed", false)
 
     # `Ollama.available?/0` runs after connect via `:run_health_checks`;
@@ -147,6 +126,19 @@ defmodule EquuleusWeb.OnboardingLiveTest do
 
     assert Config.get(Equuleus.Edgar, :user_agent) == "Equuleus (c@example.com)"
     assert Config.get(Equuleus.Scraper, :user_agent) == "Equuleus (c@example.com)"
+  end
+
+  test "without an email the seeded user agents are previewed but not written", %{conn: conn} do
+    # config/test.exs seeds the Edgar user agent.
+    {:ok, view, _html} = live(conn, ~p"/welcome")
+    go_to_step(view, 2)
+
+    assert has_element?(view, "#edgar-ua-preview", "Equuleus/test (test@example.com)")
+    finish(view, conn)
+
+    for module <- [Equuleus.Edgar, Equuleus.Scraper] do
+      assert Settings.get(Config.settings_key(module, :user_agent), :unset) == :unset
+    end
   end
 
   describe "provider settings on Finish" do

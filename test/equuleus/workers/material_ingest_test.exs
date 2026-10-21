@@ -6,12 +6,7 @@ defmodule Equuleus.Workers.MaterialIngestTest do
   alias Equuleus.Workers.MaterialIngest
 
   setup do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      %{"input" => input} = Jason.decode!(body)
-
-      Req.Test.json(conn, %{"embeddings" => Enum.map(input, fn _ -> List.duplicate(0.1, 768) end)})
-    end)
+    stub_ollama_embeddings()
 
     :ok
   end

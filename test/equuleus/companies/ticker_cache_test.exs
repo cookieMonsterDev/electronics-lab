@@ -3,6 +3,8 @@ defmodule Equuleus.Companies.TickerCacheTest do
   # suite, so it can't run concurrently with itself.
   use ExUnit.Case, async: false
 
+  import Equuleus.AsyncHelpers
+
   alias Equuleus.Companies.TickerCache
 
   setup do
@@ -95,7 +97,7 @@ defmodule Equuleus.Companies.TickerCacheTest do
       end)
 
     # Let the waiter queue up behind the stuck refresher before killing it.
-    wait_until(fn -> length(:sys.get_state(TickerCache).waiters) == 1 end)
+    eventually(fn -> length(:sys.get_state(TickerCache).waiters) == 1 end)
     Process.exit(refresher, :kill)
 
     assert :ok = Task.await(waiter, 5_000)
@@ -106,7 +108,7 @@ defmodule Equuleus.Companies.TickerCacheTest do
     refresher = spawn_checked_out_refresher()
     Process.exit(refresher, :kill)
 
-    wait_until(fn -> :sys.get_state(TickerCache).refresher == nil end)
+    eventually(fn -> :sys.get_state(TickerCache).refresher == nil end)
     assert :ok = TickerCache.refresh()
   end
 
@@ -121,19 +123,5 @@ defmodule Equuleus.Companies.TickerCacheTest do
 
     assert_receive {:checked_out, :proceed}
     refresher
-  end
-
-  defp wait_until(fun, attempts \\ 100) do
-    cond do
-      fun.() ->
-        :ok
-
-      attempts == 0 ->
-        flunk("condition never became true")
-
-      true ->
-        Process.sleep(10)
-        wait_until(fun, attempts - 1)
-    end
   end
 end

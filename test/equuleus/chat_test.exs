@@ -104,9 +104,7 @@ defmodule Equuleus.ChatTest do
   end
 
   test "delete_conversation/1 deletes its chat-upload documents but not other conversations'" do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, doomed} = Chat.create_conversation()
     {:ok, kept} = Chat.create_conversation()
@@ -129,9 +127,7 @@ defmodule Equuleus.ChatTest do
     {:ok, conversation} = Chat.create_conversation()
     {:ok, message} = Chat.create_message(conversation.id, %{role: :user, content: "see attached"})
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, {document, :inserted}} =
       Equuleus.RAG.ingest_chat_upload(message, "notes.txt", "Attached file contents.")

@@ -44,9 +44,7 @@ defmodule EquuleusWeb.MaterialLiveTest do
   } do
     {:ok, view, _html} = live(conn, ~p"/materials/#{material.id}")
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, _} = RAG.ingest_material(material, "Margin of safety is the central concept.")
     {:ok, _} = Materials.update_status(material, :ready)

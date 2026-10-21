@@ -1,8 +1,7 @@
 defmodule EquuleusWeb.SettingsLiveTest do
-  # `Equuleus.Settings`' ETS cache is process-global (see its moduledoc and
-  # `Equuleus.SettingsTest`) — tests here that persist a real backend/module
-  # setting restore the pre-test effective value via `on_exit` so they don't
-  # leak into other test files. SQLite's Sandbox also doesn't isolate
+  # Settings written here are rolled back by the sandbox, and ConnCase clears
+  # the process-global `Equuleus.Settings` cache around every test, so nothing
+  # leaks into other test files. SQLite's Sandbox also doesn't isolate
   # concurrent transactions the way Postgres does, so this runs serialized
   # like the other ConnCase LiveView tests.
   use EquuleusWeb.ConnCase, async: false
@@ -19,41 +18,12 @@ defmodule EquuleusWeb.SettingsLiveTest do
   alias Equuleus.Workers.EmbedChunk
   alias EquuleusWeb.Components.ProviderCard
 
-  defp restore_setting(module, key) do
-    original = Config.get(module, key)
-    on_exit(fn -> Settings.put(Config.settings_key(module, key), original) end)
-  end
-
-  # `Equuleus.Settings`' cache is genuinely global to the BEAM (see its
-  # moduledoc) — restore whatever the committed embedding dimension was
-  # before this test touched it, mirroring `restore_setting/2` above.
-  defp restore_committed_embedding do
-    original = RAG.committed_embedding()
-    on_exit(fn -> Settings.put(Config.settings_key(RAG, :committed_embedding), original) end)
-  end
-
-  defp stub_ollama_embed_768 do
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      %{"input" => input} = Jason.decode!(body)
-
-      Req.Test.json(conn, %{
-        "embeddings" => Enum.map(input, fn _ -> List.duplicate(0.1, 768) end)
-      })
-    end)
-  end
-
   defp stub_openai_embed_1536 do
     Req.Test.stub(Equuleus.LLM.Backend.OpenAI, fn conn ->
       Req.Test.json(conn, %{
         "data" => [%{"index" => 0, "embedding" => List.duplicate(0.2, 1536)}]
       })
     end)
-  end
-
-  defp restore_secret(module, key) do
-    original = Config.get(module, key)
-    on_exit(fn -> Settings.put_secret(Config.settings_key(module, key), original) end)
   end
 
   describe "AI Providers section" do
@@ -106,8 +76,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
     end
 
     test "a configured secret never re-renders its stored value, only a presence placeholder" do
-      restore_secret(Equuleus.LLM.Backend.Anthropic, :api_key)
-
       Settings.put_secret(
         Config.settings_key(Equuleus.LLM.Backend.Anthropic, :api_key),
         "sk-super-secret-value"
@@ -147,8 +115,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
          %{
            conn: conn
          } do
-      restore_setting(Equuleus.LLM.Backend.Ollama, :base_url)
-
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view
@@ -169,8 +135,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
          %{
            conn: conn
          } do
-      restore_secret(Equuleus.LLM.Backend.Anthropic, :api_key)
-
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view
@@ -189,8 +153,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
     end
 
     test "leaving a secret field blank on save doesn't clear the stored value", %{conn: conn} do
-      restore_secret(Equuleus.LLM.Backend.Anthropic, :api_key)
-
       Settings.put_secret(
         Config.settings_key(Equuleus.LLM.Backend.Anthropic, :api_key),
         "sk-keep-me"
@@ -350,10 +312,9 @@ defmodule EquuleusWeb.SettingsLiveTest do
     } do
       original = LLM.embed_backend_name()
       on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
-      restore_committed_embedding()
       RAG.put_committed_embedding("ollama", "nomic-embed-text", 768)
 
-      stub_ollama_embed_768()
+      stub_ollama_embeddings()
 
       Req.Test.stub(Equuleus.LLM.Backend.Gemini, fn conn ->
         Req.Test.json(conn, %{
@@ -376,9 +337,8 @@ defmodule EquuleusWeb.SettingsLiveTest do
          %{conn: conn} do
       original = LLM.embed_backend_name()
       on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
-      restore_committed_embedding()
 
-      stub_ollama_embed_768()
+      stub_ollama_embeddings()
       {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
       {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
       assert RAG.committed_embedding_dimension() == 768
@@ -416,9 +376,8 @@ defmodule EquuleusWeb.SettingsLiveTest do
     } do
       original = LLM.embed_backend_name()
       on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
-      restore_committed_embedding()
 
-      stub_ollama_embed_768()
+      stub_ollama_embeddings()
       {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
       {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
 
@@ -459,9 +418,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
     end
 
     test "saving EDGAR settings persists through Equuleus.Settings", %{conn: conn} do
-      restore_setting(Equuleus.Edgar, :user_agent)
-      restore_setting(Equuleus.Scraper, :user_agent)
-
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view
@@ -477,12 +433,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
   end
 
   describe "Data & Storage section (Materials)" do
-    setup do
-      clear_materials_cache()
-      on_exit(&clear_materials_cache/0)
-      :ok
-    end
-
     test "renders the current materials directory and the web-mode path picker", %{conn: conn} do
       {:ok, view, html} = live(conn, ~p"/settings")
 
@@ -564,10 +514,6 @@ defmodule EquuleusWeb.SettingsLiveTest do
       assert Path.expand(old_dir) in Materials.legacy_dirs()
       assert Materials.absolute_path("keep.txt") == Path.join(Path.expand(old_dir), "keep.txt")
     end
-  end
-
-  defp clear_materials_cache do
-    Settings.clear_cache()
   end
 
   describe "Prompts section" do
@@ -786,12 +732,11 @@ defmodule EquuleusWeb.SettingsLiveTest do
          %{
            conn: conn
          } do
-      restore_committed_embedding()
       original = LLM.embed_backend_name()
       on_exit(fn -> Settings.put(Config.settings_key(LLM, :embed_backend), original) end)
 
       # Existing chunk committed at 768 via the active (Ollama) backend...
-      stub_ollama_embed_768()
+      stub_ollama_embeddings()
       {:ok, material} = Materials.create_material(%{kind: :note, title: "A note"})
       {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some note text.")
       assert RAG.chunk_count() > 0

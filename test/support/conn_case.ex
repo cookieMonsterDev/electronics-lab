@@ -30,6 +30,8 @@ defmodule EquuleusWeb.ConnCase do
       import Plug.Conn
       import Phoenix.ConnTest
       import EquuleusWeb.ConnCase
+      import Equuleus.AsyncHelpers
+      import Equuleus.LLMStubs
     end
   end
 

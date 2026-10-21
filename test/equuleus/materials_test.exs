@@ -105,9 +105,7 @@ defmodule Equuleus.MaterialsTest do
     {:ok, material} =
       Materials.create_material(material_attrs(%{title: "A note", file_path: tmp_path}))
 
-    Req.Test.stub(Equuleus.LLM.Backend.Ollama, fn conn ->
-      Req.Test.json(conn, %{"embeddings" => [List.duplicate(0.1, 768)]})
-    end)
+    stub_ollama_embeddings()
 
     {:ok, {_document, :inserted}} = RAG.ingest_material(material, "Some material text.")
     assert RAG.material_document(material.id)

@@ -26,6 +26,8 @@ defmodule Equuleus.DataCase do
       import Ecto.Changeset
       import Ecto.Query
       import Equuleus.DataCase
+      import Equuleus.AsyncHelpers
+      import Equuleus.LLMStubs
     end
   end
 
