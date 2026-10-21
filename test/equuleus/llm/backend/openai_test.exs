@@ -275,6 +275,24 @@ defmodule Equuleus.LLM.Backend.OpenAITest do
     refute_received {:llm_stream_end, ^ref, _response}
   end
 
+  test "stream_chat/4 surfaces a mid-stream error event as a provider error" do
+    body =
+      sse([
+        %{choices: [%{delta: %{content: "Half"}}]},
+        %{error: %{message: "Rate limit reached", type: "rate_limit_error"}}
+      ])
+
+    Req.Test.stub(OpenAI, fn conn -> Plug.Conn.send_resp(conn, 200, body) end)
+
+    assert {:ok, ref, _task_pid} =
+             OpenAI.stream_chat([%{role: "user", content: "hi"}], [], [], self())
+
+    assert_receive {:llm_stream_error, ^ref,
+                    {:provider_error, %{"error" => %{"message" => "Rate limit reached"}}}}
+
+    refute_received {:llm_stream_end, ^ref, _response}
+  end
+
   test "config_spec/0 and capabilities/0 describe the backend" do
     assert [%{key: :api_key, type: :secret} | _] = OpenAI.config_spec()
     assert :chat in OpenAI.capabilities()

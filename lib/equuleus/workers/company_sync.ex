@@ -87,7 +87,8 @@ defmodule Equuleus.Workers.CompanySync do
         :ok
 
       company ->
-        Companies.update_sync_state(company, "error", inspect(reason))
+        message = if is_binary(reason), do: reason, else: inspect(reason)
+        Companies.update_sync_state(company, "error", message)
         Companies.broadcast_sync(company_id, {:company_sync, company_id, {:error, reason}})
     end
   end

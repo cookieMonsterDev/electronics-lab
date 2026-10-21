@@ -30,12 +30,20 @@ defmodule Equuleus.MaterialsTest do
     assert %{kind: ["can't be blank"], title: ["can't be blank"]} = errors_on(changeset)
   end
 
-  test "create_material/1 only accepts http(s) source URLs with a host" do
-    for url <- ["example.com/a", "javascript:alert(1)", "file:///etc/passwd", "https://"] do
+  test "create_material/1 only accepts public http(s) source URLs with a host" do
+    for url <- [
+          "example.com/a",
+          "javascript:alert(1)",
+          "file:///etc/passwd",
+          "https://",
+          "http://localhost:4000/admin",
+          "http://192.168.1.1/",
+          "http://169.254.169.254/latest/meta-data"
+        ] do
       assert {:error, changeset} =
                Materials.create_material(material_attrs(%{kind: :url, source_url: url}))
 
-      assert %{source_url: [_]} = errors_on(changeset)
+      assert %{source_url: ["must be a public http(s) URL"]} = errors_on(changeset)
     end
 
     assert {:ok, _} =
@@ -60,15 +68,21 @@ defmodule Equuleus.MaterialsTest do
     assert found.id == book.id
   end
 
-  test "list_materials/1 treats % and _ in the search term literally" do
+  test "list_materials/1 treats %, _ and \\ in the search term literally" do
     {:ok, discount} = Materials.create_material(material_attrs(%{title: "50% off_season"}))
     {:ok, _other} = Materials.create_material(material_attrs(%{title: "500 offseason"}))
+    {:ok, path} = Materials.create_material(material_attrs(%{title: ~S"C:\notes"}))
 
     assert [found] = Materials.list_materials(search: "50%")
     assert found.id == discount.id
 
     assert [found] = Materials.list_materials(search: "off_")
     assert found.id == discount.id
+
+    assert [found] = Materials.list_materials(search: ~S":\n")
+    assert found.id == path.id
+
+    assert Materials.list_materials(search: "\\") |> Enum.map(& &1.id) == [path.id]
   end
 
   test "list_materials/1 filters by status and sorts" do

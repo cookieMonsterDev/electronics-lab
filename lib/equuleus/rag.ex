@@ -716,6 +716,26 @@ defmodule Equuleus.RAG do
   def delete_source_document(source_type, source_id) do
     source_type
     |> source_documents_query(source_id)
+    |> delete_documents()
+  end
+
+  @doc """
+  Deletes every `:chat_upload` document attached to a message of
+  `conversation_id`, in one lookup — used before deleting the conversation,
+  since `documents.source_id` isn't a real foreign key.
+  """
+  def delete_conversation_uploads(conversation_id) do
+    Document
+    |> where(
+      [d],
+      d.source_type == :chat_upload and
+        d.source_id in subquery(conversation_message_ids(conversation_id))
+    )
+    |> delete_documents()
+  end
+
+  defp delete_documents(query) do
+    query
     |> Repo.all()
     |> Enum.reduce_while(:ok, fn document, :ok ->
       case delete_document(document) do
@@ -857,13 +877,14 @@ defmodule Equuleus.RAG do
   defp filter_conversation(query, nil), do: query
 
   defp filter_conversation(query, conversation_id) do
-    message_ids =
-      from(m in Message, where: m.conversation_id == ^conversation_id, select: m.id)
-
     where(
       query,
       [c, d],
-      d.source_type != :chat_upload or d.source_id in subquery(message_ids)
+      d.source_type != :chat_upload or
+        d.source_id in subquery(conversation_message_ids(conversation_id))
     )
   end
+
+  defp conversation_message_ids(conversation_id),
+    do: from(m in Message, where: m.conversation_id == ^conversation_id, select: m.id)
 end

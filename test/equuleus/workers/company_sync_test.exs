@@ -147,6 +147,6 @@ defmodule Equuleus.Workers.CompanySyncTest do
 
     updated = Companies.get_company!(company.id)
     assert updated.sync_state == "error"
-    assert updated.sync_error =~ "forced sync failure"
+    assert updated.sync_error == "forced sync failure"
   end
 end

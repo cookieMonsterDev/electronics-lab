@@ -22,6 +22,8 @@ defmodule Equuleus.Config do
   otherwise repeat that failed query on every lookup.
   """
 
+  alias Equuleus.Settings
+
   # Sentinel passed as `Equuleus.Settings.get/2`'s default so a settings row
   # legitimately storing `nil` isn't confused with "no override set".
   @unset :__equuleus_config_unset__
@@ -72,7 +74,7 @@ defmodule Equuleus.Config do
   """
   @spec onboarding_completed?() :: boolean()
   def onboarding_completed? do
-    Equuleus.Settings.get("onboarding_completed", false) == true
+    Settings.get("onboarding_completed", false) == true
   end
 
   @doc """
@@ -81,7 +83,7 @@ defmodule Equuleus.Config do
   """
   @spec show_welcome_on_startup?() :: boolean()
   def show_welcome_on_startup? do
-    Equuleus.Settings.get("show_welcome_on_startup", false) == true
+    Settings.get("show_welcome_on_startup", false) == true
   end
 
   @doc """
@@ -115,30 +117,40 @@ defmodule Equuleus.Config do
   @spec settings_key(module(), atom()) :: String.t()
   def settings_key(module, key), do: "#{inspect(module)}.#{key}"
 
-  # DB override ahead of Application config. Missing/unreadable rows return
-  # the sentinel so we fall through to Application config.
+  # DB override ahead of Application config; the first reader that finds a
+  # value wins. Missing/unreadable rows return the sentinel so we fall
+  # through to Application config.
   defp resolve(module, key, default) do
     settings_key = settings_key(module, key)
 
-    readers =
-      if secret_key?(module, key),
-        do: [&Equuleus.Settings.get_secret/2, &Equuleus.Settings.get/2],
-        else: [&Equuleus.Settings.get/2, &Equuleus.Settings.get_secret/2]
+    {first, second} =
+      if key in secret_keys(module),
+        do: {&Settings.get_secret/2, &Settings.get/2},
+        else: {&Settings.get/2, &Settings.get_secret/2}
 
-    Enum.find_value(readers, fn read ->
-      case read.(settings_key, @unset) do
-        @unset -> nil
-        value -> {:found, value}
-      end
-    end)
-    |> case do
-      {:found, value} -> value
-      nil -> :equuleus |> Application.get_env(module, []) |> Keyword.get(key, default)
+    with @unset <- first.(settings_key, @unset),
+         @unset <- second.(settings_key, @unset) do
+      :equuleus |> Application.get_env(module, []) |> Keyword.get(key, default)
     end
   end
 
-  defp secret_key?(module, key) do
-    Code.ensure_loaded?(module) and function_exported?(module, :config_spec, 0) and
-      Enum.any?(module.config_spec(), &(&1.key == key and &1.type == :secret))
+  # `config_spec/0` is static per module, so its `:secret` keys are computed
+  # once and memoized rather than rebuilt on every lookup.
+  defp secret_keys(module) do
+    term_key = {__MODULE__, :secret_keys, module}
+
+    case :persistent_term.get(term_key, nil) do
+      nil ->
+        keys =
+          if Code.ensure_loaded?(module) and function_exported?(module, :config_spec, 0),
+            do: for(%{key: key, type: :secret} <- module.config_spec(), do: key),
+            else: []
+
+        :persistent_term.put(term_key, keys)
+        keys
+
+      keys ->
+        keys
+    end
   end
 end

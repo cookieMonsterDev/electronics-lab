@@ -15,6 +15,7 @@ defmodule Equuleus.LLM.Backend.Anthropic do
 
   @behaviour Equuleus.LLM.Backend
 
+  alias Equuleus.Config
   alias Equuleus.LLM.Backend.Shared
   alias Equuleus.LLM.StreamParser
 
@@ -290,20 +291,11 @@ defmodule Equuleus.LLM.Backend.Anthropic do
   # API rejects — anything that isn't a positive integer falls back to the
   # default.
   defp max_tokens(opts) do
-    case Keyword.get_lazy(opts, :max_tokens, fn ->
-           Equuleus.Config.get(__MODULE__, :max_tokens)
-         end) do
-      value when is_integer(value) and value > 0 ->
-        value
+    value = Keyword.get_lazy(opts, :max_tokens, fn -> Config.get(__MODULE__, :max_tokens) end)
 
-      value when is_binary(value) ->
-        case Integer.parse(String.trim(value)) do
-          {parsed, ""} when parsed > 0 -> parsed
-          _invalid -> @default_max_tokens
-        end
-
-      _missing ->
-        @default_max_tokens
+    case Integer.parse(String.trim(to_string(value || ""))) do
+      {parsed, ""} when parsed > 0 -> parsed
+      _invalid -> @default_max_tokens
     end
   end
 

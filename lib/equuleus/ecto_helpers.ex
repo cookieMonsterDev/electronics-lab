@@ -12,22 +12,18 @@ defmodule Equuleus.EctoHelpers do
   @default_batch_size 500
 
   @doc """
-  Builds a `LIKE` pattern matching `term` as a literal substring: `\\`, `%`
-  and `_` in `term` are escaped with `\\`. Use with `like_escaped/2`, which
-  declares that escape character.
+  Query macro: true when `field` contains `term` as a literal substring.
+  `\\`, `%` and `_` in `term` are escaped in SQL before the `LIKE`, so user
+  input never acts as a wildcard (Ecto's `like/2` has no `ESCAPE` clause).
+  Pass `term` pinned: `contains(m.title, ^term)`.
   """
-  @spec contains_pattern(String.t()) :: String.t()
-  def contains_pattern(term) when is_binary(term) do
-    "%" <> String.replace(term, ["\\", "%", "_"], &("\\" <> &1)) <> "%"
-  end
-
-  @doc """
-  `field LIKE pattern ESCAPE '\\'` for use in queries with a pattern from
-  `contains_pattern/1` (Ecto's `like/2` has no `ESCAPE` clause).
-  """
-  defmacro like_escaped(field, pattern) do
+  defmacro contains(field, term) do
     quote do
-      fragment("? LIKE ? ESCAPE '\\'", unquote(field), unquote(pattern))
+      fragment(
+        "? LIKE '%' || replace(replace(replace(?, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' ESCAPE '\\'",
+        unquote(field),
+        unquote(term)
+      )
     end
   end
 

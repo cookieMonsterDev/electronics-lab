@@ -96,7 +96,15 @@ defmodule Equuleus.Chat.Agent do
   # a crash here would vanish silently and leave the UI stuck on
   # "thinking" forever instead of surfacing an error.
   defp run_loop(conversation, ref, notify_pid) do
-    loop(conversation, ref, notify_pid, 0)
+    run_state = %{
+      opts: [model: conversation.model, system: system_prompt(conversation)],
+      tool_context: %{
+        conversation_id: conversation.id,
+        citation_offset: citation_offset(Chat.list_messages(conversation.id))
+      }
+    }
+
+    loop(conversation, ref, notify_pid, 0, run_state)
   rescue
     exception ->
       notify(conversation.id, notify_pid, {:agent_error, ref, {:exception, exception}})
@@ -107,30 +115,29 @@ defmodule Equuleus.Chat.Agent do
       exit(reason)
   end
 
-  defp loop(conversation, ref, notify_pid, iteration) when iteration < @max_iterations do
+  # `run_state` holds what stays fixed for the whole run (backend opts with
+  # the resolved system prompt) plus the tool context, whose citation
+  # offset `run_tools/3` advances as searches number new sources.
+  defp loop(conversation, ref, notify_pid, iteration, run_state)
+       when iteration < @max_iterations do
     %{backend: backend} = conversation
-    history = Chat.list_messages(conversation.id)
-    opts = [model: conversation.model, system: system_prompt(conversation)]
+    history = build_history(Chat.list_messages(conversation.id))
 
-    with {:ok, messages} <- LLM.encode_messages(backend, build_history(history)),
+    with {:ok, messages} <- LLM.encode_messages(backend, history),
          {:ok, tools} <- LLM.encode_tools(backend, Tools.definitions()),
-         {:ok, stream_ref, stream_pid} <- LLM.stream_chat(backend, messages, tools, opts, self()),
+         {:ok, stream_ref, stream_pid} <-
+           LLM.stream_chat(backend, messages, tools, run_state.opts, self()),
          {:ok, response} <-
            with_stream_cleanup(stream_pid, fn ->
              await_stream(stream_ref, stream_pid, conversation.id, ref, iteration, notify_pid)
            end) do
-      tool_context = %{
-        conversation_id: conversation.id,
-        citation_offset: citation_offset(history)
-      }
-
-      handle_turn(conversation, response, ref, notify_pid, iteration, tool_context)
+      handle_turn(conversation, response, ref, notify_pid, iteration, run_state)
     else
       {:error, reason} -> notify(conversation.id, notify_pid, {:agent_error, ref, reason})
     end
   end
 
-  defp loop(conversation, ref, notify_pid, _iteration) do
+  defp loop(conversation, ref, notify_pid, _iteration, _run_state) do
     notify(conversation.id, notify_pid, {:agent_error, ref, :max_iterations_reached})
   end
 
@@ -194,7 +201,7 @@ defmodule Equuleus.Chat.Agent do
          ref,
          notify_pid,
          iteration,
-         tool_context
+         run_state
        ) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
@@ -204,8 +211,12 @@ defmodule Equuleus.Chat.Agent do
           {:agent_turn_result, ref, iteration, message, response.tool_calls}
         )
 
-        run_tools(conversation, response.tool_calls, tool_context)
-        loop(conversation, ref, notify_pid, iteration + 1)
+        tool_context = run_tools(conversation, response.tool_calls, run_state.tool_context)
+
+        loop(conversation, ref, notify_pid, iteration + 1, %{
+          run_state
+          | tool_context: tool_context
+        })
 
       {:error, changeset} ->
         notify(conversation.id, notify_pid, {:agent_error, ref, {:persist_failed, changeset}})
@@ -216,7 +227,7 @@ defmodule Equuleus.Chat.Agent do
   # unrecognized stops still get their (possibly partial) content persisted
   # and shown, but report `:agent_stopped` — `:agent_done` is reserved for a
   # genuine natural stop the UI can treat as a clean, complete answer.
-  defp handle_turn(conversation, response, ref, notify_pid, iteration, _tool_context) do
+  defp handle_turn(conversation, response, ref, notify_pid, iteration, _run_state) do
     case persist_assistant_turn(conversation, response) do
       {:ok, message} ->
         notify(conversation.id, notify_pid, {:agent_turn_result, ref, iteration, message, []})
@@ -271,7 +282,7 @@ defmodule Equuleus.Chat.Agent do
     Chat.create_message(conversation.id, %{
       role: :assistant,
       content: response.content,
-      content_blocks: Map.get(response, :thinking_blocks, []) ++ tool_uses,
+      content_blocks: response.thinking_blocks ++ tool_uses,
       input_tokens: response.input_tokens,
       output_tokens: response.output_tokens
     })
@@ -281,6 +292,8 @@ defmodule Equuleus.Chat.Agent do
   # persisted, so `[source:N]` stays unique across the whole conversation.
   defp run_tools(conversation, tool_calls, tool_context) do
     Enum.reduce(tool_calls, tool_context, fn %{id: id, name: name, input: input}, context ->
+      {content, last_citation} = execute_tool(name, input, context)
+
       case Chat.create_message(conversation.id, %{
              role: :tool,
              content_blocks: [
@@ -288,12 +301,12 @@ defmodule Equuleus.Chat.Agent do
                  "type" => "tool_result",
                  "tool_use_id" => id,
                  "name" => name,
-                 "content" => execute_tool(name, input, context)
+                 "content" => content
                }
              ]
            }) do
-        {:ok, message} ->
-          %{context | citation_offset: max(context.citation_offset, citation_offset([message]))}
+        {:ok, _message} ->
+          %{context | citation_offset: max(context.citation_offset, last_citation)}
 
         {:error, changeset} ->
           # Not fatal: `build_history/1` synthesizes an error result for the
@@ -309,24 +322,31 @@ defmodule Equuleus.Chat.Agent do
 
   # A tool must always produce a result: the assistant's tool_use turn is
   # already persisted, so a crash here would otherwise end the run with an
-  # unanswered tool call.
+  # unanswered tool call. Returns the JSON-encoded result and the highest
+  # `[source:N]` it numbered (0 if none).
   defp execute_tool(name, input, context) do
-    result =
-      case Tools.execute(name, input, context) do
-        {:ok, data} -> data
-        {:error, reason} -> %{error: to_string(reason)}
-      end
-
-    Jason.encode!(result)
+    case Tools.execute(name, input, context) do
+      {:ok, data} -> {Jason.encode!(data), last_citation(data)}
+      {:error, reason} -> {Jason.encode!(%{error: to_string(reason)}), 0}
+    end
   rescue
     exception ->
       Logger.error("Equuleus.Chat.Agent: tool #{name} raised: #{Exception.message(exception)}")
-      Jason.encode!(%{error: "Tool #{name} failed: #{Exception.message(exception)}"})
+      {Jason.encode!(%{error: "Tool #{name} failed: #{Exception.message(exception)}"}), 0}
   catch
     kind, reason ->
       Logger.error("Equuleus.Chat.Agent: tool #{name} failed: #{inspect({kind, reason})}")
-      Jason.encode!(%{error: "Tool #{name} failed unexpectedly"})
+      {Jason.encode!(%{error: "Tool #{name} failed unexpectedly"}), 0}
   end
+
+  defp last_citation(%{sources: sources}) when is_list(sources) do
+    sources
+    |> Enum.map(&Map.get(&1, :source))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp last_citation(_data), do: 0
 
   defp citation_offset(messages) do
     messages
@@ -374,11 +394,11 @@ defmodule Equuleus.Chat.Agent do
       older
       |> Enum.reverse()
       |> Enum.reduce_while({[], current_cost}, fn unit, {acc, cost} ->
-        unit_cost = units_cost([unit])
+        added = unit_cost(unit)
 
-        if cost + unit_cost > @context_token_budget,
+        if cost + added > @context_token_budget,
           do: {:halt, {acc, cost}},
-          else: {:cont, {[unit | acc], cost + unit_cost}}
+          else: {:cont, {[unit | acc], cost + added}}
       end)
 
     kept_older ++ current
@@ -391,18 +411,32 @@ defmodule Equuleus.Chat.Agent do
     end
   end
 
-  defp units_cost(units) do
-    units |> Enum.concat() |> Enum.map(&message_token_cost/1) |> Enum.sum()
-  end
+  defp units_cost(units), do: units |> Enum.map(&unit_cost/1) |> Enum.sum()
+
+  defp unit_cost(unit), do: unit |> Enum.map(&message_token_cost/1) |> Enum.sum()
 
   # `input_tokens` is the whole prompt of that turn (all prior history), so
   # it must never be summed. A message costs roughly what it adds: its
   # content and blocks (chars/4), or its generated `output_tokens` when that
-  # is larger (e.g. thinking).
+  # is larger (e.g. thinking). Block text is measured directly; only nested
+  # values (small tool_use `input` maps) are JSON-encoded to size them.
   defp message_token_cost(message) do
-    chars = byte_size(message.content || "") + byte_size(Jason.encode!(message.content_blocks))
+    blocks_chars = Enum.reduce(message.content_blocks || [], 0, &(block_chars(&1) + &2))
+    chars = byte_size(message.content || "") + blocks_chars
     max(message.output_tokens || 0, div(chars, 4) + 1)
   end
+
+  defp block_chars(block) when is_map(block),
+    do: Enum.reduce(block, 0, fn {_key, value}, sum -> sum + value_chars(value) end)
+
+  defp block_chars(_block), do: 0
+
+  defp value_chars(value) when is_binary(value), do: byte_size(value)
+
+  defp value_chars(value) when is_map(value) or is_list(value),
+    do: byte_size(Jason.encode!(value))
+
+  defp value_chars(_value), do: 0
 
   defp group_into_units([]), do: []
 
