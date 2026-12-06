@@ -7,7 +7,7 @@ build them again.
 
 | Project                                                  | Summary                                                                                                                           | Status        |
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| [7-segment wrist watch](projects/7-segment-wrist-watch/) | 42 mm round watch with 4 red 7-segment digits, a HIGHLIGHTING light bar, 4 side buttons, LiPo charging and programming over USB-C | PCB in layout |
+| [7-segment wrist watch](projects/7-segment-wrist-watch/) | 42 mm round watch with 4 red 7-segment digits, a HIGHLIGHTING light bar, 4 side buttons, LiPo charging and programming over USB-C | PCB routed, not yet ordered |
 
 ## Layout
 

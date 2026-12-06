@@ -1,7 +1,7 @@
 """Autoroute the PCB through the EasyEDA bridge and wait until the job finishes.
 
 Usage: python3 route_pcb.py
-The router is slow on this dense board (tens of minutes), so progress is printed as it changes.
+The router is slow on this dense board (about 8 minutes), so progress is printed as it changes.
 """
 import json
 import subprocess
@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 POLL_INTERVAL_SECONDS = 20
-MAX_WAIT_SECONDS = 2 * 60 * 60
+MAX_WAIT_SECONDS = 4 * 60 * 60
 
 
 def run_js(code):

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from circuit_spec import NO_BOM, PARTS  # noqa: E402
+from circuit_spec import DEVICE_OVERRIDES, NO_BOM, PARTS  # noqa: E402
 
 OUT = Path(__file__).parent / "build"
 OUT.mkdir(exist_ok=True)
@@ -28,9 +28,12 @@ await new Promise(r => setTimeout(r, 800));
 
 PLACE = OPEN_PAGE + """const parts = %s;
 const noBom = %s;
+const overrides = %s;
 const done = [];
 for (const [des, lcsc, x, y] of parts) {
-  const d = await eda.lib_Device.getByLcscIds(lcsc, undefined, false);
+  const d = des in overrides
+    ? { libraryUuid: overrides[des][0], uuid: overrides[des][1] }
+    : await eda.lib_Device.getByLcscIds(lcsc, undefined, false);
   if (!d) { done.push(des + ": lookup failed"); continue; }
   const c = await eda.sch_PrimitiveComponent.create({ libraryUuid: d.libraryUuid, uuid: d.uuid }, x, y);
   if (!c) { done.push(des + ": create failed"); continue; }
@@ -67,7 +70,7 @@ return out;
 
 for i, chunk in enumerate(chunks):
     rows = [[des, lcsc, x, y] for des, (lcsc, x, y, _) in chunk]
-    (OUT / f"place-{i}.js").write_text(PLACE % (json.dumps(rows), json.dumps(sorted(NO_BOM))))
+    (OUT / f"place-{i}.js").write_text(PLACE % (json.dumps(rows), json.dumps(sorted(NO_BOM)), json.dumps(DEVICE_OVERRIDES)))
     nets = {des: pins for des, (_, _, _, pins) in chunk}
     (OUT / f"wire-{i}.js").write_text(WIRE % (json.dumps(nets), STUB))
 

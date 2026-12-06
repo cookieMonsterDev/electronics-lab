@@ -6,7 +6,7 @@ Usage: python3 route_missing.py COPPER.json
 
 EasyEDA's router cannot be limited to a few connections: given a net list, it still
 reroutes most of the board. This script routes each open connection on its own with a
-shortest-path search over both layers, keeping the design-rule clearances.
+shortest-path search over the signal layers, keeping the design-rule clearances.
 """
 import heapq
 import json
@@ -18,16 +18,21 @@ from place_pcb import BOARD_R, OPEN_PCB
 
 MM = 0.0254  # mm per mil
 GRID = 0.05  # search grid (mm)
-TRACK_W = 0.152  # track width (mm), the rule-set default
-VIA_D, VIA_HOLE = 0.61, 0.305  # via size (mm), the rule-set default
-CLEARANCE = 0.152 + 0.03  # copper clearance plus a margin for the grid (mm)
+TRACK_W = 0.127  # track width (mm), the rule-set default (easyeda/set-fine-rules.js)
+VIA_D, VIA_HOLE = 0.45, 0.2  # via size (mm), the rule-set default
+CLEARANCE = 0.127 + 0.03  # copper clearance plus a margin for the grid (mm)
 EDGE_CLEARANCE = 0.3 + 0.05
 HOLE_CLEARANCE = 0.3 + 0.05  # hole to hole (mm)
+TRACK_HOLE_CLEARANCE = 0.693 + 0.05  # track to a drilled hole's edge (mm), well over the DRC's 0.18 mm
+SLOT_CLEARANCE = 0.6 + 0.05  # copper to a footprint's slot region (peg hole) (mm), well over the DRC's 0.15 mm
 VIA_COST = 40  # a via costs as much as 2 mm of track
 MARGIN = 4.0  # search area around the two copper groups (mm)
-RIP_COST_GND, RIP_COST = 60, 400  # cost of crossing a GND or other track that is then rerouted
+RIP_COST = 400  # cost of crossing another net's track or via, which is then rerouted
 MAX_ROUTES = 250  # give up after this many routes (rip-ups can cascade)
-LAYERS = (1, 2)
+LAYERS = (1, 2, 16)  # top, bottom, inner 2; inner 1 (15) is the GND plane
+# Nets joined through the plane: their vias reach it, so they are never routed, and their
+# fanout stubs are never ripped up.
+PLANE_NETS = {"GND"}
 
 
 # --- geometry -----------------------------------------------------------------------------
@@ -70,7 +75,7 @@ class Shape:
 
 
 def load(data):
-    shapes, ids = [], {}
+    shapes = []
     for pid, net, layer, ax, ay, bx, by, w in data["tracks"]:
         shapes.append(Shape(net, (layer,), "seg", (ax * MM, ay * MM, bx * MM, by * MM, w * MM), pid=pid))
     for pid, net, x, y, d, hole in data["vias"]:
@@ -84,9 +89,15 @@ def load(data):
             s = Shape(p["net"], layers, "circle", (p["x"] * MM, p["y"] * MM, w / 2), hole)
         else:
             s = Shape(p["net"], layers, "rect", (p["x"] * MM, p["y"] * MM, w / 2, h / 2, p["rot"]), hole)
-        ids[p["id"]] = s
         shapes.append(s)
-    return shapes, ids
+    # Slot regions belong to no net, so every net keeps clear of them. The rectangle is grown
+    # so that the usual copper clearance check keeps SLOT_CLEARANCE from the slot.
+    grow = SLOT_CLEARANCE - CLEARANCE
+    for left, bottom, right, top in data.get("slots", []):
+        cx, cy = (left + right) / 2 * MM, (bottom + top) / 2 * MM
+        hw, hh = (right - left) / 2 * MM + grow, (top - bottom) / 2 * MM + grow
+        shapes.append(Shape("", LAYERS, "rect", (cx, cy, hw, hh, 0)))
+    return shapes
 
 
 def touches(a, b):
@@ -95,9 +106,13 @@ def touches(a, b):
     if a.kind == "seg":
         a, b = b, a
     if b.kind == "seg":
+        # A track touches when any point along it reaches the other shape, not only its ends:
+        # tracks often run through a via or across a pad.
         ax, ay, bx, by, w = b.data
-        return min(a.dist(ax, ay), a.dist(bx, by)) <= w / 2 + 0.01 or (
-            a.kind == "seg" and min(b.dist(a.data[0], a.data[1]), b.dist(a.data[2], a.data[3])) <= a.data[4] / 2 + 0.01)
+        n = max(int(math.hypot(bx - ax, by - ay) / 0.05), 1)
+        if any(a.dist(ax + (bx - ax) * k / n, ay + (by - ay) * k / n) <= w / 2 + 0.01 for k in range(n + 1)):
+            return True
+        return a.kind == "seg" and min(b.dist(a.data[0], a.data[1]), b.dist(a.data[2], a.data[3])) <= a.data[4] / 2 + 0.01
     if a.kind == "circle":
         return b.dist(a.data[0], a.data[1]) <= a.data[2] + 0.01
     if b.kind == "circle":
@@ -122,8 +137,8 @@ def group_of(seed, shapes):
 
 def route(start_group, goal_group, shapes, net, soft=False):
     """Shortest path between two copper groups: a list of (layer, x, y) and the set of
-    other-net tracks and vias it crosses. Only with soft=True may it cross any (at a
-    cost, cheapest for GND); they must then be ripped up and rerouted."""
+    other-net tracks and vias it crosses. Only with soft=True may it cross any (at RIP_COST
+    each); they must then be ripped up and rerouted."""
     boxes = [s.bbox() for s in start_group + goal_group]
     x0 = max(min(b[0] for b in boxes) - MARGIN, -BOARD_R)
     y0 = max(min(b[1] for b in boxes) - MARGIN, -BOARD_R)
@@ -149,7 +164,7 @@ def route(start_group, goal_group, shapes, net, soft=False):
         i0, i1 = max(int((bx0 - reach - x0) / GRID), 0), min(int((bx1 + reach - x0) / GRID) + 1, nx - 1)
         j0, j1 = max(int((by0 - reach - y0) / GRID), 0), min(int((by1 + reach - y0) / GRID) + 1, ny - 1)
         foreign = s.net != net
-        crossable = soft and foreign and s.pid is not None
+        crossable = soft and foreign and s.pid is not None and s.net not in PLANE_NETS
         for j in range(j0, j1 + 1):
             for i in range(i0, i1 + 1):
                 x, y = xy(i, j)
@@ -167,6 +182,11 @@ def route(start_group, goal_group, shapes, net, soft=False):
                             track_block[layer][k] = 1
                     if d < CLEARANCE + VIA_D / 2:
                         via_block[k] = 1
+                if s.hole and foreign:
+                    to_hole = math.hypot(x - s.data[0], y - s.data[1]) - s.hole / 2
+                    if to_hole < TRACK_HOLE_CLEARANCE + TRACK_W / 2:
+                        for layer in LAYERS:
+                            track_block[layer][k] = 1
                 if s.hole and math.hypot(x - s.data[0], y - s.data[1]) < s.hole / 2 + HOLE_CLEARANCE + VIA_HOLE / 2:
                     via_block[k] = 1
 
@@ -194,9 +214,7 @@ def route(start_group, goal_group, shapes, net, soft=False):
         return math.hypot(max(gbox[0] - i, 0, i - gbox[2]), max(gbox[1] - j, 0, j - gbox[3]))
 
     def crossing_cost(indexes):
-        if not indexes:
-            return 0
-        return max(RIP_COST_GND if shapes[c].net == "GND" else RIP_COST for c in indexes)
+        return RIP_COST if indexes else 0
 
     dist, prev, heap = {}, {}, []
     for c in starts:
@@ -226,9 +244,9 @@ def route(start_group, goal_group, shapes, net, soft=False):
             if 0 <= ni < nx and 0 <= nj < ny and not track_block[layer][nj * nx + ni]:
                 moves.append(((layer, ni, nj), cost + crossing_cost(soft_cover.get((layer, nj * nx + ni)))))
         if not via_block[j * nx + i]:
-            other = 3 - layer
-            if not track_block[other][j * nx + i]:
-                moves.append(((other, i, j), VIA_COST + crossing_cost(soft_via.get(j * nx + i))))
+            for other in LAYERS:
+                if other != layer and not track_block[other][j * nx + i]:
+                    moves.append(((other, i, j), VIA_COST + crossing_cost(soft_via.get(j * nx + i))))
         for nxt, cost in moves:
             ng = g + cost
             if ng < dist.get(nxt, math.inf):
@@ -275,8 +293,9 @@ def groups_of(net, shapes):
 def main():
     with open(sys.argv[1]) as f:
         data = json.load(f)["result"]
-    shapes, _ = load(data)
-    nets = sorted({s.net for s in shapes if s.net})
+    shapes = load(data)
+    original = {id(s) for s in shapes}
+    nets = sorted({s.net for s in shapes if s.net and s.net not in PLANE_NETS})
     todo = [n for n in nets if len(groups_of(n, shapes)) > 1]
     print("open nets:", ", ".join(f"{n} ({len(groups_of(n, shapes))} islands)" for n in todo))
     ripped, routes = [], 0
@@ -318,7 +337,7 @@ def main():
             shapes.append(Shape(net, LAYERS, "circle", (x, y, VIA_D / 2), VIA_HOLE))
     still_open = [n for n in nets if len(groups_of(n, shapes)) > 1]
 
-    added = [s for s in shapes if s.pid is None and s.kind != "rect" and not (s.kind == "circle" and s.layers == LAYERS and s.hole == 0)]
+    added = [s for s in shapes if id(s) not in original]
     new_tracks = [[s.net, s.layers[0], *(round(v / MM, 2) for v in s.data[:4])] for s in added if s.kind == "seg"]
     new_vias = [[s.net, round(s.data[0] / MM, 2), round(s.data[1] / MM, 2)] for s in added if s.kind == "circle"]
     gone_tracks = [s.pid for s in ripped if s.kind == "seg"]

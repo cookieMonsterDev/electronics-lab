@@ -53,7 +53,8 @@ used earlier does not have USB DFU in its bootloader.
 | 20     | PB2        | BTN3            | SW4, active low (enable the pull-up)    |
 | 39     | PB3        | BTN4            | SW5, active low (enable the pull-up)    |
 | 29     | PA8        | COLON           | Colon LEDs D2/D3 through R18/R19 (1 kΩ) |
-| 30     | PA9        | HILITE          | Highlighting output (gate of Q4)        |
+| 30     | PA9        | HILITE          | Right highlighting LED (gate of Q4)     |
+| 28     | PB15       | HILITE2         | Left highlighting LED (gate of Q5)      |
 | 31     | PA10       | CHG_STAT_MCU    | Charger status                          |
 | 32, 33 | PA11, PA12 | USB_DM, USB_DP  | USB full speed                          |
 | 38     | PA15       | USB_DET         | VBUS / 2                                |
@@ -65,14 +66,15 @@ used earlier does not have USB DFU in its bootloader.
 Power pins: VDD (1, 24, 48), VDDA (9) and VDD_USB (36) go to 3V3, decoupled by C5, C6,
 C7, C13 (100 nF) and C8 (1 µF). VSS, VSSA and the exposed pad go to GND.
 
-Spare pins: PC13, PH0, PH1 and PB8-PB15. PA13/PA14 (SWD) are not brought out.
+Spare pins: PC13, PH0, PH1 and PB8-PB14. PA13/PA14 (SWD) are not brought out.
 
 Firmware notes:
 
 - Clock USB from HSI48 and enable the CRS so it trims against USB start-of-frame
   packets; no crystal is needed.
 - Enable the internal pull-ups on PB1, PB2 and PB3.
-- Keep PA9 low until the highlighting output is wanted. R21 holds Q4 off during reset.
+- Keep PA9 and PB15 low until a highlighting LED is wanted. R21 and R23 hold Q4 and Q5
+  off during reset.
 
 ## Display
 
@@ -103,13 +105,19 @@ on some high-speed host controllers; connecting through a USB hub works around i
 Because SW1 also drives BOOT0, holding it during a reset or power-up starts the
 bootloader instead of the watch firmware.
 
-## Highlighting output
+## Highlighting outputs
 
-J3 is a pair of 2.54 mm pads inside the HIGHLIGHTING zone, for an LED, light bar or
-LED filament soldered on by hand (J3 is left out of the assembly BOM).
+J3 (right end) and J4 (left end) are pairs of 2.54 mm pads inside the HIGHLIGHTING zone,
+one per LED, light bar or LED filament soldered on by hand. Both are left out of the
+assembly BOM. Each LED has its own resistor, MOSFET and MCU pin, so the firmware can
+light either one, both, or alternate them.
 
-- The upper pad (+) connects to 3V3 through R20 (100 Ω).
-- The lower pad (−) is switched to GND by Q4 (2N7002) when PA9 is high.
-- R20 sets the current: about 13 mA for a red LED, about 3 mA for a blue or white one.
-  Use a smaller R20 for blue/white parts, keeping the current within the LED rating and
-  under about 50 mA for Q4 and the 3V3 regulator.
+| LED   | + pad (upper)       | − pad (lower)         | Switch | MCU pin      |
+| ----- | ------------------- | --------------------- | ------ | ------------ |
+| Right | J3.1, 3V3 via R20   | J3.2, to GND via Q4   | Q4     | PA9 HILITE   |
+| Left  | J4.1, 3V3 via R22   | J4.2, to GND via Q5   | Q5     | PB15 HILITE2 |
+
+- R20 and R22 (100 Ω) set the current: about 13 mA for a red LED, about 3 mA for a blue
+  or white one. Use a smaller resistor for blue/white parts, keeping the current within
+  the LED rating and the two LEDs together under about 100 mA for the 3V3 regulator.
+- Each 2N7002 is rated for about 115 mA continuous, well above one LED's current.

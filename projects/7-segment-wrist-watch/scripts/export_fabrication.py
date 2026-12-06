@@ -9,6 +9,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 OUTPUT_DIR = HERE.parent / "hardware" / "fabrication"
+# EasyEDA names the exported Gerber ZIP, pick-and-place and BOM files without an extension.
+EXTENSIONS = {"gerber": ".zip", "pickAndPlace": ".csv", "bom": ".csv"}
 
 
 def main():
@@ -22,7 +24,10 @@ def main():
         if not exported:
             print(f"{kind}: EasyEDA returned no file")
             continue
-        target = OUTPUT_DIR / exported["name"]
+        name = exported["name"]
+        if not name.endswith(EXTENSIONS[kind]):
+            name += EXTENSIONS[kind]
+        target = OUTPUT_DIR / name
         target.write_bytes(base64.b64decode(exported["base64"]))
         print(f"{kind}: {target.relative_to(HERE.parent)} ({target.stat().st_size} bytes)")
 
