@@ -62,7 +62,7 @@ Coordinates are mm from the board centre, +Y towards 12 o'clock.
 | ------------------------------------------------ | ------------------------------------------------------------------------- |
 | [`docs/circuit.md`](docs/circuit.md)             | How each block works, the MCU pin map, battery, buttons, bootloader entry |
 | [`docs/images/`](docs/images/)                   | Schematic, PCB top and bottom, and 3D pictures exported from EasyEDA      |
-| [`docs/watch-preview.html`](docs/watch-preview.html) | Interactive 3D preview of the watch in a concept case, with step-by-step disassembly; open it in a browser, works offline |
+| [`docs/watch-preview.html`](docs/watch-preview.html) | Interactive 3D preview of the watch in a concept case, with step-by-step disassembly; open it in a browser, works offline (its web fonts then fall back to system fonts) |
 | [`hardware/bom.csv`](hardware/bom.csv)           | Parts list with LCSC numbers, footprints and board side                   |
 | [`hardware/netlist.net`](hardware/netlist.net)   | Schematic netlist (Protel2), checked against the spec                     |
 | [`hardware/fabrication/`](hardware/fabrication/) | Gerber ZIP, pick-and-place and BOM exported from EasyEDA for ordering     |
@@ -127,16 +127,81 @@ the hole:
       the side-button footprint warnings above).
 - [ ] Check the JLCPCB quote and DFM report: four layers, 0.2 mm via holes, the
       side-button pad-to-peg-hole spacing and DS1's notched pin-1 pad.
-- [ ] Check the notched DS1 pin-1 pad against the KCSC02-105 datasheet's recommended land
-      pattern once the datasheet is available.
-- [ ] Check the KCSC02-105 pinout against its datasheet. The design assumes the
+  - Checked against JLCPCB's published
+    [PCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities) on 2026-12-07; no
+    files uploaded and no quote made:
+    - Four layers: standard ("1-32 Layers").
+    - 0.45/0.2 mm vias: pass. The multilayer minimum is a 0.15 mm hole and 0.25 mm via;
+      0.2–0.25 mm holes cost more only below a 0.45 mm via, so do not shrink the via.
+    - 0.127 mm tracks and spacing: pass (multilayer minimum 0.09/0.09 mm).
+    - Side-button pads 0.075–0.15 mm from their peg holes: risk. "NPTH to Track" is
+      0.2 mm, so expect a DFM flag and copper pulled back from the holes.
+    - DS1's notched pin 1: pass. It keeps 0.3 mm from J1's peg hole, and its 0.46 mm strip
+      is over the 0.25 mm minimum SMD pad.
+  - Still to check in the real DFM report: no small-via surcharge, what the engineer does
+    with the button pads next to the peg holes (keeping 0.2 mm would trim up to 0.125 mm
+    off a pad), and no flag on DS1's pin 1.
+  - Also check the display's part number. The BOM's C698188 is no longer listed at LCSC
+    or JLCPCB. Kingbright KCSC02-105 is now
+    [C47126931](https://www.lcsc.com/product-detail/C47126931.html), with 15 in stock on
+    2026-12-07. Switching the BOM to it is the owner's decision.
+- [x] Check the notched DS1 pin-1 pad against the KCSC02-105 datasheet's recommended land
+      pattern.
+  - [Kingbright KCSC02-105 datasheet, Ver. 12A](https://www.kingbright.com/attachments/file/psearch/000/00/00/KCSC02-105%28Ver.12A%29.pdf):
+    body 6.9 × 8 mm, 10 mm across the terminals, 3 mm high. Recommended land: 0.9 × 2.8 mm
+    pads at 1.44 mm pitch, 10 mm over the outer ends, so each pad runs 2.2–5.0 mm from
+    the centre line; the terminals are 1.2 mm deep (3.8–5.0 mm).
+  - The LCSC footprint's 1.1 × 2.2 mm pads run 3.02–5.22 mm: they cover the whole
+    terminal and reach 0.22 mm past it.
+  - DS1's pin 1 keeps the full 1.1 mm width over 4.53–5.22 mm. Inward of that only the
+    0.46 mm strip remains, overlapping the 0.9 mm land width by 0.36 mm. About 63 % of the
+    terminal's area is on copper and the outer solder fillet is kept, which is enough
+    with nine full pads holding the part.
+- [x] Check the KCSC02-105 pinout against its datasheet. The design assumes the
       common Kingbright single-digit pinout: A=7, B=6, C=4, D=2, E=1, F=9, G=10,
-      cathode on 3 and 8. The datasheet could not be downloaded to confirm it.
+      cathode on 3 and 8.
+  - Confirmed by the internal circuit diagram in the same datasheet, which also puts DP
+    on pin 5 (unused).
 - [ ] In the 3D view, confirm the button actuators and the USB-C mouth reach the board
       edge as the case needs.
-- [ ] Crystal load capacitors: C10/C11 are 22 pF. The crystal (Epson Q13FC13500004)
-      is rated for 12.5 pF load, which usually calls for about 18 pF; 22 pF makes the
-      clock run slightly slow.
+  - Measured in the STEP model (`hardware/3d/`), from the board centre; the edge is at
+    21.0 mm:
+    - SW1, SW2, SW4, SW5: the actuator tip sits at 20.84 mm, 0.16 mm inside the edge. The
+      model matches the Alps SKRT drawing: a Ø2 mm stem 0.84 mm proud of the body.
+    - J1: the mouth sits 0.85 mm beyond the edge at 9 o'clock and 1.3 mm beyond it at its
+      corners.
+  - Owner decision: the buttons stay where they are, so the case pushers must reach in to
+    about 20.8 mm. The concept pushers in `docs/watch-preview.html` stop at 21.6 mm.
+- [x] Crystal load capacitors: C10/C11 are 18 pF, set for the crystal's 12.5 pF load.
+  - CL 12.5 pF, ESR 70 kΩ: [Epson Q13FC13500004 sheet](https://www.lcsc.com/datasheet/C32346.pdf).
+    ST [AN2867](https://www.st.com/resource/en/application_note/an2867-guidelines-for-oscillator-design-on-stm8afals-and-stm32-mcusmpus-stmicroelectronics.pdf)
+    lists this crystal for the STM32L0. The calculation is in
+    [`docs/circuit.md`](docs/circuit.md#microcontroller).
+  - Part: FH 0402CG180J500NT, [C1549](https://www.lcsc.com/product-detail/C1549.html),
+    C0G, 0402, 50 V, JLCPCB Basic Part, in the same footprint. Stock on 2026-12-07:
+    699,306 at JLCPCB and 89,100 at LCSC.
+  - The PCB kept C10/C11's place, rotation, footprint and routing. The netlist and pad
+    checks pass, the DRC result above is unchanged, and the fabrication files changed
+    only in C10/C11's value and part number.
 - [ ] Match the battery's lead polarity to J2 (pin 1 = +) and use at least 100 mAh.
+  - Owner decision: no 100 mAh cell fits the battery pocket of the concept case
+    (21 × 10.5 × 3.8 mm in `docs/watch-preview.html`). Cells that size hold about 40 mAh:
+    - Akyga LP301020: 40 mAh, at most 20.5 × 10.5 × 3.5 mm, protected. Its JST SYP plug
+      has to be replaced with a JST SHR-02V-S housing.
+    - SparkFun PRT-25270: 40 mAh, protected, already has a JST SH plug, but it is about
+      12.7 mm wide.
+
+    A 100 mAh cell is about 31 × 11.5 × 3.8 mm, so it needs a bigger pocket. A 40 mAh
+    cell needs R3 of about 25 kΩ, for a 40 mA charge current. R3, `docs/circuit.md`,
+    the firmware README and the user guide still assume 100 mAh.
+  - Polarity: before plugging in, measure the plug with a meter. Its + wire must go to J2
+    pin 1, the VBAT pad. If it is reversed, lift each contact's latch in the housing with
+    a needle, pull the wires out and swap them.
 - [ ] Order J3 and J4 as "do not place". They are already excluded from the BOM in
       EasyEDA.
+  - Checked: "Add into BOM" is off for J3 and J4 in the schematic and on the PCB, and they
+    are not in the fabrication BOM. The pick-and-place still lists them as through-hole
+    rows (SMD "No"); EasyEDA's export has no option to leave them out.
+  - When ordering, JLCPCB flags the BOM and pick-and-place mismatch. Choose "Continue" or
+    "Do Not Place" for J3 and J4
+    ([JLCPCB help](https://jlcpcb.com/help/article/common-bom-and-cpl-matching-issues-and-explanations)).

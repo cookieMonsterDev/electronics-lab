@@ -2,8 +2,8 @@
 
 These scripts build the schematic and PCB in EasyEDA Pro from
 [`circuit_spec.py`](circuit_spec.py) and check the result. They drive EasyEDA through
-the Run API Gateway extension and the bridge server from the `easyeda-api-skill`
-repository.
+the Run API Gateway extension and the bridge server from the
+[`easyeda-api-skill`](https://github.com/easyeda/easyeda-api-skill) repository.
 
 ## Requirements
 

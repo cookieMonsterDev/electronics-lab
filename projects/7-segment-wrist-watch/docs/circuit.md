@@ -66,6 +66,10 @@ used earlier does not have USB DFU in its bootloader.
 Power pins: VDD (1, 24, 48), VDDA (9) and VDD_USB (36) go to 3V3, decoupled by C5, C6,
 C7, C13 (100 nF) and C8 (1 µF). VSS, VSSA and the exposed pad go to GND.
 
+The RTC crystal X1 (Epson Q13FC13500004, FC-135) is specified for a 12.5 pF load. C10
+and C11 are 18 pF C0G: 2 × (12.5 pF − about 3.5 pF of pin and board stray capacitance),
+following ST AN2867 (CL = CL1·CL2 / (CL1 + CL2) + Cs).
+
 Spare pins: PC13, PH0, PH1 and PB8-PB14. PA13/PA14 (SWD) are not brought out.
 
 Firmware notes (the firmware itself is in [`../firmware/`](../firmware/)):

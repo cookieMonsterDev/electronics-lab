@@ -1861,134 +1861,6 @@ FC-135R_L3.2-W1.5
 ]
 [
 DESIGNATOR
-C10
-FOOTPRINT
-C0402
-PARTTYPE
-0402CG220J500NT
-DESCRIPTION
-Capacitance:22pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
-Component Kind
-Standard
-Add into BOM
-yes
-Convert to PCB
-yes
-Device
-0402CG220J500NT
-PCB Layer
-Default
-Symbol
-0402CG220J500NT
-Designator
-C10
-Unique ID
-gge28
-Name
-22pF
-Reuse Block
-
-Group ID
-
-Channel ID
-
-Manufacturer
-FH(风华)
-Manufacturer Part
-0402CG220J500NT
-Supplier
-LCSC
-Supplier Part
-C1555
-LCSC Part Name
-22pF ±5% 50V
-Supplier Footprint
-0402
-JLCPCB Part Class
-Basic Part
-Datasheet
-https://item.szlcsc.com/datasheet/0402CG220J500NT/1907.html
-Value
-22pF
-Tolerance
-±5%
-Voltage Rating
-50V
-Temperature Coefficient
-C0G
-Description
-Capacitance:22pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
-3D Model Title
-C0402_L1.0-W0.5-H0.5
-
-*
-]
-[
-DESIGNATOR
-C11
-FOOTPRINT
-C0402
-PARTTYPE
-0402CG220J500NT
-DESCRIPTION
-Capacitance:22pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
-Component Kind
-Standard
-Add into BOM
-yes
-Convert to PCB
-yes
-Device
-0402CG220J500NT
-PCB Layer
-Default
-Symbol
-0402CG220J500NT
-Designator
-C11
-Unique ID
-gge29
-Name
-22pF
-Reuse Block
-
-Group ID
-
-Channel ID
-
-Manufacturer
-FH(风华)
-Manufacturer Part
-0402CG220J500NT
-Supplier
-LCSC
-Supplier Part
-C1555
-LCSC Part Name
-22pF ±5% 50V
-Supplier Footprint
-0402
-JLCPCB Part Class
-Basic Part
-Datasheet
-https://item.szlcsc.com/datasheet/0402CG220J500NT/1907.html
-Value
-22pF
-Tolerance
-±5%
-Voltage Rating
-50V
-Temperature Coefficient
-C0G
-Description
-Capacitance:22pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
-3D Model Title
-C0402_L1.0-W0.5-H0.5
-
-*
-]
-[
-DESIGNATOR
 R10
 FOOTPRINT
 R0402
@@ -4318,8 +4190,6 @@ DESCRIPTION
 undefined
 Component Kind
 Standard
-Unique ID
-gge62
 Add into BOM
 yes
 Convert to PCB
@@ -4332,6 +4202,8 @@ Symbol
 KCSC02-105
 Designator
 DS1
+Unique ID
+gge62
 Name
 
 Supplier
@@ -4347,6 +4219,134 @@ Group ID
 Channel ID
 
 Manufacturer
+
+
+*
+]
+[
+DESIGNATOR
+C10
+FOOTPRINT
+C0402
+PARTTYPE
+0402CG180J500NT
+DESCRIPTION
+Capacitance:18pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
+Component Kind
+Standard
+Unique ID
+gge63
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+0402CG180J500NT
+PCB Layer
+Default
+Symbol
+0402CG180J500NT
+Designator
+C10
+LCSC Part Name
+18pF ±5% 50V
+Supplier Part
+C1549
+Manufacturer
+FH(风华)
+Manufacturer Part
+0402CG180J500NT
+Supplier Footprint
+0402
+JLCPCB Part Class
+Basic Part
+Datasheet
+https://item.szlcsc.com/datasheet/0402CG180J500NT/1901.html
+Supplier
+LCSC
+3D Model Title
+C0402_L1.0-W0.5-H0.5
+Value
+18pF
+Tolerance
+±5%
+Voltage Rating
+50V
+Temperature Coefficient
+C0G
+Name
+18pF
+Description
+Capacitance:18pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+C11
+FOOTPRINT
+C0402
+PARTTYPE
+0402CG180J500NT
+DESCRIPTION
+Capacitance:18pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
+Component Kind
+Standard
+Unique ID
+gge64
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+0402CG180J500NT
+PCB Layer
+Default
+Symbol
+0402CG180J500NT
+Designator
+C11
+LCSC Part Name
+18pF ±5% 50V
+Supplier Part
+C1549
+Manufacturer
+FH(风华)
+Manufacturer Part
+0402CG180J500NT
+Supplier Footprint
+0402
+JLCPCB Part Class
+Basic Part
+Datasheet
+https://item.szlcsc.com/datasheet/0402CG180J500NT/1901.html
+Supplier
+LCSC
+3D Model Title
+C0402_L1.0-W0.5-H0.5
+Value
+18pF
+Tolerance
+±5%
+Voltage Rating
+50V
+Temperature Coefficient
+C0G
+Name
+18pF
+Description
+Capacitance:18pF Tolerance:±5% Tolerance:±5% Voltage Rating:50V Temperature Coefficient:C0G
+Reuse Block
+
+Group ID
+
+Channel ID
 
 
 *
@@ -4383,8 +4383,6 @@ C6-2 CAP_0402-2 Input
 C7-2 CAP_0402-2 Input   
 C8-2 CL05A105KA5NQNC-2 Passive 
 C13-2 CAP_0402-2 Input   
-C10-2 0402CG220J500NT-2 Input   
-C11-2 0402CG220J500NT-2 Input   
 R10-2 0402WGF1002TCE-2 Input   
 C9-2 CAP_0402-2 Input   
 SW2-1 SKRTLAE010-1 Input   
@@ -4404,6 +4402,8 @@ Q4-2 2N7002_C8545-S Passive
 R21-2 0402WGF1003TCE-2 Input   
 Q5-2 2N7002_C8545-S Passive 
 R23-2 0402WGF1003TCE-2 Input   
+C10-2 0402CG180J500NT-2 Input   
+C11-2 0402CG180J500NT-2 Input   
 )
 (
 USB_DM 
@@ -4617,13 +4617,13 @@ SW3-1 HX 3x4x2-2P-1.6N TACTILE SWITCH-1 Passive
 LSE_OUT 
 U1-4 STM32L072CZU6-PC15-OSC32_OUT Passive 
 X1-2 Q13FC13500004_C32346-2 Passive 
-C11-1 0402CG220J500NT-1 Input   
+C11-1 0402CG180J500NT-1 Input   
 )
 (
 LSE_IN 
 U1-3 STM32L072CZU6-PC14-OSC_IN Passive 
 X1-1 Q13FC13500004_C32346-1 Passive 
-C10-1 0402CG220J500NT-1 Input   
+C10-1 0402CG180J500NT-1 Input   
 )
 (
 SEG_E 

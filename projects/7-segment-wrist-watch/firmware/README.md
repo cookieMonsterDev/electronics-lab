@@ -35,7 +35,8 @@ was held, the watch would start the USB bootloader instead of the firmware.
 ## Building
 
 Needs `arm-none-eabi-gcc` (on macOS: `brew install arm-none-eabi-gcc`), `curl`, `make` and
-`shasum`. The first build downloads the ST and ARM CMSIS register headers into `build/`,
+`shasum`; `make test` and `make sim` also need a host C compiler with the address and
+undefined-behaviour sanitizers (`cc`). The first build downloads the ST and ARM CMSIS register headers into `build/`,
 pinned to release tags and checked against [`cmsis.sha256`](cmsis.sha256).
 
 ```sh
@@ -99,8 +100,10 @@ Check these on the first board, in order:
    `src/board.c` and `src/watch.h`.
 2. **Crystal.** If the crystal does not start within about 2 s, the display shows `Err`
    and the watch sleeps. Check X1 and C10/C11.
-3. **Clock accuracy.** With 22 pF on C10/C11 the clock runs slightly slow. Measure it
-   over a day; the RTC's smooth calibration register (`RTC_CALR`) can correct it.
+3. **Clock accuracy.** C10/C11 are sized for an estimated stray capacitance (see
+   [`../docs/circuit.md`](../docs/circuit.md#microcontroller)); a different stray shifts
+   the rate by a few ppm. Measure it over a day; the RTC's smooth calibration register
+   (`RTC_CALR`) can correct it.
 4. **Standby current.** Expect about 5-15 µA in Stop, much of it from the battery
    divider and D1's leakage. More than that means a pin is left floating or driven.
 5. **DFU while charging.** The bootloader also listens on USART1 (PA9/PA10), and the

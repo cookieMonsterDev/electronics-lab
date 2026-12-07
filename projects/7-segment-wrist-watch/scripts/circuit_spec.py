@@ -3,7 +3,7 @@
 # Schematic units are 0.01 inch.
 
 R100, R200, R1K, R10K, R100K, R1M, R5K1 = "C25076", "C25087", "C11702", "C25744", "C25741", "C26083", "C25905"
-C100N, C1U, C4U7, C22P = "C1525", "C52923", "C19666", "C1555"
+C100N, C1U, C4U7, C18P = "C1525", "C52923", "C19666", "C1549"
 
 
 def two(lcsc, x, y, n1, n2):
@@ -64,8 +64,9 @@ PARTS = {
     "C8": two(C1U, 380, 280, "3V3", "GND"),
     "C13": two(C100N, 380, 230, "3V3", "GND"),
     "X1": two("C32346", 520, 230, "LSE_IN", "LSE_OUT"),
-    "C10": two(C22P, 520, 330, "LSE_IN", "GND"),
-    "C11": two(C22P, 520, 280, "LSE_OUT", "GND"),
+    # X1 needs CL = 12.5 pF: 2 x (12.5 pF - about 3.5 pF of pin and board stray) = 18 pF each.
+    "C10": two(C18P, 520, 330, "LSE_IN", "GND"),
+    "C11": two(C18P, 520, 280, "LSE_OUT", "GND"),
     "R10": two(R10K, 520, 430, "BTN1", "GND"),
     "C9": two(C100N, 520, 380, "NRST", "GND"),
     "SW1": ("C110293", 680, 420, {"1": "3V3", "3": "3V3", "2": "BTN1"}),
