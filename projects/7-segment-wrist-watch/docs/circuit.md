@@ -68,7 +68,7 @@ C7, C13 (100 nF) and C8 (1 µF). VSS, VSSA and the exposed pad go to GND.
 
 Spare pins: PC13, PH0, PH1 and PB8-PB14. PA13/PA14 (SWD) are not brought out.
 
-Firmware notes:
+Firmware notes (the firmware itself is in [`../firmware/`](../firmware/)):
 
 - Clock USB from HSI48 and enable the CRS so it trims against USB start-of-frame
   packets; no crystal is needed.

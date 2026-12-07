@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>7-Segment Wrist Watch: User Guide</title>
+<!-- Source of ../user-guide.pdf. Rebuild with docs/user-guide/build-pdf.sh after changing
+     the firmware's behaviour (firmware/src/watch.c). -->
+<style>
+  @page { size: A4; margin: 14mm 15mm 16mm; }
+  :root {
+    --ink: #1d1f23; --muted: #5d636d; --line: #d9dce1; --panel: #f5f6f8;
+    --accent: #c81e2a; --seg-on: #e2262f; --seg-off: #efe3e3; --face: #16181c;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; color: var(--ink); background: #fff;
+         font: 10.5pt/1.45 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  h1 { font-size: 24pt; margin: 0 0 2mm; letter-spacing: -0.02em; }
+  h2 { font-size: 14pt; margin: 7mm 0 2.5mm; padding-bottom: 1.5mm; border-bottom: 1.5pt solid var(--accent); break-after: avoid; }
+  h3 { font-size: 11pt; margin: 4mm 0 1.5mm; break-after: avoid; }
+  p { margin: 0 0 2.5mm; }
+  ul, ol { margin: 0 0 2.5mm; padding-left: 5mm; }
+  li { margin-bottom: 1mm; }
+  .lead { color: var(--muted); font-size: 11.5pt; margin-bottom: 5mm; }
+  .key { display: inline-block; padding: 0 1.6mm; border: 0.8pt solid #9aa0a8; border-radius: 1.4mm;
+         font-weight: 600; font-size: 9pt; background: #fff; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; margin: 1mm 0 3mm; font-size: 9.6pt; break-inside: avoid; }
+  th, td { text-align: left; vertical-align: top; padding: 1.6mm 2mm; border-bottom: 0.6pt solid var(--line); }
+  th { background: var(--panel); font-weight: 600; }
+  .cover { display: grid; grid-template-columns: 78mm 1fr; gap: 7mm; align-items: center; }
+  .card { background: var(--panel); border-radius: 2.5mm; padding: 3mm 4mm; break-inside: avoid; margin-bottom: 3mm; }
+  .note { border-left: 1.2mm solid var(--accent); background: #fbf1f1; padding: 2.5mm 4mm; border-radius: 0 2mm 2mm 0;
+          break-inside: avoid; margin: 2mm 0 3mm; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 3.5mm; }
+  .mode { border: 0.8pt solid var(--line); border-radius: 2.5mm; padding: 3mm 3.5mm; break-inside: avoid; }
+  .mode h3 { margin-top: 0; display: flex; justify-content: space-between; align-items: center; }
+  .display { display: inline-flex; align-items: center; vertical-align: middle; background: var(--face); border-radius: 1.2mm; padding: 1.2mm 1.8mm; }
+  p .display, td .display { padding: 0.8mm 1.2mm; }
+  .display svg { display: block; }
+  .shows { display: flex; flex-wrap: wrap; gap: 2.5mm 4mm; align-items: center; margin: 1.5mm 0 2mm; }
+  .shows figure { margin: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1mm; }
+  .shows figcaption { font-size: 8.4pt; color: var(--muted); }
+  .steps { counter-reset: step; list-style: none; padding: 0; }
+  .steps li { counter-increment: step; position: relative; padding-left: 7mm; }
+  .steps li::before { content: counter(step); position: absolute; left: 0; top: 0.2mm; width: 4.6mm; height: 4.6mm;
+                      border-radius: 50%; background: var(--accent); color: #fff; font-size: 8pt; font-weight: 700;
+                      display: flex; align-items: center; justify-content: center; }
+  .page-break { break-before: page; }
+  footer { margin-top: 6mm; color: var(--muted); font-size: 8.4pt; border-top: 0.6pt solid var(--line); padding-top: 2mm; }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <svg id="watch" viewBox="-75 0 450 300" width="78mm" height="52mm" aria-label="Watch face with button names"></svg>
+  <div>
+    <h1>7-Segment Wrist Watch</h1>
+    <p class="lead">User guide: time, date, timer, stopwatch and highlighting, all from four side buttons.</p>
+    <table>
+      <tr><th>Button</th><th>Short press</th><th>Hold</th></tr>
+      <tr><td><span class="key">LIGHT</span><br>SW1, left upper</td><td>Highlighting: off → both → alternating. While setting: cancel.</td><td>Nothing</td></tr>
+      <tr><td><span class="key">MODE</span><br>SW2, left lower</td><td>Next mode. While setting: next field, then save.</td><td>Set this mode</td></tr>
+      <tr><td><span class="key">START +</span><br>SW4, right upper</td><td>Start / stop, or the second view. While setting: +1.</td><td>Repeats +1</td></tr>
+      <tr><td><span class="key">RESET −</span><br>SW5, right lower</td><td>Reset timer or stopwatch. While setting: −1.</td><td>Repeats −1</td></tr>
+    </table>
+  </div>
+</section>
+
+<h2>Waking the display</h2>
+<p>The display is off most of the time, because lit digits would drain the battery in a few
+hours. Press any button to turn it on. <strong>The first press only wakes the display</strong>;
+press again to use the button.</p>
+<table>
+  <tr><th>Display turns off after the last press</th><th></th></tr>
+  <tr><td>Time and date</td><td>5 seconds</td></tr>
+  <tr><td>Timer and stopwatch</td><td>15 seconds</td></tr>
+  <tr><td>While setting</td><td>30 seconds, and the change is dropped</td></tr>
+</table>
+<p>The display normally wakes showing the time. If it went off while showing a running timer or
+stopwatch, it wakes showing that again.</p>
+
+<h2 class="page-break">Modes</h2>
+<p>Press <span class="key">MODE</span> to step through the four modes. The watch shows the
+mode's name for half a second as you arrive.</p>
+<div class="modes">
+  <div class="mode">
+    <h3>Time</h3>
+    <div class="shows">
+      <figure><span class="display" data-show=" 9:05"></span><figcaption>Hours : minutes, 24-hour</figcaption></figure>
+      <figure><span class="display" data-show="05:30"></span><figcaption>Minutes : seconds</figcaption></figure>
+    </div>
+    <p>The colon blinks once a second. <span class="key">START +</span> switches between the two views.</p>
+  </div>
+  <div class="mode">
+    <h3>Date <span class="display" data-show="dAtE" data-scale="0.6"></span></h3>
+    <div class="shows">
+      <figure><span class="display" data-show="0712"></span><figcaption>Day, month: 7 December</figcaption></figure>
+      <figure><span class="display" data-show="2026"></span><figcaption>Year</figcaption></figure>
+    </div>
+    <p><span class="key">START +</span> switches between day-month and the year.</p>
+  </div>
+  <div class="mode">
+    <h3>Timer <span class="display" data-show="tInr" data-scale="0.6"></span></h3>
+    <div class="shows">
+      <figure><span class="display" data-show="05:00"></span><figcaption>Minutes : seconds left</figcaption></figure>
+    </div>
+    <p><span class="key">START +</span> starts, pauses and resumes. <span class="key">RESET −</span>
+    returns a paused timer to its default. Starts at 5:00; see <em>Setting</em> to change it.</p>
+  </div>
+  <div class="mode">
+    <h3>Stopwatch <span class="display" data-show="CHro" data-scale="0.6"></span></h3>
+    <div class="shows">
+      <figure><span class="display" data-show="12:50"></span><figcaption>Under a minute: seconds : hundredths</figcaption></figure>
+      <figure><span class="display" data-show="02:05"></span><figcaption>Then minutes : seconds</figcaption></figure>
+    </div>
+    <p>After an hour it shows hours : minutes, up to 99:59. <span class="key">START +</span>
+    starts and stops; <span class="key">RESET −</span> zeroes it while stopped.</p>
+  </div>
+</div>
+
+<h2>Setting the time, date and timer</h2>
+<ol class="steps">
+  <li>Go to the mode you want to set: time, date or timer.</li>
+  <li>Hold <span class="key">MODE</span> for 1.5 seconds. The first field starts to blink.</li>
+  <li>Press <span class="key">START +</span> or <span class="key">RESET −</span> to change it. Hold
+      either to change it quickly. Values wrap around, so 23 + 1 gives 0.</li>
+  <li>Press <span class="key">MODE</span> to move to the next field. After the last field, the
+      watch saves and leaves setting.</li>
+</ol>
+<p>To leave without saving, press <span class="key">LIGHT</span>, or wait 30 seconds.</p>
+<table>
+  <tr><th>Mode</th><th>Fields, in order</th><th>Notes</th></tr>
+  <tr><td>Time</td><td>Hours, minutes</td><td>Seconds restart from 00 when you save.</td></tr>
+  <tr><td>Date</td><td>Year, month, day</td><td>Years 2000 to 2099. The day is cut to the month's length, for example 31 to 30.</td></tr>
+  <tr><td>Timer</td><td>Minutes, seconds</td><td>The default duration, up to 99:59. The watch keeps it after a reset.</td></tr>
+</table>
+<div class="shows">
+  <figure><span class="display" data-show="  :05"></span><figcaption>Setting the hours: the hours blink</figcaption></figure>
+  <figure><span class="display" data-show="07  "></span><figcaption>Setting the month: the month blinks</figcaption></figure>
+</div>
+
+<h2>When the timer ends</h2>
+<p>The timer keeps running while the display is off. When it reaches zero, the display wakes,
+<span class="display" data-show="00:00" data-scale="0.45"></span> flashes, and the two
+highlighting lights take turns. Press any button to stop it; it also stops by itself after 30
+seconds. The timer is then back at its default, ready to start again.</p>
+<div class="note">The watch has no buzzer or vibration motor. The alert is light only, so keep
+the watch in view when you rely on the timer.</div>
+
+<h2>Highlighting</h2>
+<p>Press <span class="key">LIGHT</span> to step through the highlighting lights above the digits:</p>
+<table>
+  <tr><th>Press</th><th>Lights</th></tr>
+  <tr><td>1st</td><td>Both on</td></tr>
+  <tr><td>2nd</td><td>Alternating left and right, twice a second</td></tr>
+  <tr><td>3rd</td><td>Off</td></tr>
+</table>
+<p>The lights go off with the display and start off again at the next wake.</p>
+
+<h2>Charging and battery</h2>
+<ul>
+  <li>Charge through the USB-C port at 9 o'clock. The watch runs from USB while it is plugged
+      in, and charges the battery at 100 mA.</li>
+  <li>The watch needs a single-cell LiPo battery of at least 100 mAh. As a rough estimate, about
+      thirty 5-second looks a day give around two months per charge.</li>
+  <li>The watch keeps time with the display off. It loses the time only when the battery is
+      unplugged with no USB connected; it then restarts at 1 January 2026, 0:00. Set the time
+      and date again.</li>
+</ul>
+
+<h2>Reset and firmware updates</h2>
+<ul>
+  <li><strong>Reset:</strong> press SW3 on the back, for example with a pin. The time, date and
+      timer default are kept.</li>
+  <li><strong>Update:</strong> connect USB, hold <span class="key">LIGHT</span>, press and release
+      SW3, then release <span class="key">LIGHT</span>. The watch appears on the computer as
+      "STM32 BOOTLOADER" and the display stays dark. Flash it with <code>make flash</code> from
+      the <code>firmware</code> folder. The time is kept.</li>
+</ul>
+
+<h2>Troubleshooting</h2>
+<table>
+  <tr><th>What you see</th><th>What to do</th></tr>
+  <tr><td>Nothing lights on any button</td><td>Charge the watch. If it still stays dark, press SW3: holding
+      LIGHT during a reset starts the update mode, which looks dead on battery.</td></tr>
+  <tr><td><span class="display" data-show="Err " data-scale="0.6"></span> then dark</td><td>The 32 kHz
+      clock crystal did not start. Press SW3 to try again; if it repeats, the board needs repair.</td></tr>
+  <tr><td>Time is 0:00 and the date is 1 January 2026</td><td>The watch lost power. Set the time and date.</td></tr>
+  <tr><td>A button seems to do nothing</td><td>The first press only wakes the display. Press again.</td></tr>
+  <tr><td>Clock gains or loses time</td><td>Set it again; on the first boards it may run slightly slow.</td></tr>
+</table>
+
+<footer>Describes the firmware in <code>firmware/</code> of the 7-segment wrist watch project.
+Button names on the case may differ: SW1 = LIGHT, SW2 = MODE, SW4 = START +, SW5 = RESET −.</footer>
+
+<script>
+// Draws the 7-segment displays and the watch face. The segment glyphs match firmware/src/watch.c.
+const SEGMENTS = {
+  "0": "abcdef", "1": "bc", "2": "abdeg", "3": "abcdg", "4": "bcfg", "5": "acdfg", "6": "acdefg",
+  "7": "abc", "8": "abcdefg", "9": "abcdfg", " ": "", "d": "bcdeg", "A": "abcefg", "t": "defg",
+  "E": "adefg", "I": "ef", "n": "ceg", "r": "eg", "C": "adef", "H": "bcefg", "o": "cdeg",
+};
+const SHAPES = {
+  a: "M8,4 L32,4 L28,9 L12,9 Z", d: "M12,61 L28,61 L32,66 L8,66 Z", g: "M9,35 L12,32 L28,32 L31,35 L28,38 L12,38 Z",
+  f: "M6,6 L11,11 L11,30 L8,33 L6,31 Z", b: "M34,6 L34,31 L32,33 L29,30 L29,11 Z",
+  e: "M6,39 L8,37 L11,40 L11,59 L6,64 Z", c: "M34,39 L34,64 L29,59 L29,40 L32,37 Z",
+};
+
+function digitSvg(char, x) {
+  const lit = SEGMENTS[char] ?? "";
+  return Object.entries(SHAPES).map(([name, path]) =>
+    `<path transform="translate(${x},0) skewX(-6)" d="${path}" fill="${lit.includes(name) ? "var(--seg-on)" : "#2a2d33"}"/>`).join("");
+}
+
+function displaySvg(text, scale) {
+  const colonOn = text.includes(":");
+  const chars = text.replace(":", "").padEnd(4).slice(0, 4).split("");
+  let body = "", x = 2;
+  chars.forEach((char, index) => {
+    if (index === 2) {
+      const fill = colonOn ? "var(--seg-on)" : "#2a2d33";
+      body += `<circle cx="${x + 6}" cy="24" r="3" fill="${fill}"/><circle cx="${x + 4}" cy="46" r="3" fill="${fill}"/>`;
+      x += 14;
+    }
+    body += digitSvg(char, x);
+    x += 40;
+  });
+  const width = x + 2, height = 70;
+  return `<svg viewBox="0 0 ${width} ${height}" width="${width * scale * 0.42}mm" height="${height * scale * 0.42}mm">${body}</svg>`;
+}
+
+for (const element of document.querySelectorAll(".display")) {
+  element.innerHTML = displaySvg(element.dataset.show, Number(element.dataset.scale ?? 1) * 0.3);
+}
+
+const pusher = (angle, label, side) => {
+  const r = angle * Math.PI / 180, cx = 150 + 118 * Math.cos(r), cy = 150 - 118 * Math.sin(r);
+  const lx = 150 + 138 * Math.cos(r), ly = 150 - 138 * Math.sin(r);
+  return `<g transform="rotate(${-angle} ${cx} ${cy})"><rect x="${cx - 3}" y="${cy - 9}" width="16" height="18" rx="3" fill="#8b9098" stroke="#5b6068"/></g>
+    <text x="${lx}" y="${ly + 4}" font-size="12" font-weight="700" text-anchor="${side}" fill="var(--ink)">${label}</text>`;
+};
+document.getElementById("watch").innerHTML = `
+  <rect x="133" y="250" width="34" height="50" rx="6" fill="#2d3036"/>
+  <rect x="133" y="0" width="34" height="50" rx="6" fill="#2d3036"/>
+  <circle cx="150" cy="150" r="118" fill="#5c5f65"/>
+  <circle cx="150" cy="150" r="106" fill="#0f1114"/>
+  <rect x="96" y="98" width="108" height="18" rx="4" fill="#57c7ff" opacity="0.85"/>
+  <text x="150" y="111" font-size="8" font-weight="700" fill="#06202d" text-anchor="middle" letter-spacing="1">HIGHLIGHTING</text>
+  <g transform="translate(78,128)">${displaySvg(" 9:05", 1).replace(/width="[^"]*" height="[^"]*"/, 'width="144" height="56"')}</g>
+  <rect x="24" y="141" width="12" height="18" rx="3" fill="#1b1d21"/>
+  <text x="8" y="146" font-size="9" fill="#c9ccd1" text-anchor="end">USB-C</text>
+  ${pusher(152, "LIGHT", "end")}
+  ${pusher(208, "MODE", "end")}
+  ${pusher(28, "START +", "start")}
+  ${pusher(332, "RESET −", "start")}`;
+</script>
+</body>
+</html>

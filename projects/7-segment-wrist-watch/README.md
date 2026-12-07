@@ -13,6 +13,8 @@ Designed in EasyEDA Pro for JLCPCB four-layer manufacturing and assembly.
 | ![PCB top layer](docs/images/pcb-top.png)              | ![PCB bottom layer](docs/images/pcb-bottom.png)      |
 
 The full schematic: [`docs/images/schematic.png`](docs/images/schematic.png).
+For the whole watch in a concept case, open [`docs/watch-preview.html`](docs/watch-preview.html) in a
+browser: it shows the live time, presses the pushers and takes the case apart step by step.
 
 ## Specification
 
@@ -26,6 +28,7 @@ The full schematic: [`docs/images/schematic.png`](docs/images/schematic.png).
 | Power         | 1S LiPo on a JST SH 2-pin connector, 100 mA USB charging, load sharing, 3.3 V LDO |
 | Timekeeping   | 32.768 kHz crystal on the MCU's RTC                                               |
 | Case mounting | 4 × M1.6 screw holes with GND rings                                               |
+| Firmware      | Time, date, countdown timer, stopwatch and highlighting; see [`firmware/`](firmware/) and the [user guide](docs/user-guide.pdf) |
 
 ## Board layout
 
@@ -59,15 +62,21 @@ Coordinates are mm from the board centre, +Y towards 12 o'clock.
 | ------------------------------------------------ | ------------------------------------------------------------------------- |
 | [`docs/circuit.md`](docs/circuit.md)             | How each block works, the MCU pin map, battery, buttons, bootloader entry |
 | [`docs/images/`](docs/images/)                   | Schematic, PCB top and bottom, and 3D pictures exported from EasyEDA      |
+| [`docs/watch-preview.html`](docs/watch-preview.html) | Interactive 3D preview of the watch in a concept case, with step-by-step disassembly; open it in a browser, works offline |
 | [`hardware/bom.csv`](hardware/bom.csv)           | Parts list with LCSC numbers, footprints and board side                   |
 | [`hardware/netlist.net`](hardware/netlist.net)   | Schematic netlist (Protel2), checked against the spec                     |
 | [`hardware/fabrication/`](hardware/fabrication/) | Gerber ZIP, pick-and-place and BOM exported from EasyEDA for ordering     |
 | [`hardware/3d/`](hardware/3d/)                   | STEP model of the assembled board                                         |
+| [`docs/user-guide.pdf`](docs/user-guide.pdf)     | User guide: buttons, modes, setting, timer, charging, troubleshooting      |
+| [`firmware/`](firmware/)                         | Watch firmware: time, date, timer, stopwatch, highlighting; tests and a simulator |
 | [`scripts/`](scripts/)                           | The scripts that generated the design, and how to rerun them              |
 
 The EasyEDA project itself stays in EasyEDA Pro.
 
 ## Status
+
+The firmware is written and unit-tested but has not run on a board yet; its
+[bring-up list](firmware/README.md#bring-up) says what to check first.
 
 The design is complete and checked:
 
