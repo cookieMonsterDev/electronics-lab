@@ -1,7 +1,7 @@
 // Returns what place_labels.py needs: each part's side, rotation and pads (absolute
 // position, shape, layer) and its designator text; and the free pads (screw and strap
 // holes). Lengths are in mil.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 const parts = {};
 for (const c of await eda.pcb_PrimitiveComponent.getAll()) {

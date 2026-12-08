@@ -1,5 +1,5 @@
 // Deletes every track, via and pour, so the board can be routed from scratch.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1000));
 const tracks = (await eda.pcb_PrimitiveLine.getAll()).filter(t => [1, 2, 15, 16].includes(t.getState_Layer()));
 const vias = await eda.pcb_PrimitiveVia.getAll();

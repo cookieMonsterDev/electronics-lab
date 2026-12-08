@@ -2,7 +2,7 @@
 // easyeda/pour-and-drc.js adds after routing; inner 2 is a signal layer for the autorouter.
 // Inner 1 stays a signal-type layer: on a PLANE-type layer EasyEDA created the pour without
 // a net. EasyEDA refuses the type change while a pour is on the layer.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1000));
 const set = await eda.pcb_Layer.setTheNumberOfCopperLayers(4);
 await new Promise(r => setTimeout(r, 1000));

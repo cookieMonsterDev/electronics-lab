@@ -1,4 +1,4 @@
-# Circuit spec for the 42 mm round 7-segment wrist watch.
+# Circuit spec for the 39 mm round 7-segment wrist watch.
 # Each part: designator -> (LCSC id, sch x, sch y, {pin number: net}).
 # Schematic units are 0.01 inch.
 

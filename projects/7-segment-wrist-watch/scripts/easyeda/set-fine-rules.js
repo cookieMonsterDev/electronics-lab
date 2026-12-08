@@ -3,7 +3,7 @@
 // All of these are inside JLCPCB's multilayer capability (EasyEDA's "JLCPCB Capability
 // (Multiple Layers Board)" preset allows 0.102 mm tracks and 0.3/0.2 mm vias).
 // Returns the rules as set.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 800));
 
 const TRACK = { min: 0.102, default: 0.127 };

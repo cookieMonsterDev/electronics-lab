@@ -8,7 +8,7 @@
 //   Side", "Bottom Side" and "Fit All in Window" buttons, found by their titles; if an
 //   EasyEDA update renames them, front and back come back empty.
 const SCHEMATIC = "1ae4f5372711f7fa";
-const PCB = "b8e26d52d00310a6";
+const PCB = "952018c47f14b15c";
 const SIDES = { top: [1, 3, 5, 11, 12], bottom: [2, 4, 6, 11, 12] };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const base64 = async blob => {

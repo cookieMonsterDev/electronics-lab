@@ -1,5 +1,5 @@
 // Returns each PCB part's rotation, footprint and pads (number, dx, dy in mil, net, layer).
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 const comps = await eda.pcb_PrimitiveComponent.getAll();
 const out = {};

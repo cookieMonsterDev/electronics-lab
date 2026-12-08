@@ -1,4 +1,4 @@
-"""PCB placement for the 42 mm round watch, with an offline overlap and edge check.
+"""PCB placement for the 39 mm round watch, with an offline overlap and edge check.
 
 Coordinates are mm from the board centre, +Y towards 12 o'clock.
 Usage: python3 place_pcb.py PADS.json
@@ -12,14 +12,16 @@ import sys
 from pathlib import Path
 
 MIL = 1 / 0.0254  # mil per mm
-BOARD_R = 21.0  # 42 mm board
+BOARD_R = 19.5  # 39 mm board
 EDGE_KEEP = 0.8  # min copper/body distance from the edge (mm)
 GAP = 0.25  # min body-to-body gap (mm)
 PAD_MARGIN = 0.45  # pad centre to body edge where the body size is unknown (mm)
 PAD_MARGIN_KNOWN_BODY = 0.2  # pad centre to pad edge, for parts with a known body (mm)
 
 # designator: (x, y, rotation, side)
-BTN_R, BTN_ANGLE = BOARD_R - 2.15, 28  # side buttons at the edge, just outside the diagonal screws
+# Side buttons at the edge, between the diagonal screws and the outer digits. They clear both
+# only between 28.14 and 28.38 degrees, so the angle sits in the middle of that range.
+BTN_R, BTN_ANGLE = BOARD_R - 2.15, 28.25
 USB_X = -(BOARD_R - 4.25)  # USB-C at 9 o'clock on the back, between the left buttons
 
 
@@ -31,9 +33,9 @@ def button(theta):
 
 P = {
     # --- front: display row and colon ---
-    "DS1": (-12.15, 1.0, 0, "T"), "DS2": (-4.6, 1.0, 0, "T"),
-    "DS3": (4.6, 1.0, 0, "T"), "DS4": (12.15, 1.0, 0, "T"),
-    "D2": (0, 3.2, 90, "T"), "D3": (0, -1.2, 90, "T"),
+    "DS1": (-12.15, 0.0, 0, "T"), "DS2": (-4.6, 0.0, 0, "T"),
+    "DS3": (4.6, 0.0, 0, "T"), "DS4": (12.15, 0.0, 0, "T"),
+    "D2": (0, 2.2, 90, "T"), "D3": (0, -2.2, 90, "T"),
     # --- front: LED pads inside both ends of the highlighting zone (+ on top) ---
     "J3": (7.6, 11.6, 270, "T"), "J4": (-7.6, 11.6, 270, "T"),
     # --- front: segment resistors between digits and MCU, in the order of the MCU pins
@@ -45,10 +47,12 @@ P = {
     # J1 and the crystal pins face right; decoupling next to each supply pin pair. The 2 mm
     # gap below the resistor row leaves room to fan the top-row pins out ---
     "U1": (0, -12.5, 90, "T"),
-    "C5": (-5.1, -8.0, 0, "T"), "C6": (4.75, -11.1, 90, "T"), "C13": (3.9, -17.2, 0, "T"),
+    "C5": (-5.1, -8.0, 0, "T"), "C6": (4.75, -11.1, 90, "T"), "C13": (4.4, -17.1, 0, "T"),
     "C7": (-5.0, -15.0, 90, "T"), "C8": (-6.2, -15.0, 90, "T"),
     "X1": (6.3, -13.6, 90, "T"), "C10": (7.95, -12.9, 90, "T"), "C11": (7.95, -14.9, 90, "T"),
-    "R10": (0.8, -17.6, 0, "T"),
+    # BTN1's pull-down sits below pins 45 and 46, keeping the band between the bottom pins and
+    # the board edge free for the digit lines (pins 40 to 43) to escape.
+    "R10": (2.2, -17.3, 0, "T"),
     "R4": (-5.3, -11.2, 90, "T"),
     "R7": (-6.6, -11.2, 90, "T"), "R8": (-7.9, -11.2, 90, "T"),
     # --- front: 4 side buttons, a pair on each side ---
@@ -81,7 +85,7 @@ HIGHLIGHT_Y, HIGHLIGHT_HALF_LEN, HIGHLIGHT_HALF_W = 11.6, 9.0, 2.6
 HIGHLIGHT_HOLE_X, HIGHLIGHT_HOLE_DY, HIGHLIGHT_HOLE_D = 5.0, 3.5, 1.1
 HIGHLIGHT_HOLES = [(sx * HIGHLIGHT_HOLE_X, HIGHLIGHT_Y + sy * HIGHLIGHT_HOLE_DY) for sx in (-1, 1) for sy in (-1, 1)]
 # Case screws on the diagonals near the edge, like the reference watch: M1.6 on GND-plated rings.
-SCREW_R, SCREW_HOLE_D, SCREW_PAD_D = 17.5, 1.7, 3.2
+SCREW_R, SCREW_HOLE_D, SCREW_PAD_D = 17.2, 1.7, 3.2
 SCREWS = [(round(sx * SCREW_R / 2 ** 0.5, 3), round(sy * SCREW_R / 2 ** 0.5, 3)) for sx in (-1, 1) for sy in (-1, 1)]
 
 # Keep-outs that block a side: (x, y, half_w, half_h, side) in mm.
@@ -194,7 +198,7 @@ return { moved: rows.length - out.length, problems: out };
 
 
 # PCB document of the EasyEDA project; scripts re-open it because the editor may show another tab.
-PCB_UUID = "b8e26d52d00310a6"
+PCB_UUID = "952018c47f14b15c"
 OPEN_PCB = """await eda.dmt_EditorControl.openDocument("%s");
 await new Promise(r => setTimeout(r, 1500));
 """ % PCB_UUID
@@ -227,9 +231,10 @@ try {
   const box = eda.pcb_MathPolygon.createPolygon([x0, y0, "L", x1, y0, x1, y1, x0, y1, x0, y0]);
   res.made.push("silk:" + !!(await eda.pcb_PrimitivePolyline.create("", 3, box, 6)));
 } catch (e) { res.made.push("silk: " + e.message); }
+const ALIGN_CENTER = 5; // EPCB_PrimitiveStringAlignMode.CENTER; the enum is not defined in bridge scripts
 for (const [t, x, y] of E.labels) {
   try {
-    const s = await eda.pcb_PrimitiveString.create(3, x, y, t, "default", t.length > 1 ? 30 : 40, 5, "CENTER", 0, false, 0, false, false);
+    const s = await eda.pcb_PrimitiveString.create(3, x, y, t, "default", t.length > 1 ? 30 : 40, 5, ALIGN_CENTER, 0, false, 0, false, false);
     res.made.push("text " + t + ":" + !!s);
   } catch (e) { res.made.push("text " + t + ": " + e.message); }
 }

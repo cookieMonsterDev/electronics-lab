@@ -13,11 +13,12 @@ the Run API Gateway extension and the bridge server from the
   (listens on `127.0.0.1:49620`).
 - Python 3.9+ and `curl`.
 
-The scripts address the project's documents by UUID: schematic page `1ae4f5372711f7fa`
-and PCB `b8e26d52d00310a6`. If the EasyEDA project is recreated, update the UUIDs in
-`generate_schematic.py`, `place_pcb.py` and `easyeda/*.js`, and the project-library
-UUIDs of DS1's device in `DEVICE_OVERRIDES` in `circuit_spec.py` (see
-[DS1's notched footprint](#ds1s-notched-footprint)); make that device before step 1.
+The scripts address the project's documents by UUID: schematic `64bbb9724aa37dfc`, its
+page `1ae4f5372711f7fa`, and PCB `952018c47f14b15c` ("PCB1 39mm"). If the EasyEDA project
+is recreated, update the UUIDs in `generate_schematic.py`, `place_pcb.py` and
+`easyeda/*.js`, and the project-library UUIDs of DS1's device in `DEVICE_OVERRIDES` in
+`circuit_spec.py` (see [DS1's notched footprint](#ds1s-notched-footprint)); make that
+device before step 1.
 
 ## Files
 
@@ -100,13 +101,20 @@ python3 export_3d.py render front
 ```
 
 `easyeda/pour-and-drc.js` pours GND on top, inner 1 and bottom and runs the DRC. Its
-expected result is 16 warnings inside the side-button footprints (see the project
-README); any other warning needs a look.
+expected result is 20 items, all pad-to-peg-hole spacing (see the project README):
+
+- 16 inside the side-button footprints;
+- 4 where J1's peg holes meet DS1's pins 1, 2, 9 and 10.
+
+Any other item needs a look. If the DRC flags short tracks the autorouter left, delete
+them, then rerun the `dump-copper.js` and `route_missing.py` lines of step 5.
 
 ### DS1's notched footprint
 
-J1's peg hole overlaps DS1's pin-1 pad, so DS1 uses a copy of the display device in the
-project library, `KCSC02-105-PIN1-NOTCH`. `circuit_spec.py` points DS1 at it through
+DS1 uses a copy of the display device in the project library, `KCSC02-105-PIN1-NOTCH`,
+whose pin 1 keeps 0.3 mm from a J1 peg hole at a former J1 position. With J1 where it is
+now, the peg holes cut the inner ends of pins 2 and 9 instead, so the notch no longer
+helps (see the project README). `circuit_spec.py` points DS1 at it through
 `DEVICE_OVERRIDES`, so `generate_schematic.py` places it instead of the LCSC part. The copy
 was made by hand in EasyEDA:
 
@@ -129,6 +137,10 @@ scripted on the board.
 - EasyEDA links PCB parts to schematic parts by a UniqueId that a schematic rebuild
   renumbers. Run `easyeda/sync-pcb-ids.js` after every rebuild; without it, imports
   report success but skip new or changed parts.
+- The PCB is not paired with the schematic in an EasyEDA board. `easyeda/sync-pcb-ids.js`
+  and `easyeda/import-to-pcb.js` therefore pass the schematic's UUID to `importChanges`.
+  On an unchanged board that call returned false, so an import through it has not been
+  seen to work yet; after a schematic change, check the PCB with `check_pcb_nets.py`.
 - Only one autorouter job can run at a time; a new one fails with "engine rejected or
   canvas not ready" until the old job finishes or `pcb_Document.cancelAutoJob` stops it.
 - The autorouter uses the rule set's default track width and via. The JLCPCB defaults
@@ -160,4 +172,5 @@ scripted on the board.
 - DRC distances come back in units of 10 mil (0.254 mm): a `minDistance` of 0.59 is
   0.15 mm.
 - Routing with `existingPrimitiveMode: "keep"` can leave tracks from earlier runs
-  connected to nothing; `easyeda/remove-dangling-copper.js` deletes them.
+  connected to nothing; `easyeda/remove-dangling-copper.js` deletes them. It leaves GND
+  alone: the GND fanout vias reach the plane only once `easyeda/pour-and-drc.js` pours it.

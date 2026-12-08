@@ -1,6 +1,6 @@
 // Returns the assembled board (parts, vias, silkscreen and tracks) as a STEP file in base64,
 // for export_3d.py.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 const file = await eda.pcb_ManufactureData.get3DFile(
   "7-segment-wrist-watch",

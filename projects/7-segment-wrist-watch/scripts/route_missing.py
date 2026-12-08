@@ -23,7 +23,9 @@ VIA_D, VIA_HOLE = 0.45, 0.2  # via size (mm), the rule-set default
 CLEARANCE = 0.127 + 0.03  # copper clearance plus a margin for the grid (mm)
 EDGE_CLEARANCE = 0.3 + 0.05
 HOLE_CLEARANCE = 0.3 + 0.05  # hole to hole (mm)
-TRACK_HOLE_CLEARANCE = 0.693 + 0.05  # track to a drilled hole's edge (mm), well over the DRC's 0.18 mm
+# Track to the edge of a pad's or mounting hole's drill (mm), well over the DRC's 0.18 mm. A via
+# needs no extra keep-out: the copper clearance to its ring keeps tracks 0.25 mm from its drill.
+TRACK_HOLE_CLEARANCE = 0.693 + 0.05
 SLOT_CLEARANCE = 0.6 + 0.05  # copper to a footprint's slot region (peg hole) (mm), well over the DRC's 0.15 mm
 VIA_COST = 40  # a via costs as much as 2 mm of track
 MARGIN = 4.0  # search area around the two copper groups (mm)
@@ -46,8 +48,9 @@ def seg_dist(px, py, ax, ay, bx, by):
 class Shape:
     """A piece of copper: a capsule (track), circle (via, round pad) or rotated rectangle."""
 
-    def __init__(self, net, layers, kind, data, hole=0.0, pid=None):
+    def __init__(self, net, layers, kind, data, hole=0.0, pid=None, is_via=False):
         self.net, self.layers, self.kind, self.data, self.hole, self.pid = net, layers, kind, data, hole, pid
+        self.is_via = is_via
 
     def dist(self, x, y):
         """Distance from a point to the copper edge (negative inside)."""
@@ -79,7 +82,7 @@ def load(data):
     for pid, net, layer, ax, ay, bx, by, w in data["tracks"]:
         shapes.append(Shape(net, (layer,), "seg", (ax * MM, ay * MM, bx * MM, by * MM, w * MM), pid=pid))
     for pid, net, x, y, d, hole in data["vias"]:
-        shapes.append(Shape(net, LAYERS, "circle", (x * MM, y * MM, d * MM / 2), hole * MM, pid=pid))
+        shapes.append(Shape(net, LAYERS, "circle", (x * MM, y * MM, d * MM / 2), hole * MM, pid=pid, is_via=True))
     for p in data["pads"]:
         kind, w = p["shape"][0], p["shape"][1] * MM
         h = p["shape"][2] * MM if kind in ("RECT", "OVAL") else w
@@ -182,7 +185,7 @@ def route(start_group, goal_group, shapes, net, soft=False):
                             track_block[layer][k] = 1
                     if d < CLEARANCE + VIA_D / 2:
                         via_block[k] = 1
-                if s.hole and foreign:
+                if s.hole and foreign and not s.is_via:
                     to_hole = math.hypot(x - s.data[0], y - s.data[1]) - s.hole / 2
                     if to_hole < TRACK_HOLE_CLEARANCE + TRACK_W / 2:
                         for layer in LAYERS:
@@ -334,7 +337,7 @@ def main():
         for layer, ax, ay, bx, by in tracks:
             shapes.append(Shape(net, (layer,), "seg", (ax, ay, bx, by, TRACK_W)))
         for x, y in vias:
-            shapes.append(Shape(net, LAYERS, "circle", (x, y, VIA_D / 2), VIA_HOLE))
+            shapes.append(Shape(net, LAYERS, "circle", (x, y, VIA_D / 2), VIA_HOLE, is_via=True))
     still_open = [n for n in nets if len(groups_of(n, shapes)) > 1]
 
     added = [s for s in shapes if id(s) not in original]

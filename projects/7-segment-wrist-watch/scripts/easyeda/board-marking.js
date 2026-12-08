@@ -2,7 +2,7 @@
 // name curves along the top edge and the author and version along the bottom edge.
 // Each letter is its own string, centred on the arc and turned to follow it. Run it again
 // to replace an earlier marking. place_labels.py keeps back-side labels inside the ring.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 
 const MIL = 1 / 0.0254;
@@ -15,16 +15,17 @@ const ARCS = [
 ];
 const SIZE = 1.0; // letter height (mm)
 const LINE = 0.18; // stroke width (mm)
-// Letter centres sit on this circle (mm): clear of the screw-hole pads (outer edge 19.1 mm)
-// and inside the board edge (21 mm) with silkscreen clearance.
-const RADIUS = 19.95;
+// Letter centres sit on this circle (mm): the letters' outer edge stays 0.55 mm inside the
+// board edge (19.5 mm). The screw-hole pads reach 18.8 mm, but only on the diagonals, beyond
+// both arcs.
+const RADIUS = 18.35;
 const LETTER_GAP = 0.12 * SIZE; // between letters (mm)
 const SPACE = 0.5 * SIZE; // width of a space (mm)
 // "·" is drawn as a round dot rather than taken from the font, which has no such glyph.
 const DOT = "·";
 const DOT_WIDTH = 0.5 * SIZE; // room the dot takes on the arc (mm)
 const DOT_D = 0.35 * SIZE; // dot diameter (mm)
-const RING_INNER = 18.9; // strings beyond this radius (mm) belong to an earlier marking
+const RING_INNER = 17.4; // strings beyond this radius (mm) belong to an earlier marking
 
 // Remove the earlier marking: every back-silkscreen string and dot in the outer ring.
 const inRing = (x, y) => Math.hypot(x, y) / MIL > RING_INNER;

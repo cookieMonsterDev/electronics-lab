@@ -1,6 +1,6 @@
 # 7-segment wrist watch
 
-A 42 mm round watch PCB in a retro style. It has four red 7-segment digits with a
+A 39 mm round watch PCB in a retro style. It has four red 7-segment digits with a
 colon, a HIGHLIGHTING zone above them for two hand-fitted LEDs or light bars, and four side
 buttons. A LiPo battery charges over USB-C, and the watch is programmed over the same
 port.
@@ -13,14 +13,15 @@ Designed in EasyEDA Pro for JLCPCB four-layer manufacturing and assembly.
 | ![PCB top layer](docs/images/pcb-top.png)              | ![PCB bottom layer](docs/images/pcb-bottom.png)      |
 
 The full schematic: [`docs/images/schematic.png`](docs/images/schematic.png).
-For the whole watch in a concept case, open [`docs/watch-preview.html`](docs/watch-preview.html) in a
-browser: it shows the live time, presses the pushers and takes the case apart step by step.
+The case is in [`hardware/case/`](hardware/case/): CNC titanium, Ø45 mm, with a clawed bezel and
+Ø5 mm pushers, fastened through the PCB's mounting holes. Only those holes'
+copper rings carry the case; nothing else touches the board.
 
 ## Specification
 
 | Item          | Value                                                                             |
 | ------------- | --------------------------------------------------------------------------------- |
-| Board         | Ø 42 mm round, 4 layers (see [Routing result](#routing-result)), parts on both sides |
+| Board         | Ø 39 mm round, 4 layers (see [Routing result](#routing-result)), parts on both sides |
 | MCU           | STM32L072CZU6, programmed over USB-C with its ROM DFU bootloader                  |
 | Display       | 4 × KCSC02-105 0.2 in red digits, multiplexed, plus 2 colon LEDs                  |
 | Highlighting  | 2 pad pairs for LEDs, light bars or filaments, each switched by its own MCU pin   |
@@ -35,6 +36,8 @@ browser: it shows the live time, presses the pushers and takes the case apart st
 Coordinates are mm from the board centre, +Y towards 12 o'clock.
 
 - **Front:** the four digits across the middle, with the colon between digits 2 and 3.
+  - The digit row is centred on the horizontal centre line: DS1–DS4 at x = −12.15,
+    −4.6, 4.6 and 12.15, y = 0. The colon LEDs D2 and D3 sit at (0, ±2.2).
   - The HIGHLIGHTING box (18 × 5.2 mm) sits above the digits, centred at (0, 11.6).
     It has a pair of + and − pads at each end (J3 right, J4 left), + on top.
   - Four 1.1 mm strap holes outside the box, at (±5, 8.1) and (±5, 15.1), hold the
@@ -43,15 +46,19 @@ Coordinates are mm from the board centre, +Y towards 12 o'clock.
     resistors above it, its USB pins face USB-C and its crystal pins face the crystal
     on its right.
 - **Edge:**
-  - The case screws are on the diagonals at a 17.5 mm radius.
-  - The buttons sit in pairs 28° above and below 3 and 9 o'clock, actuators facing
-    outward: SW1/SW2 on the left, SW4/SW5 on the right.
-  - USB-C opens at 9 o'clock between the left buttons. It is mounted on the back and
-    has no through-hole legs, so nothing reaches the display side.
+  - The case screws are on the diagonals at a 17.2 mm radius: H1–H4 at (±12.16, ±12.16),
+    1.7 mm plated holes in 3.2 mm GND pads that stay 0.7 mm inside the edge.
+  - The buttons sit in pairs 28.25° above and below 3 and 9 o'clock, actuators facing
+    outward: SW1/SW2 on the left, SW4/SW5 on the right. Their centres are at a 17.35 mm
+    radius, (±15.28, ±8.21). That angle is the middle of the narrow range, 28.14–28.38°,
+    in which a button clears both its screw pad and the outer digit.
+  - USB-C (J1) opens at 9 o'clock between the left buttons, centred at (−15.25, 0). It
+    is mounted on the back and has no through-hole legs, so nothing reaches the display
+    side.
   - The bottom edge is kept free for the strap lugs.
 - **Back:** USB protection and the charger, the power path, the LDO, the battery
-  connector (right), the reset button, the digit drivers and the two highlighting
-  drivers.
+  connector (right), the reset button (SW3, at (−4.6, −6.2)), the digit drivers and the
+  two highlighting drivers.
   The battery can lie flat over them.
   - The back silkscreen carries the marking like an engraved caseback: "7-SEGMENT WRIST
     WATCH" curves along the top edge and "cookieMonsterDev · v1.0" along the bottom edge.
@@ -62,11 +69,11 @@ Coordinates are mm from the board centre, +Y towards 12 o'clock.
 | ------------------------------------------------ | ------------------------------------------------------------------------- |
 | [`docs/circuit.md`](docs/circuit.md)             | How each block works, the MCU pin map, battery, buttons, bootloader entry |
 | [`docs/images/`](docs/images/)                   | Schematic, PCB top and bottom, and 3D pictures exported from EasyEDA      |
-| [`docs/watch-preview.html`](docs/watch-preview.html) | Interactive 3D preview of the watch in a concept case, with step-by-step disassembly; open it in a browser, works offline (its web fonts then fall back to system fonts) |
 | [`hardware/bom.csv`](hardware/bom.csv)           | Parts list with LCSC numbers, footprints and board side                   |
 | [`hardware/netlist.net`](hardware/netlist.net)   | Schematic netlist (Protel2), checked against the spec                     |
 | [`hardware/fabrication/`](hardware/fabrication/) | Gerber ZIP, pick-and-place and BOM exported from EasyEDA for ordering     |
 | [`hardware/3d/`](hardware/3d/)                   | STEP model of the assembled board                                         |
+| [`hardware/case/`](hardware/case/)               | Titanium case: STEP files per part plus assembled and exploded, the Fusion scripts that build and export it, assembly steps |
 | [`docs/user-guide.pdf`](docs/user-guide.pdf)     | User guide: buttons, modes, setting, timer, charging, troubleshooting      |
 | [`firmware/`](firmware/)                         | Watch firmware: time, date, timer, stopwatch, highlighting; tests and a simulator |
 | [`scripts/`](scripts/)                           | The scripts that generated the design, and how to rerun them              |
@@ -105,28 +112,38 @@ The board has four copper layers:
 - Every GND pad reaches the plane through a via next to it, which a few neighbouring
   pads share; the MCU's fine-pitch GND pins join its exposed pad, which has four thermal
   vias.
-- Result: 782 tracks and 125 vias, no unrouted connections.
-- DRC: 16 warnings remain, all inside the side-button footprints (SW1, SW2, SW4, SW5). The
-  LCSC footprint places the solder pads 0.075–0.15 mm from the button's own peg holes,
-  while the rule asks for 0.15 mm. That is also under JLCPCB's usual minimum between an
-  unplated hole and copper (about 0.2 mm), so check the DFM report; it is left as LCSC
-  draws it for now.
+- Result: 730 tracks and 124 vias, no unrouted connections.
+- DRC: 20 items remain, all spacing between a pad and a peg hole:
+  - 16 inside the side-button footprints (SW1, SW2, SW4, SW5). The LCSC footprint places
+    the solder pads 0.075–0.15 mm from the button's own peg holes, while the rule asks for
+    0.15 mm. That is also under JLCPCB's usual minimum between an unplated hole and copper
+    (about 0.2 mm), so check the DFM report; it is left as LCSC draws it for now.
+  - 4 where the peg holes of the USB-C connector J1, on the back, meet DS1's pads (see
+    below).
 
-DS1's pin 1 sits over a peg hole of the USB-C connector J1 on the back, and both parts are
-fixed by the case. DS1 therefore uses a project copy of the display footprint
-(`…-PIN1-NOTCH`) in which pin 1 is two overlapping pads, an L-shape keeping 0.3 mm from
-the hole:
+J1's two Ø0.68 mm peg holes sit at (−14.07, ±2.89), under DS1's inner pins:
 
-- Its outer end, where the display's pin is soldered, keeps the full 1.1 mm width for
-  0.69 mm.
-- A 0.46 mm strip runs the pad's full 2.2 mm length.
+- They cut 0.21 mm into the inner ends of pins 2 and 9 (SEG_D and SEG_F). The pads run
+  3.02–5.22 mm from the display's centre line and the display's terminals 3.8–5.0 mm,
+  so the hole takes only copper inward of the terminal.
+- They pass 0.10 mm from pins 1 and 10, while the rule asks for 0.15 mm.
+
+The buttons, J1 and the digit row are all fixed by the case, so this stays for now (see
+[Before ordering](#before-ordering)). DS1 uses a project copy of the display footprint
+(`…-PIN1-NOTCH`) in which pin 1 is two overlapping pads, an L-shape that keeps the full
+1.1 mm width for its outer 0.69 mm and a 0.46 mm strip along its full 2.2 mm length. The
+notch was made for a J1 peg hole over pin 1; in this layout it only narrows that pad.
 
 ## Before ordering
 
 - [x] Finish routing so no unrouted connections remain, then get a clean DRC (apart from
-      the side-button footprint warnings above).
+      the pad-to-peg-hole items above).
+- [ ] Decide on J1's peg holes over DS1's pins 2 and 9. They clear the pads only with J1
+      at x ≤ −17.3, which puts its mouth 2.9 mm beyond the edge. Alternatively, notch
+      pins 2 and 9 in the project footprint the way pin 1 is notched, or accept the cut
+      and let JLCPCB trim the copper around the holes.
 - [ ] Check the JLCPCB quote and DFM report: four layers, 0.2 mm via holes, the
-      side-button pad-to-peg-hole spacing and DS1's notched pin-1 pad.
+      side-button pad-to-peg-hole spacing and J1's peg holes in DS1's pins 2 and 9.
   - Checked against JLCPCB's published
     [PCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities) on 2026-12-07; no
     files uploaded and no quote made:
@@ -136,11 +153,12 @@ the hole:
     - 0.127 mm tracks and spacing: pass (multilayer minimum 0.09/0.09 mm).
     - Side-button pads 0.075–0.15 mm from their peg holes: risk. "NPTH to Track" is
       0.2 mm, so expect a DFM flag and copper pulled back from the holes.
-    - DS1's notched pin 1: pass. It keeps 0.3 mm from J1's peg hole, and its 0.46 mm strip
-      is over the 0.25 mm minimum SMD pad.
+    - J1's peg holes in DS1's pins 2 and 9, and 0.10 mm from pins 1 and 10: risk. Expect
+      a DFM flag and copper pulled back 0.2 mm from the holes; that trims the pads'
+      inner ends, away from the display's terminals.
   - Still to check in the real DFM report: no small-via surcharge, what the engineer does
     with the button pads next to the peg holes (keeping 0.2 mm would trim up to 0.125 mm
-    off a pad), and no flag on DS1's pin 1.
+    off a pad), and what happens to DS1's pins 1, 2, 9 and 10.
   - Also check the display's part number. The BOM's C698188 is no longer listed at LCSC
     or JLCPCB. Kingbright KCSC02-105 is now
     [C47126931](https://www.lcsc.com/product-detail/C47126931.html), with 15 in stock on
@@ -165,13 +183,14 @@ the hole:
 - [ ] In the 3D view, confirm the button actuators and the USB-C mouth reach the board
       edge as the case needs.
   - Measured in the STEP model (`hardware/3d/`), from the board centre; the edge is at
-    21.0 mm:
-    - SW1, SW2, SW4, SW5: the actuator tip sits at 20.84 mm, 0.16 mm inside the edge. The
-      model matches the Alps SKRT drawing: a Ø2 mm stem 0.84 mm proud of the body.
-    - J1: the mouth sits 0.85 mm beyond the edge at 9 o'clock and 1.3 mm beyond it at its
-      corners.
+    19.5 mm:
+    - SW1, SW2, SW4, SW5: the actuator tip sits at 19.33 mm, 0.17 mm inside the edge, with
+      the stem's axis about 1.7 mm above the board's top surface. The model matches the
+      Alps SKRT drawing: a Ø2 mm stem 0.84 mm proud of the body.
+    - J1: the mouth sits at x = −20.35, 0.85 mm beyond the edge at 9 o'clock and about
+      1.3 mm beyond it at its corners. Its shell reaches 3.24 mm below the board.
   - Owner decision: the buttons stay where they are, so the case pushers must reach in to
-    about 20.8 mm. The concept pushers in `docs/watch-preview.html` stop at 21.6 mm.
+    about 19.3 mm.
 - [x] Crystal load capacitors: C10/C11 are 18 pF, set for the crystal's 12.5 pF load.
   - CL 12.5 pF, ESR 70 kΩ: [Epson Q13FC13500004 sheet](https://www.lcsc.com/datasheet/C32346.pdf).
     ST [AN2867](https://www.st.com/resource/en/application_note/an2867-guidelines-for-oscillator-design-on-stm8afals-and-stm32-mcusmpus-stmicroelectronics.pdf)
@@ -184,8 +203,8 @@ the hole:
     checks pass, the DRC result above is unchanged, and the fabrication files changed
     only in C10/C11's value and part number.
 - [ ] Match the battery's lead polarity to J2 (pin 1 = +) and use at least 100 mAh.
-  - Owner decision: no 100 mAh cell fits the battery pocket of the concept case
-    (21 × 10.5 × 3.8 mm in `docs/watch-preview.html`). Cells that size hold about 40 mAh:
+  - Owner decision: no 100 mAh cell fits the case's battery space
+    (21 × 10.5 × 3.8 mm). Cells that size hold about 40 mAh:
     - Akyga LP301020: 40 mAh, at most 20.5 × 10.5 × 3.5 mm, protected. Its JST SYP plug
       has to be replaced with a JST SHR-02V-S housing.
     - SparkFun PRT-25270: 40 mAh, protected, already has a JST SH plug, but it is about

@@ -1,5 +1,5 @@
 // Returns the Gerber ZIP, pick-and-place CSV and BOM CSV as base64, for export_fabrication.py.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 async function toBase64(file) {
   if (!file) return null;

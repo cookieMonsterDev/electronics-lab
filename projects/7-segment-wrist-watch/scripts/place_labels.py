@@ -38,7 +38,7 @@ ROTATED_PENALTY = 0.3  # cost of vertical text, in mm of distance
 
 # The back's outer ring holds the curved marking (easyeda/board-marking.js); back-side
 # labels stay inside this radius (mm).
-MARKING_INNER_R = 19.0
+MARKING_INNER_R = BOARD_R - 2.0
 
 
 def label_height(des):
@@ -163,7 +163,7 @@ def place(data):
         area = grow(body, SEARCH_RADIUS + text_size(des, label_height(des))[0])
         near = [o for o in blocked[side] + placed[side] if hits(o, area) and o != own]
         fits = inside_board if side == "T" else inside_marking_ring
-        spot = inside_spot(des, body, near) or outside_spot(des, body, near + [own], fits)
+        spot = inside_spot(des, body, near, fits) or outside_spot(des, body, near + [own], fits)
         if spot:
             labels[des] = spot[:4]
             placed[side].append(grow(spot[4], LABEL_GAP))
@@ -172,10 +172,10 @@ def place(data):
     return labels, hidden
 
 
-def inside_spot(des, body, near):
+def inside_spot(des, body, near, fits):
     """A label inside the part outline, so the part covers it once mounted: the largest
-    size that fits clear of the pads, as close to the centre as possible. None if even
-    the smallest size does not fit."""
+    size that fits clear of the pads and within `fits` (the side buttons reach the board
+    edge), as close to the centre as possible. None if even the smallest size does not fit."""
     cx, cy = (body[0] + body[2]) / 2, (body[1] + body[3]) / 2
     points = [(body[0] + i * GRID, body[1] + j * GRID)
               for i in range(int((body[2] - body[0]) / GRID) + 1) for j in range(int((body[3] - body[1]) / GRID) + 1)]
@@ -189,7 +189,7 @@ def inside_spot(des, body, near):
             for x, y in points:
                 r = rect(x, y, w, h)
                 if r[0] >= body[0] and r[1] >= body[1] and r[2] <= body[2] and r[3] <= body[3] \
-                        and not any(hits(r, o) for o in near):
+                        and fits(r) and not any(hits(r, o) for o in near):
                     return x, y, rot, size, r
         size -= SIZE_STEP
     return None

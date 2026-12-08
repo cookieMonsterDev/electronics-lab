@@ -1,6 +1,6 @@
 // Returns all copper for fanout_gnd.py and route_missing.py: tracks, vias, pads (with nets), holes, the
 // footprints' slot regions (peg holes) and the unrouted connections. Lengths are in mil.
-await eda.dmt_EditorControl.openDocument("b8e26d52d00310a6");
+await eda.dmt_EditorControl.openDocument("952018c47f14b15c");
 await new Promise(r => setTimeout(r, 1500));
 const tracks = (await eda.pcb_PrimitiveLine.getAll()).filter(t => [1, 2, 15, 16].includes(t.getState_Layer()))
   .map(t => [t.getState_PrimitiveId(), t.getState_Net(), t.getState_Layer(), t.getState_StartX(), t.getState_StartY(), t.getState_EndX(), t.getState_EndY(), t.getState_LineWidth()]);
